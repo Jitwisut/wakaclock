@@ -2806,3 +2806,88 @@ mod lifecycle_tests {
         );
     }
 }
+
+/// Extension batch 2 sends the real VS Code-family host (`cursor`, `kiro`, …) instead of
+/// `vscode`. The editor label must never change how much time is counted.
+#[cfg(test)]
+mod editor_label_tests {
+    use super::*;
+    use crate::config::DurationPrimaryMode;
+
+    fn editor_interval(id: &str, editor: &str, start: f64, end: f64) -> ActivityInterval {
+        ActivityInterval {
+            segment_id: id.to_string(),
+            heartbeat_id: id.to_string(),
+            start,
+            end,
+            source: "editor_active_v1".to_string(),
+            actor_type: ActorType::Human,
+            actor_confidence: ActorType::Human.default_confidence(None, None),
+            entity: "src/main.ts".to_string(),
+            project: Some("demo".to_string()),
+            project_id: None,
+            branch: None,
+            language: Some("TypeScript".to_string()),
+            category: "coding".to_string(),
+            editor: editor.to_string(),
+            operating_system: "macos".to_string(),
+            machine: "test".to_string(),
+        }
+    }
+
+    /// Leases with short gaps (bridged), one long gap (not bridged), an overlap, and
+    /// one AI tool interval.
+    fn fixture(editor_for: impl Fn(usize) -> &'static str) -> Vec<ActivityInterval> {
+        let spans = [
+            (0.0, 15.0),
+            (60.0, 75.0),
+            (70.0, 85.0),
+            (400.0, 415.0),
+            (3_000.0, 3_015.0),
+            (3_100.0, 3_115.0),
+        ];
+        let mut rows: Vec<_> = spans
+            .iter()
+            .enumerate()
+            .map(|(i, (start, end))| editor_interval(&format!("e{i}"), editor_for(i), *start, *end))
+            .collect();
+        let mut ai = editor_interval("ai", editor_for(99), 500.0, 620.0);
+        ai.source = "ai".to_string();
+        ai.actor_type = ActorType::AiVerified;
+        ai.actor_confidence = ActorType::AiVerified.default_confidence(None, None);
+        rows.push(ai);
+        rows
+    }
+
+    fn totals(rows: &[ActivityInterval]) -> (f64, f64, f64, f64) {
+        let timeline = Timeline::build(rows, BridgeConfig::single(900.0));
+        (
+            timeline.primary_seconds(DurationPrimaryMode::WakatimeCompatible),
+            timeline.primary_seconds(DurationPrimaryMode::ActiveV1),
+            timeline.proven_seconds,
+            totals_by(&timeline.bridged, Dimension::Editor)
+                .iter()
+                .map(|(_, seconds, _)| seconds)
+                .sum(),
+        )
+    }
+
+    #[test]
+    fn renaming_or_mixing_vscode_family_editors_never_changes_counted_time() {
+        let all_vscode = totals(&fixture(|_| "vscode"));
+        let all_cursor = totals(&fixture(|_| "cursor"));
+        let alternating = totals(&fixture(|i| if i % 2 == 0 { "vscode" } else { "cursor" }));
+        let three_hosts = totals(&fixture(|i| ["vscode", "cursor", "kiro"][i % 3]));
+
+        assert!(all_vscode.0 > 0.0);
+        for other in [all_cursor, alternating, three_hosts] {
+            assert_eq!(other.0, all_vscode.0, "wakatime_compatible");
+            assert_eq!(other.1, all_vscode.1, "active_v1");
+            assert_eq!(other.2, all_vscode.2, "proven");
+        }
+        // The per-editor breakdown always adds back up to the same total.
+        assert_eq!(all_vscode.3, all_vscode.0);
+        assert_eq!(alternating.3, all_vscode.0);
+        assert_eq!(three_hosts.3, all_vscode.0);
+    }
+}

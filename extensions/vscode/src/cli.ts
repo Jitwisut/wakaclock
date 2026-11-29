@@ -107,6 +107,8 @@ export class WakaclockCliService {
         */
         private readonly pluginId?: string,
         private readonly executionSurface?: string,
+        /** Real VS Code-family host (`cursor`, `kiro`, …); see `hostIdentity.ts`. */
+        private readonly editorId = "vscode",
     ) {}
 
     public async nativeProducerProfile(requiredCapability="activity_envelope_v3"):Promise<{scope_id:string;cli_path:string}> {
@@ -790,7 +792,7 @@ export class WakaclockCliService {
                 stdio: "pipe",
                 env: {
                     ...process.env,
-                    WAKACLOCK_EDITOR: "vscode",
+                    WAKACLOCK_EDITOR: this.editorId,
                     ...this.topologyEnvironment(),
                     WAKACLOCK_TOPOLOGY_AUTO: process.env.WAKACLOCK_TOPOLOGY_AUTO ?? "1",
                     WAKACLOCK_SERVER_URL:

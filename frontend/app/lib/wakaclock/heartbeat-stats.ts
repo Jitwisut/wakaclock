@@ -42,10 +42,38 @@ const AI_ACTORS: ReadonlySet<ActorType> = new Set<ActorType>(['ai_inferred', 'ai
 
 const UNKNOWN_FACET = 'Unknown';
 
+/** Editor IDs sent by AtoAxis clients (VS Code-family hosts, JetBrains products). */
+const EDITOR_NAMES: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    'android-studio': 'Android Studio',
+    antigravity: 'Antigravity',
+    azuredatastudio: 'Azure Data Studio',
+    clion: 'CLion',
+    'codex-desktop': 'Codex Desktop',
+    cursor: 'Cursor',
+    datagrip: 'DataGrip',
+    dataspell: 'DataSpell',
+    goland: 'GoLand',
+    'intellij-idea': 'IntelliJ IDEA',
+    kiro: 'Kiro',
+    mps: 'MPS',
+    phpstorm: 'PhpStorm',
+    pycharm: 'PyCharm',
+    qoder: 'Qoder',
+    rider: 'Rider',
+    rubymine: 'RubyMine',
+    rustrover: 'RustRover',
+    trae: 'Trae',
+    vscode: 'VS Code',
+    vscodium: 'VSCodium',
+    windsurf: 'Windsurf',
+  })
+);
+
 export function displayEditor(editor?: null | string): string {
-  if (editor === 'vscode') return 'VS Code';
-  if (editor === 'codex-desktop') return 'Codex Desktop';
-  return editor?.trim() || UNKNOWN_FACET;
+  const trimmed = editor?.trim();
+  if (!trimmed) return UNKNOWN_FACET;
+  return EDITOR_NAMES.get(trimmed) ?? trimmed;
 }
 
 export function facetLabel(value?: null | string): string {
@@ -106,8 +134,9 @@ export function summarizeHeartbeats(rows: readonly HeartbeatItem[]): HeartbeatSu
     bump(editors, displayEditor(hb.editor));
     bump(categories, facetLabel(hb.category));
     files.add(hb.entity);
-    if (hb.branch?.trim())
-      {branches.add(`${timelineProjectLabel(hb.project)}\u0000${hb.branch.trim()}`);}
+    if (hb.branch?.trim()) {
+      branches.add(`${timelineProjectLabel(hb.project)}\u0000${hb.branch.trim()}`);
+    }
     if (hb.is_write) writes += 1;
     if (firstTime === null || hb.time < firstTime) firstTime = hb.time;
     if (lastTime === null || hb.time > lastTime) lastTime = hb.time;
@@ -202,8 +231,9 @@ export function isFilterActive(filter: HeartbeatFilter): boolean {
 }
 
 export function matchesHeartbeatFilter(hb: HeartbeatItem, filter: HeartbeatFilter): boolean {
-  if (filter.agent !== null && (!isAiHeartbeat(hb) || heartbeatAgentLabel(hb) !== filter.agent))
-    {return false;}
+  if (filter.agent !== null && (!isAiHeartbeat(hb) || heartbeatAgentLabel(hb) !== filter.agent)) {
+    return false;
+  }
   if (filter.writesOnly && !hb.is_write) return false;
   if (filter.aiOnly && !isAiHeartbeat(hb)) return false;
   if (filter.project !== null && timelineProjectLabel(hb.project) !== filter.project) return false;

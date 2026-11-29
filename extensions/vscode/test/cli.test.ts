@@ -110,6 +110,28 @@ describe("WakaclockCliService", () => {
     expect(child.stdin.read()?.toString() ?? "").toBe("");
   });
 
+  it("declares the real VS Code-family host to the CLI and keeps the plugin ID", async () => {
+    spawnMock.mockImplementation(() => mockChild({ stdout: "ok\n", exitCode: 0 }));
+    const service = new WakaclockCliService(
+      createConfig,
+      new Logger(() => false),
+      () => Promise.resolve(undefined),
+      undefined,
+      "wakaclock-vscode/1.2.3",
+      undefined,
+      "cursor",
+    );
+
+    await service.sendHeartbeat("/workspace/project/main.ts", false, "coding");
+
+    const [, args, options] = spawnMock.mock.calls[0] ?? [];
+    expect(options).toEqual(
+      expect.objectContaining({ env: expect.objectContaining({ WAKACLOCK_EDITOR: "cursor" }) }),
+    );
+    const pluginIndex = (args as string[]).indexOf("--plugin");
+    expect((args as string[])[pluginIndex + 1]).toBe("wakaclock-vscode/1.2.3");
+  });
+
   it("marks a remote extension host for topology-aware CLI calls", async () => {
     spawnMock.mockImplementation(() => mockChild({ stdout: "ok\n", exitCode: 0 }));
     const service = new WakaclockCliService(

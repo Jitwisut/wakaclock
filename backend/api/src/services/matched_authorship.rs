@@ -106,6 +106,24 @@ impl MatchedAuthorshipService {
         Ok(())
     }
 }
+/// The VS Code extension sends the real host (`cursor`, `kiro`, …) since extension
+/// batch 2; matched authorship is the extension's protocol, so every host it runs in
+/// is eligible. Mirrors `extensions/vscode/src/hostIdentity.ts`.
+const VSCODE_FAMILY_EDITORS: &[&str] = &[
+    "vscode",
+    "vs code",
+    "cursor",
+    "windsurf",
+    "kiro",
+    "qoder",
+    "azuredatastudio",
+    "vscodium",
+    "antigravity",
+    "trae",
+];
+fn is_vscode_family_editor(editor: &str) -> bool {
+    VSCODE_FAMILY_EDITORS.contains(&editor.trim().to_ascii_lowercase().as_str())
+}
 fn eligible(base: &MatchBase, revision: u32) -> bool {
     let Ok(segments) = serde_json::from_str::<Vec<wakaclock_core::heartbeat::ActivitySegment>>(
         &base.activity_segments,
@@ -115,10 +133,7 @@ fn eligible(base: &MatchBase, revision: u32) -> bool {
     base.revision == revision
         && base.actor_type == "unknown"
         && base.entity_type == "file"
-        && matches!(
-            base.editor.trim().to_ascii_lowercase().as_str(),
-            "vscode" | "vs code"
-        )
+        && is_vscode_family_editor(&base.editor)
         && base.ai_source.as_deref().is_none_or(|v| v.is_empty())
         && segments
             .iter()
@@ -228,6 +243,27 @@ mod tests {
             project(user, "h", &[a, changed], &[base()]).unwrap().status,
             "conflict"
         );
+    }
+    #[test]
+    fn every_vscode_family_host_is_eligible_and_other_editors_are_not() {
+        for editor in [
+            "VS Code",
+            "vscode",
+            "cursor",
+            "Kiro",
+            "qoder",
+            "azuredatastudio",
+            "windsurf",
+        ] {
+            let mut b = base();
+            b.editor = editor.into();
+            assert!(eligible(&b, 0), "{editor}");
+        }
+        for editor in ["zed", "intellij-idea", "pycharm", "wakaclock-cli", ""] {
+            let mut b = base();
+            b.editor = editor.into();
+            assert!(!eligible(&b, 0), "{editor}");
+        }
     }
     #[test]
     fn accounts_and_changed_bases_fail_closed() {

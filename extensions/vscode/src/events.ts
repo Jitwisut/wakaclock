@@ -95,7 +95,12 @@ export function registerEventSubscriptions(
         paste
       );
     }),
-    vscode.languages.registerDocumentPasteEditProvider(
+    // Paste edit providers were finalized after the oldest engine this extension accepts
+    // (`^1.90.0`). VS Code forks can lag behind; without the API only clipboard
+    // attribution is lost, so activation must not fail.
+    typeof vscode.languages.registerDocumentPasteEditProvider !== "function"
+      ? new vscode.Disposable(() => undefined)
+      : vscode.languages.registerDocumentPasteEditProvider(
       { scheme: "file" },
       {
         prepareDocumentPaste(document, ranges, dataTransfer) {
