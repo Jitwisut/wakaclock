@@ -1942,7 +1942,21 @@ async fn run_command(
                 }
             }
             if !human_heartbeats.is_empty() {
-                let human_report = api_client.send_heartbeats(human_heartbeats).await?;
+                let human_report = match api_client.send_heartbeats(human_heartbeats).await {
+                    Ok(report) => report,
+                    Err(error) => {
+                        // Exit code and text are unchanged. A JSON caller (the JetBrains
+                        // plugin's spool) learns the CLI already keeps this heartbeat in
+                        // its dead-letter store, so resending the same ID is pointless.
+                        if json && !api_client.take_dead_lettered().await.is_empty() {
+                            println!(
+                                "{}",
+                                serde_json::json!({ "status": "rejected", "dead_lettered": true })
+                            );
+                        }
+                        return Err(error.into());
+                    }
+                };
                 report.sent += human_report.sent;
                 report.deduped += human_report.deduped;
                 report.queued += human_report.queued;

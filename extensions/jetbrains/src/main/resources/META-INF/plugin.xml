@@ -2,8 +2,9 @@
     <id>com.atoaxis.jetbrains</id>
     <name>AtoAxis</name>
     <vendor>AtoAxis</vendor>
-    <description>Opt-in IDEA and PyCharm activity tracking pilot using an explicitly configured AtoAxis CLI. No source text is captured.</description>
+    <description>Opt-in activity tracking for JetBrains IDEs using an explicitly configured AtoAxis CLI. Records file focus, edits and saves in the active project window. No source text is captured.</description>
     <depends>com.intellij.modules.platform</depends>
+    <depends optional="true" config-file="atoaxis-android.xml">org.jetbrains.android</depends>
     <extensions defaultExtensionNs="com.intellij">
         <postStartupActivity implementation="org.atoaxis.jetbrains.TrackingStartup"/>
         <notificationGroup id="AtoAxis" displayType="BALLOON"/>
