@@ -331,7 +331,11 @@ mod tests {
         let first = parse(&path);
         let replay = parse(&path);
         let ids = |batch: &ParseBatch| -> Vec<String> {
-            batch.events.iter().map(|event| event.event_id.clone()).collect()
+            batch
+                .events
+                .iter()
+                .map(|event| event.event_id.clone())
+                .collect()
         };
         assert_eq!(ids(&first), ids(&replay));
         assert_eq!(first.events.len(), 1);

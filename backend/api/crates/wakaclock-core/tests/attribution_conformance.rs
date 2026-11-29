@@ -136,7 +136,10 @@ fn batch_2c_agents_keep_their_edit_heartbeat_gate() {
         assert!(is_known_agent_id(agent), "{agent}");
     }
     for agent in ["copilot", "opencode", "antigravity"] {
-        assert!(!emits_edit_heartbeats(agent), "{agent} stays usage-only / dry-run");
+        assert!(
+            !emits_edit_heartbeats(agent),
+            "{agent} stays usage-only / dry-run"
+        );
         assert!(is_known_agent_id(agent), "{agent}");
     }
     // Amp has no parser or agent ID until a real session sample exists.
