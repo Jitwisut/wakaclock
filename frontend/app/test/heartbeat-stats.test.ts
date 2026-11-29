@@ -203,6 +203,11 @@ describe('labels', () => {
     expect(displayEditor('vscode')).toBe('VS Code');
     expect(displayEditor('codex-desktop')).toBe('Codex Desktop');
     expect(displayEditor(' zed ')).toBe('zed');
+    expect(displayEditor('cursor')).toBe('Cursor');
+    expect(displayEditor('azuredatastudio')).toBe('Azure Data Studio');
+    expect(displayEditor('intellij-idea')).toBe('IntelliJ IDEA');
+    expect(displayEditor('android-studio')).toBe('Android Studio');
+    expect(displayEditor('constructor')).toBe('constructor');
     expect(displayEditor(null)).toBe('Unknown');
     expect(facetLabel(undefined)).toBe('Unknown');
   });

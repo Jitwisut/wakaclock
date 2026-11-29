@@ -311,6 +311,41 @@ mod tests {
     }
 
     #[test]
+    fn failed_and_read_only_tool_calls_yield_no_edits() {
+        let home = temp_home("failed");
+        let only_failures = vec![
+            json!({"tool_name": "write_file", "id": "call-9", "file_path": "/repo/c.rs",
+                   "success": false, "content": SECRET, "timestamp": "2026-10-26T10:00:03Z"}),
+            json!({"tool_name": "read_file", "id": "call-10", "file_path": "/repo/c.rs"}),
+        ];
+        let path = transcript(&home, "antigravity-cli", "s1", &only_failures);
+        let batch = parse(&path);
+        assert!(batch.events.is_empty());
+        assert!(batch.next_cursor.byte_offset > 0);
+    }
+
+    #[test]
+    fn replay_keeps_event_ids_and_resuming_emits_nothing_new() {
+        let home = temp_home("replay");
+        let path = transcript(&home, "antigravity", "s1", &records());
+        let first = parse(&path);
+        let replay = parse(&path);
+        let ids = |batch: &ParseBatch| -> Vec<String> {
+            batch
+                .events
+                .iter()
+                .map(|event| event.event_id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&first), ids(&replay));
+        assert_eq!(first.events.len(), 1);
+        let resumed = AntigravityParser::new()
+            .parse_since(&ParseContext::default(), Some(&first.next_cursor))
+            .unwrap();
+        assert!(resumed.events.is_empty());
+    }
+
+    #[test]
     fn no_prompt_or_content_leaves_the_parser() {
         let home = temp_home("privacy");
         let path = transcript(&home, "antigravity", "s1", &records());

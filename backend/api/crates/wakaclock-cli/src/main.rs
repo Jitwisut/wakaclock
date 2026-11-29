@@ -1942,7 +1942,21 @@ async fn run_command(
                 }
             }
             if !human_heartbeats.is_empty() {
-                let human_report = api_client.send_heartbeats(human_heartbeats).await?;
+                let human_report = match api_client.send_heartbeats(human_heartbeats).await {
+                    Ok(report) => report,
+                    Err(error) => {
+                        // Exit code and text are unchanged. A JSON caller (the JetBrains
+                        // plugin's spool) learns the CLI already keeps this heartbeat in
+                        // its dead-letter store, so resending the same ID is pointless.
+                        if json && !api_client.take_dead_lettered().await.is_empty() {
+                            println!(
+                                "{}",
+                                serde_json::json!({ "status": "rejected", "dead_lettered": true })
+                            );
+                        }
+                        return Err(error.into());
+                    }
+                };
                 report.sent += human_report.sent;
                 report.deduped += human_report.deduped;
                 report.queued += human_report.queued;
@@ -3663,13 +3677,53 @@ fn execution_surface_from_env() -> Result<ExecutionSurface, Box<dyn Error>> {
     }
 }
 
+/// Editor IDs the VS Code extension sends for VS Code-family hosts
+/// (`extensions/vscode/src/hostIdentity.ts`). Keep both lists in step.
+const VSCODE_FAMILY_EDITORS: &[&str] = &[
+    "vscode",
+    "cursor",
+    "windsurf",
+    "kiro",
+    "qoder",
+    "azuredatastudio",
+    "vscodium",
+    "antigravity",
+    "trae",
+];
+
+/// Editor IDs the JetBrains plugin sends (`extensions/jetbrains/.../HostPolicy.kt`).
+const JETBRAINS_EDITORS: &[&str] = &[
+    "intellij-idea",
+    "pycharm",
+    "android-studio",
+    "clion",
+    "datagrip",
+    "dataspell",
+    "goland",
+    "mps",
+    "phpstorm",
+    "rider",
+    "rubymine",
+    "rustrover",
+];
+
 fn editor_surface_from_env() -> EditorSurface {
     let value = std::env::var("WAKACLOCK_EDITOR")
         .ok()
         .or_else(|| std::env::var("TERM_PROGRAM").ok())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if value.contains("code") || value.contains("vscode") {
+        .unwrap_or_default();
+    editor_surface_for(&value)
+}
+
+/// Exact editor IDs from AtoAxis clients come first; the substring rules after them
+/// are the historical behaviour for self-declared values such as `TERM_PROGRAM`.
+fn editor_surface_for(value: &str) -> EditorSurface {
+    let value = value.trim().to_ascii_lowercase();
+    if VSCODE_FAMILY_EDITORS.contains(&value.as_str()) {
+        EditorSurface::Vscode
+    } else if JETBRAINS_EDITORS.contains(&value.as_str()) {
+        EditorSurface::Jetbrains
+    } else if value.contains("code") || value.contains("vscode") {
         EditorSurface::Vscode
     } else if value.contains("zed") {
         EditorSurface::Zed
@@ -9425,5 +9479,47 @@ mod generic_ai_ingress_tests {
         assert_eq!(sync_event_suffix(&claude["last_24h"]), "");
         assert!(source_turned_on(None, "qoder"));
         let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod editor_surface_tests {
+    use super::*;
+
+    #[test]
+    fn every_vscode_family_host_id_is_a_vscode_surface() {
+        for editor in VSCODE_FAMILY_EDITORS {
+            assert_eq!(
+                editor_surface_for(editor),
+                EditorSurface::Vscode,
+                "{editor}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_jetbrains_product_id_is_a_jetbrains_surface() {
+        for editor in JETBRAINS_EDITORS {
+            assert_eq!(
+                editor_surface_for(editor),
+                EditorSurface::Jetbrains,
+                "{editor}"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_self_declared_values_keep_their_surface() {
+        assert_eq!(editor_surface_for("vscode"), EditorSurface::Vscode);
+        assert_eq!(editor_surface_for("Code"), EditorSurface::Vscode);
+        assert_eq!(editor_surface_for("Zed"), EditorSurface::Zed);
+        assert_eq!(
+            editor_surface_for("JetBrains-JediTerm"),
+            EditorSurface::Jetbrains
+        );
+        assert_eq!(editor_surface_for("nvim"), EditorSurface::Neovim);
+        assert_eq!(editor_surface_for("Apple_Terminal"), EditorSurface::Unknown);
+        assert_eq!(editor_surface_for(""), EditorSurface::None);
+        assert_eq!(editor_surface_for("  Cursor "), EditorSurface::Vscode);
     }
 }

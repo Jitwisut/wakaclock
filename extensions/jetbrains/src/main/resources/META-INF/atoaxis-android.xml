@@ -1,0 +1,5 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <postStartupActivity implementation="org.atoaxis.jetbrains.AndroidActivityStartup"/>
+    </extensions>
+</idea-plugin>

@@ -461,6 +461,47 @@ jobs:
         working-directory: extensions/blender
         run: python3 -m compileall -q atoaxis
 
+  jetbrains-plugin:
+    name: JetBrains plugin tests and package
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extensions/jetbrains
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Test and build the plugin ZIP
+        # Plugin Verifier downloads every target IDE, so it runs as a separate host check.
+        run: ./gradlew --no-daemon test buildPlugin
+
+  ai-agent-hooks:
+    name: AI agent hook and plugin tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extensions/ai-agents
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Claude Code plugin hooks
+        run: bash plugins/atoaxis-heartbeat/tests/heartbeat.test.sh
+      - name: Codex hooks
+        run: bash codex/tests/heartbeat-hook.test.sh
+      - name: Shared event emitter
+        run: bash common/tests/emit-event.test.sh
+      - name: Shared producers
+        run: python3 -m unittest discover -s common/tests
+      - name: Activity spool and OpenCode plugin
+        run: node --experimental-strip-types --test common/tests/activity-spool.test.ts opencode/test/*.test.ts
+
   contracts-and-security:
     name: Compatibility, secrets and dependency gates
     runs-on: ubuntu-latest

@@ -26,6 +26,7 @@ import {
   setStoredApiKey,
 } from "./secrets";
 import { StatusBarController } from "./statusBar";
+import { resolveHost } from "./hostIdentity";
 import { SingleFlight } from "./singleFlight";
 import { RooBridge, cachedRooProfile, rooProfileOwner, type RooSpool, type RooPublicApi } from "./rooBridge";
 import { registerJournalRecoveryCommands } from "./journalRecoveryCommands";
@@ -57,7 +58,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     async () => (await getStoredApiKey(context.secrets)) ?? (await getPendingApiKey(context.secrets)),
     managedCli,
     `wakaclock-vscode/${extensionVersion}`,
-    vscode.env.remoteName ? "remote_extension" : undefined
+    vscode.env.remoteName ? "remote_extension" : undefined,
+    resolveHost({ uriScheme: vscode.env.uriScheme, appName: vscode.env.appName }).editorId
   );
   context.subscriptions.push(vscode.commands.registerCommand("wakaclock.rollbackManagedCli", async () => {
     try { const binary = await managedCli.rollback(); void vscode.window.showInformationMessage(`AtoAxis: previous managed CLI selected (${binary}). Queue and journal IDs are retained.`); }

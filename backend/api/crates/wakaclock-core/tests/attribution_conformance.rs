@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::str::FromStr;
-use wakaclock_core::ai::is_known_agent_id;
+use wakaclock_core::ai::{emits_edit_heartbeats, is_known_agent_id};
 use wakaclock_core::heartbeat::{resolve_attribution, ActorType, AttributionInput};
 
 const FIXTURE: &str = include_str!("../../../../../fixtures/ai-attribution/decision-v1.json");
@@ -124,4 +124,25 @@ fn shared_decision_fixture_matches_rust_resolver() {
             other => panic!("unsupported expected result kind {other} in {}", case.id),
         }
     }
+}
+
+/// Extension batch 2C (agents): which tools may turn parsed edits into heartbeats.
+/// Enabling another one is a per-adapter Phase 11 decision with live evidence; this
+/// pins the current state so it cannot change as a side effect.
+#[test]
+fn batch_2c_agents_keep_their_edit_heartbeat_gate() {
+    for agent in ["claude-code", "codex"] {
+        assert!(emits_edit_heartbeats(agent), "{agent} sends verified edits");
+        assert!(is_known_agent_id(agent), "{agent}");
+    }
+    for agent in ["copilot", "opencode", "antigravity"] {
+        assert!(
+            !emits_edit_heartbeats(agent),
+            "{agent} stays usage-only / dry-run"
+        );
+        assert!(is_known_agent_id(agent), "{agent}");
+    }
+    // Amp has no parser or agent ID until a real session sample exists.
+    assert!(!emits_edit_heartbeats("amp"));
+    assert!(!is_known_agent_id("amp"));
 }

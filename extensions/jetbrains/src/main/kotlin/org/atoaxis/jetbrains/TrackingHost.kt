@@ -4,6 +4,9 @@ import com.intellij.ide.AppLifecycleListener
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.PathManager
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.EditorFactory
@@ -34,9 +37,12 @@ class TrackingStartup : ProjectActivity {
 /** Project lifetime owns listeners and dispatcher; no document contents are read. */
 @Service(Service.Level.PROJECT)
 class TrackingHost(private val project: Project) : Disposable {
+    private val pilotEditor = PilotEditor.fromProductCode(ApplicationInfo.getInstance().build.productCode)
     private var started = false
     @Volatile private var dispatcher: TrackingDispatcher? = null
     private var canonicalRoot: String? = null
+    /** One spool per project root, shared by every dispatcher this host creates. */
+    private var spool: Pair<String, SpoolStore>? = null
     private var failureShown = false
     private val windowListener = PropertyChangeListener { event ->
         if (dispatcher != null && event.newValue != null) ApplicationManager.getApplication().invokeLater {
@@ -47,7 +53,7 @@ class TrackingHost(private val project: Project) : Disposable {
     @Synchronized fun start() {
         if (started || project.isDisposed) return
         started = true
-        if (HostPolicy.editor(ApplicationInfo.getInstance().build.productCode) == null) return
+        if (pilotEditor == null) return
         val connection = project.messageBus.connect(this)
         connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
             override fun selectionChanged(event: FileEditorManagerEvent) { event.newFile?.let { record(it, ActivityKind.FOCUS) } }
@@ -84,34 +90,69 @@ class TrackingHost(private val project: Project) : Disposable {
         val settings = TrackingSettings.getInstance().state
         if (!settings.enabled || project.isDisposed) return
         // Deliberately refuse untested platform products despite the platform dependency.
-        val editor = HostPolicy.editor(ApplicationInfo.getInstance().build.productCode) ?: return
+        val editor = pilotEditor ?: return
         val base = project.basePath ?: return
         val root = LocalFileSystem.getInstance().findFileByPath(base)?.canonicalPath ?: return
         canonicalRoot = root
         if (runCatching { Path.of(settings.cliPath).isAbsolute }.getOrDefault(false)) {
-            dispatcher = TrackingDispatcher(settings.cliPath, editor, root) {
+            dispatcher = TrackingDispatcher(settings.cliPath, editor, root, pluginVersion(), spoolFor(root)) {
                 ApplicationManager.getApplication().invokeLater { showFailure(it) }
             }
         }
     }
 
+    private fun spoolFor(root: String): SpoolStore {
+        spool?.takeIf { it.first == root }?.let { return it.second }
+        val directory = Path.of(PathManager.getSystemPath(), "atoaxis", "spool-v1")
+        return SpoolStore.forProject(directory, root).also { spool = root to it }
+    }
+
+    private fun pluginVersion(): String =
+        PluginManagerCore.getPlugin(PluginId.getId("com.atoaxis.jetbrains"))?.version ?: "unknown"
+
     private fun selectedFile(): VirtualFile? = FileEditorManager.getInstance(project).selectedEditor?.file
 
     private fun record(file: VirtualFile, kind: ActivityKind) {
         val target = dispatcher ?: return
-        if (project.isDisposed || !ApplicationManager.getApplication().isDispatchThread || !ApplicationManager.getApplication().isActive) return
-        // Shared documents fire application-wide events; only the active project window owns them.
-        val frame = IdeFocusManager.getGlobalInstance().lastFocusedFrame ?: return
-        val activeWindow = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow ?: return
+        if (!isForegroundProject() || selectedFile() != file) return
+        val path = localContentPath(file) ?: return
+        target.record(path, kind)
+    }
+
+    // A build or debugger start belongs to the project, even when no editor tab is selected.
+    // Use a verified Gradle project file as context; the marker is never a write to that file.
+    internal fun recordAndroidOperation(kind: ActivityKind) {
+        val target = dispatcher ?: return
+        val app = ApplicationManager.getApplication()
+        if (pilotEditor != PilotEditor.ANDROID_STUDIO || !kind.isAndroidOperation || !app.isActive) return
+        val observedAt = System.currentTimeMillis()
+        val deliver = Runnable {
+            if (dispatcher !== target || !isForegroundProject()) return@Runnable
+            val root = canonicalRoot?.let { LocalFileSystem.getInstance().findFileByPath(it) } ?: return@Runnable
+            val path = sequenceOf("settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle")
+                .mapNotNull(root::findChild)
+                .mapNotNull(::localContentPath)
+                .firstOrNull() ?: return@Runnable
+            target.record(path, kind, observedAt)
+        }
+        if (app.isDispatchThread) deliver.run() else app.invokeLater(deliver)
+    }
+
+    private fun isForegroundProject(): Boolean {
+        val app = ApplicationManager.getApplication()
+        if (project.isDisposed || !app.isDispatchThread || !app.isActive) return false
+        val frame = IdeFocusManager.getGlobalInstance().lastFocusedFrame ?: return false
+        val activeWindow = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow ?: return false
         val frameWindow = (frame.component as? java.awt.Window) ?: SwingUtilities.getWindowAncestor(frame.component)
-        if (frame.project != project || frameWindow != activeWindow) return
-        if (selectedFile() != file || !file.isValid || file.isDirectory || file.fileSystem.protocol != "file") return
+        return frame.project == project && frameWindow == activeWindow
+    }
+
+    private fun localContentPath(file: VirtualFile): String? {
+        if (!file.isValid || file.isDirectory || file.fileSystem.protocol != "file") return null
         val index = ProjectFileIndex.getInstance(project)
-        if (!index.isInContent(file) || index.isExcluded(file)) return
-        val base = canonicalRoot ?: return
-        // Cached VFS metadata only on the EDT. Worker revalidates filesystem identity and containment.
-        val canonical = HostPolicy.observedPath(base, file.canonicalPath ?: return) ?: return
-        target.record(canonical, kind)
+        if (!index.isInContent(file) || index.isExcluded(file)) return null
+        val base = canonicalRoot ?: return null
+        return HostPolicy.observedPath(base, file.canonicalPath ?: return null)
     }
 
     @Synchronized private fun showFailure(message: String) {

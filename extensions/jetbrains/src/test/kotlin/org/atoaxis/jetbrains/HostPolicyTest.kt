@@ -11,9 +11,19 @@ class HostPolicyTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun `only pilot product codes are admitted`() {
-        listOf("IC", "IU").forEach { assertEquals("intellij-idea", HostPolicy.editor(it)) }
-        listOf("PC", "PY").forEach { assertEquals("pycharm", HostPolicy.editor(it)) }
-        listOf("WS", "CL", "RD", "", "idea").forEach { assertNull(HostPolicy.editor(it)) }
+        assertEquals("android-studio", PilotEditor.fromProductCode("AI")?.cliId)
+        listOf("IC", "IU").forEach { assertEquals("intellij-idea", PilotEditor.fromProductCode(it)?.cliId) }
+        listOf("PC", "PY").forEach { assertEquals("pycharm", PilotEditor.fromProductCode(it)?.cliId) }
+        assertEquals("goland", PilotEditor.fromProductCode("GO")?.cliId)
+        assertEquals("phpstorm", PilotEditor.fromProductCode("PS")?.cliId)
+        assertEquals("rubymine", PilotEditor.fromProductCode("RM")?.cliId)
+        assertEquals("clion", PilotEditor.fromProductCode("CL")?.cliId)
+        assertEquals("rustrover", PilotEditor.fromProductCode("RR")?.cliId)
+        assertEquals("datagrip", PilotEditor.fromProductCode("DB")?.cliId)
+        assertEquals("dataspell", PilotEditor.fromProductCode("DS")?.cliId)
+        assertEquals("rider", PilotEditor.fromProductCode("RD")?.cliId)
+        assertEquals("mps", PilotEditor.fromProductCode("MPS")?.cliId)
+        listOf("WS", "OC", "go", "GOLAND", "", "idea").forEach { assertNull(PilotEditor.fromProductCode(it)?.cliId) }
     }
 
     @Test fun `cached canonical paths must be absolute and within root`() {

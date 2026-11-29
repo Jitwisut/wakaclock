@@ -24,7 +24,7 @@ class ConfigureTrackingAction : AnAction(), DumbAware {
             val executable = JTextField(settings.state.cliPath, 45)
             init { title = "AtoAxis — Opt-in Pilot"; init() }
             override fun createCenterPanel(): JComponent = JPanel(BorderLayout(0, 12)).apply {
-                add(JLabel("<html>IDEA / PyCharm pilot. Sends file paths and activity metadata via your CLI.<br>Configure your account with the CLI first. This plugin reads file metadata only.<br>Choose a trusted, installed wakaclock-cli using its absolute path.</html>"), BorderLayout.NORTH)
+                add(JLabel("<html>AtoAxis sends file paths and activity metadata via your CLI.<br>Configure your account with the CLI first. This plugin reads file metadata only.<br>Choose a trusted, installed wakaclock-cli using its absolute path.</html>"), BorderLayout.NORTH)
                 add(executable, BorderLayout.CENTER)
                 add(enabled, BorderLayout.SOUTH)
             }

@@ -500,6 +500,10 @@ pub struct ApiClient {
     line_metric_capability: Arc<Mutex<Option<(Instant, bool)>>>,
     /// Status uploads still in flight, so a short-lived command can let them finish.
     background: StatusUploads,
+    /// Heartbeat IDs this client moved to the dead-letter store while returning an
+    /// error. Lets `heartbeat --json` tell a caller the CLI already keeps the event,
+    /// without changing the error itself or how anything classifies it.
+    dead_lettered: Arc<Mutex<Vec<String>>>,
 }
 
 /// Delivery status uploads a client has started. A short-lived command keeps a handle
@@ -541,7 +545,14 @@ impl ApiClient {
             client,
             line_metric_capability: Arc::new(Mutex::new(None)),
             background: StatusUploads::default(),
+            dead_lettered: Arc::default(),
         })
+    }
+
+    /// Heartbeat IDs moved to the dead-letter store by a send that returned an error,
+    /// since the last call. Delivery, retry and queue behaviour do not depend on it.
+    pub async fn take_dead_lettered(&self) -> Vec<String> {
+        std::mem::take(&mut *self.dead_lettered.lock().await)
     }
 
     /// Bounded authenticated read-only lookup. Never drains or synthesizes data.
@@ -921,6 +932,13 @@ impl ApiClient {
                 } else {
                     if pending.len() == 1 {
                         queue.dead_letter(pending[0].0, delivery_message_code(&error))?;
+                        if let Some(id) = pending[0]
+                            .1
+                            .get("heartbeat_id")
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            self.dead_lettered.lock().await.push(id.to_string());
+                        }
                         self.schedule_delivery_snapshot(false);
                         return Err(error);
                     }
@@ -2573,6 +2591,20 @@ mod tests {
     use super::*;
     use crate::heartbeat::EntityType;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn dead_lettered_ids_are_reported_once_and_start_empty() {
+        let api = ApiClient::new(Config {
+            user_id: Uuid::new_v4(),
+            server_url: "http://127.0.0.1:9".into(),
+            api_key: None,
+        })
+        .unwrap();
+        assert!(api.take_dead_lettered().await.is_empty());
+        api.dead_lettered.lock().await.push("hb-1".into());
+        assert_eq!(api.take_dead_lettered().await, vec!["hb-1".to_string()]);
+        assert!(api.take_dead_lettered().await.is_empty());
+    }
 
     #[tokio::test]
     async fn exiting_commands_wait_briefly_for_status_uploads_in_flight() {
