@@ -1,7 +1,7 @@
 # Offline Reliability Remediation Plan
 
 วันที่จัดทำ: 2026-09-19  
-สถานะ: **Planning only — ยังไม่ได้รับอนุญาตให้แก้ protected heartbeat/offline logic**
+สถานะ (ปรับ 2026-11-29): **Phase 01–05 implement และ merge เข้า `main` แล้ว** (`d1277536`, `377d82d4`, `e3460849`, `1fd167b2`, `ed273c5d`; 2026-09-19 ถึง 2026-09-21) เอกสารด้านล่างคือแผนเดิมตอนวางแผน
 
 ## เป้าหมาย
 

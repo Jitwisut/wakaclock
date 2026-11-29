@@ -110,6 +110,12 @@ This is the only editor plugin published for AtoAxis. Other editors can still se
 data: the AtoAxis heartbeat API is WakaTime-compatible, so any editor with a WakaTime
 plugin can point its `api_url` at your AtoAxis server instead.
 
+The same VSIX runs in VS Code-based editors and reports each one by name: Cursor,
+Windsurf, Kiro, Qoder, Azure Data Studio, VSCodium, Antigravity and Trae. Install it from
+Open VSX or with **Extensions: Install from VSIX…**. An editor the extension does not
+recognise is reported as VS Code. Older editors without the paste-edit API still track
+time; only clipboard attribution is unavailable there.
+
 ## AI tracking
 
 After the API key is verified, AtoAxis detects Claude Code, Codex CLI, Gemini CLI, Kilo
@@ -190,6 +196,8 @@ advertisers, or used to train models. See the
 ## Limitations
 
 - Sends file activity only — no `app`, `domain` or `url` heartbeats
+- Tracks local files only: notebooks, untitled buffers and virtual or remote file
+  systems (`vscode-vfs`, Git views) are not recorded
 - AI hooks currently cover Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code
   CLI; Cursor/Copilot need provider-specific adapters
 - Native binaries are bundled per Marketplace target; unsupported platforms are

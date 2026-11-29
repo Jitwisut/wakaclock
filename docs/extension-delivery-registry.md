@@ -1,7 +1,7 @@
 # ทะเบียนส่งมอบ extension รายโปรแกรม
 
-ชุด 0 ของ [แผนส่งมอบ](../plans/extension-delivery-roadmap-2026-11-19.md) ตรวจเมื่อ 19 พฤศจิกายน 2026 ปรับปรุง 22 พฤศจิกายน 2026
-ฐาน source คือ `origin/main` `9aa0b11b` หนึ่งแถวต่อโปรแกรม หมายเลขตรงกับ
+ชุด 0 ของ [แผนส่งมอบ](../plans/extension-delivery-roadmap-2026-11-19.md) ตรวจเมื่อ 19 พฤศจิกายน 2026 ปรับปรุง 29 พฤศจิกายน 2026 (ชุด 2 ส่วนพัฒนา)
+ฐาน source คือ `origin/main` `9aa0b11b` (แถวชุด 2 อ้าง commit บน `claude/extension-batch2`) หนึ่งแถวต่อโปรแกรม หมายเลขตรงกับ
 [plan.md §5](../plan.md#phase-5--atoaxis-extension-coverage-for-every-program-in-the-supplied-image)
 แถวท้ายตารางคือ Zed, VS Code และ Desktop ที่ใช้ร่วมกัน
 
@@ -34,29 +34,29 @@
 
 | # | โปรแกรม | ชุด | ประเภท | โค้ดใน repo | สถานะ | รุ่น/OS ที่ทดสอบ | หลักฐาน | งานถัดไป |
 |---|---|---|---|---|---|---|---|---|
-| 1 | Amp CLI | 2C | N/F | ไม่มี | ยังไม่เริ่ม | — | — | หาช่องทาง hook หรือ transcript ที่ผู้ผลิตรองรับ |
-| 2 | Android Studio | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วมผ่าน IDEA/PyCharm |
-| 3 | Antigravity | 2C | N/F | `wakaclock-core/src/ai/antigravity.rs` | พัฒนาแล้ว | ไม่ได้ติดตั้งบนเครื่องพัฒนา | [CAPABILITIES](../backend/api/crates/wakaclock-core/src/ai/CAPABILITIES.md) | edit เป็น dry-run และไม่อ่าน usage ต้องทดสอบกับตัวจริง |
-| 4 | AppCode | 2B | F/L | ไม่มี | ยังไม่เริ่ม | — | — | ระบุรุ่นสุดท้ายที่หาได้ก่อน |
+| 1 | Amp CLI | 2C | N/F | ไม่มี | ติดข้อจำกัด | — | [phase-07](../plans/ai-transcript-coverage/phase-07-jsonl-cli-family.md): Unsupported จนกว่าจะมีตัวอย่าง | ต้องให้เจ้าของติดตั้ง Amp และสร้าง session ตัวอย่างก่อนเขียน parser (ตรวจ 29 พ.ย.) |
+| 2 | Android Studio | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin`, ตรวจ build/debug marker และ `isInContent` ของ Gradle module |
+| 3 | Antigravity | 2C | N/F | `wakaclock-core/src/ai/antigravity.rs` | พัฒนาแล้ว | ไม่ได้ติดตั้งบนเครื่องพัฒนา | [CAPABILITIES](../backend/api/crates/wakaclock-core/src/ai/CAPABILITIES.md), test replay/failed (29 พ.ย.) | IDE+CLI, transcript JSONL, edit เป็น dry-run และไม่อ่าน usage ต้องทดสอบกับตัวจริง |
+| 4 | AppCode | 2B | F/L | ไม่มี | ติดข้อจำกัด | — | [JetBrains README](../extensions/jetbrains/README.md) | รุ่นสุดท้ายเก่ากว่า platform build 251 ที่ plugin รองรับ ต้องทำ build legacy แยกถ้าจะรองรับ (ตรวจ 29 พ.ย.) |
 | 5 | Aptana | 4 | F/C/L | ไม่มี | ยังไม่เริ่ม | — | — | ใช้ Eclipse core เมื่อมี |
 | 6 | Arduino IDE | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | แยกรุ่น 1 และ 2 |
-| 7 | Azure Data Studio | 2A | F/L | VS Code extension | ใช้ build ร่วม ยังไม่ตรวจ | — | — | ระบุรุ่นสุดท้ายที่ VSIX ติดตั้งได้ |
+| 7 | Azure Data Studio | 2A | F/L | VS Code extension (`ea9b1569`) ส่ง editor ตาม host | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [hostIdentity](../extensions/vscode/src/hostIdentity.ts): unit test (29 พ.ย.) | Microsoft เลิกพัฒนาแล้ว: ตรวจว่ารุ่นสุดท้ายรับ engine `^1.90.0` ได้หรือไม่ ถ้าไม่ได้ให้เป็นติดข้อจำกัด |
 | 8 | Blender | 1B | N | `extensions/blender` | ทดสอบอัตโนมัติผ่าน | Blender 5.2.3 LTS, macOS arm64 | [host validation](extension-host-validation-2026-11-19.md) | อ่านกลับผ่าน server และ Dashboard ด้วยบัญชีทดสอบ, ทดสอบอัปเกรดและช่วงรุ่นที่รองรับ |
 | 9 | Brackets | 6 | N/L | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจรุ่นที่ติดตั้งได้ |
 | 10 | Brave | 1A | B/F | `extensions/browser` (Chromium MV3) | ทดสอบอัตโนมัติผ่าน | Brave 1.98.63, macOS arm64 | [host validation](extension-host-validation-2026-11-19.md) | idle/lock จริง, ส่งเข้า production, store |
 | 11 | C++ Builder | 4 | F/N | ไม่มี | ยังไม่เริ่ม | — | — | ต้องมีเครื่อง Windows และ license RAD Studio |
 | 12 | Canva | 3 | B | browser extension ร่วม | ใช้ build ร่วม ยังไม่ตรวจ | — | — | ทำ domain/project mapping สำหรับเว็บ |
 | 13 | Chrome | 1A | B/F | `extensions/browser` (Chromium MV3) | ทดสอบอัตโนมัติผ่าน | Chrome 157.0.8103.79, macOS arm64 | [host validation](extension-host-validation-2026-11-19.md) (รวมผลอ่านกลับจาก API และ Dashboard ในเครื่อง 22 พ.ย.), [TEST-REPORT](../extensions/browser/TEST-REPORT.md) | ZIP ที่จะเผยแพร่กับบัญชีจริง → receipt → Dashboard, สองโปรเจกต์ในเบราว์เซอร์แบบมีหน้าจอ, idle/lock/sleep จริง |
-| 14 | Claude Code | 2C | N | `extensions/ai-agents/plugins/atoaxis-heartbeat`, `ai/claude.rs` | ทดสอบอัตโนมัติผ่าน | ไม่ทราบรุ่นปัจจุบัน | [VERIFICATION](../backend/api/crates/wakaclock-core/src/ai/VERIFICATION.md): certification 2026-09-03 ระบุ `verified` จาก baseline ก่อน migration | รันซ้ำหลัง OAuth ใหม่ และเทียบกับ Dashboard ก่อนเลื่อนสถานะ |
-| 15 | CLion | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
+| 14 | Claude Code | 2C | N | `extensions/ai-agents/plugins/atoaxis-heartbeat`, `ai/claude.rs` | ทดสอบอัตโนมัติผ่าน | ไม่ทราบรุ่นปัจจุบัน | [VERIFICATION](../backend/api/crates/wakaclock-core/src/ai/VERIFICATION.md): certification 2026-09-03 ระบุ `verified` จาก baseline ก่อน migration (หมดอายุ 2026-10-02); hook test อยู่ใน CI แล้ว | CLI, hook + transcript, ส่ง edit; รันซ้ำหลัง OAuth ใหม่ และเทียบกับ Dashboard ก่อนเลื่อนสถานะ |
+| 15 | CLion | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
 | 16 | Cloud9 | 3 | B | browser extension ร่วม | ใช้ build ร่วม ยังไม่ตรวจ | — | — | domain/project mapping |
 | 17 | Coda | 6 | N/L | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจรุ่นที่ติดตั้งได้ |
 | 18 | CodeTasty | 3 | B | browser extension ร่วม | ใช้ build ร่วม ยังไม่ตรวจ | — | — | domain/project mapping |
-| 19 | Codex CLI | 2C | N | `extensions/ai-agents/codex`, `ai/codex.rs` | ทดสอบอัตโนมัติผ่าน | หลักฐานไม่ตรงรุ่น CLI ปัจจุบัน | [VERIFICATION](../backend/api/crates/wakaclock-core/src/ai/VERIFICATION.md): `historical evidence` 2026-09-03 มีการตรวจแถวใน backend | รันซ้ำกับรุ่นปัจจุบันและเทียบกับ Dashboard, ทดสอบ legacy shell collision |
-| 20 | Copilot CLI | 2C | N/F | `ai/copilot.rs` | พัฒนาแล้ว | ไม่มีตัวอย่าง CLI บนเครื่อง | [CAPABILITIES](../backend/api/crates/wakaclock-core/src/ai/CAPABILITIES.md) | ส่งแค่ usage ส่วน edit เป็น dry-run ต้องทดสอบกับ CLI จริง |
-| 21 | Cursor | 2A | F | VS Code extension, `ai/cursor.rs` | ใช้ build ร่วม ยังไม่ตรวจ | — | — | ติดตั้ง VSIX แล้วยืนยัน editor ID และแยก event ของ agent |
-| 22 | DataGrip | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | ปกปิด SQL ตามบริบท |
-| 23 | DataSpell | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
+| 19 | Codex CLI | 2C | N | `extensions/ai-agents/codex`, `ai/codex.rs` | ทดสอบอัตโนมัติผ่าน | หลักฐานไม่ตรงรุ่น CLI ปัจจุบัน | [VERIFICATION](../backend/api/crates/wakaclock-core/src/ai/VERIFICATION.md): `historical evidence` 2026-09-03 มีการตรวจแถวใน backend; hook + transcript รวมเป็นแถวเดียวด้วย fingerprint `caf1` ฝั่ง server | CLI, hook + transcript, ส่ง edit; รันซ้ำกับรุ่นปัจจุบันและเทียบกับ Dashboard, ทดสอบ legacy shell collision |
+| 20 | Copilot CLI | 2C | N/F | `ai/copilot.rs` (agent `copilot`, `producer_surface=cli`) | พัฒนาแล้ว | ไม่มีตัวอย่าง CLI บนเครื่อง | [CAPABILITIES](../backend/api/crates/wakaclock-core/src/ai/CAPABILITIES.md) | transcript JSONL, ส่งแค่ usage ส่วน edit เป็น dry-run ต้องทดสอบกับ CLI จริง |
+| 21 | Cursor | 2A | F | VS Code extension (`ea9b1569`) ส่ง editor ตาม host, `ai/cursor.rs` | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [hostIdentity](../extensions/vscode/src/hostIdentity.ts): unit test (29 พ.ย.) | ติดตั้ง VSIX แล้วยืนยัน uriScheme `cursor`, matched authorship และ `actor_type` ของ edit จาก agent ในตัว |
+| 22 | DataGrip | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin`, ยืนยันว่า console ไม่ถูกส่ง |
+| 23 | DataSpell | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin`, notebook ยังไม่จับ |
 | 24 | DBeaver | 4 | F/C | ไม่มี | ยังไม่เริ่ม | — | — | Eclipse fragment |
 | 25 | Delphi | 4 | F/N | ไม่มี | ยังไม่เริ่ม | — | — | ต้องมีเครื่อง Windows และ license RAD Studio |
 | 26 | Discord | 3 | D | Desktop tracker | ใช้ build ร่วม ยังไม่ตรวจ | — | — | foreground app แบบ opt-in |
@@ -69,38 +69,38 @@
 | 33 | Firefox | 1A | B | `extensions/browser` (Firefox MV3) | พัฒนาแล้ว | ยังไม่รันใน host รอบนี้ | [README](../extensions/browser/README.md) | ติดตั้งและรันจริงก่อนส่ง AMO signing |
 | 34 | Geany | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
 | 35 | Gedit | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
-| 36 | GoLand | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
+| 36 | GoLand | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
 | 37 | HBuilder X | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจ API ก่อน |
 | 38 | IDA Pro | 7 | N | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจ SDK และ license ห้ามส่งเนื้อหาไบนารี |
-| 39 | IntelliJ IDEA | 2B | F | `extensions/jetbrains` (PR #140) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md) | ติดตั้ง ZIP แล้วตรวจ edit/save กับ server และ Dashboard, ทบทวนกรณี CLI ไม่รับแล้ว event อาจหาย |
+| 39 | IntelliJ IDEA | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
 | 40 | Jupyter | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | ตัวแทนชุด 5 ห้ามส่งเนื้อหา notebook |
 | 41 | Kakoune | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
 | 42 | Kate | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
-| 43 | Kiro | 2A | F | VS Code extension | ใช้ build ร่วม ยังไม่ตรวจ | — | — | ติดตั้ง VSIX แล้วยืนยัน editor ID |
+| 43 | Kiro | 2A | F | VS Code extension (`ea9b1569`) ส่ง editor ตาม host | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [hostIdentity](../extensions/vscode/src/hostIdentity.ts): unit test (29 พ.ย.) | ติดตั้ง VSIX แล้วยืนยัน uriScheme `kiro` และ `actor_type` ของ edit จาก agent |
 | 44 | Komodo | 6 | N/L | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจรุ่นที่ติดตั้งได้ |
 | 45 | Maestro | 3 | U/D | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจช่องทาง provider ที่ผู้ผลิตรองรับ |
 | 46 | Micro | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
-| 47 | MPS | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจ MPS model |
+| 47 | MPS | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin`; จับแค่ focus/save ระดับไฟล์ การแก้ model ต้องใช้ MPS SDK แยก |
 | 48 | Neovim | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | เริ่มผ่าน CLI |
 | 49 | NetBeans | 4 | N | ไม่มี | ยังไม่เริ่ม | — | — | NetBeans module |
 | 50 | Notepad++ | 6 | N | ไม่มี | ยังไม่เริ่ม | — | — | ต้องมีเครื่อง Windows |
 | 51 | Nova | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
 | 52 | Obsidian | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | ตัวแทนชุด 5 ห้ามส่งเนื้อหา vault |
-| 53 | OpenCode | 2C | N/F | `extensions/ai-agents/opencode`, parser ใน `wakaclock-core/src/ai` | พัฒนาแล้ว | ไม่มีฐานข้อมูลจริงบนเครื่อง | [CAPABILITIES](../backend/api/crates/wakaclock-core/src/ai/CAPABILITIES.md) | edit เป็น dry-run ต้องทดสอบกับตัวจริง |
+| 53 | OpenCode | 2C | N/F | `extensions/ai-agents/opencode`, parser ใน `wakaclock-core/src/ai` | พัฒนาแล้ว | ไม่มีฐานข้อมูลจริงบนเครื่อง | [CAPABILITIES](../backend/api/crates/wakaclock-core/src/ai/CAPABILITIES.md); plugin test อยู่ใน CI แล้ว | CLI, SQLite + plugin marker, edit เป็น dry-run ต้องทดสอบกับตัวจริง |
 | 54 | Oxygen | 4 | F/C | ไม่มี | ยังไม่เริ่ม | — | — | Eclipse fragment หรือ plugin ของ Oxygen |
-| 55 | PhpStorm | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
+| 55 | PhpStorm | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
 | 56 | Postman | 3 | D | Desktop tracker | ใช้ build ร่วม ยังไม่ตรวจ | — | — | foreground app แบบ opt-in |
 | 57 | PowerPoint | 4 | F/N+D | ไม่มี | ยังไม่เริ่ม | — | — | Office.js add-in ห้ามส่งเนื้อหา slide |
 | 58 | Processing | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
 | 59 | Pulsar | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
-| 60 | PyCharm | 2B | F | `extensions/jetbrains` (PR #140) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md) | ติดตั้ง ZIP แล้วตรวจ edit/save กับ server และ Dashboard, ทบทวนกรณี CLI ไม่รับแล้ว event อาจหาย |
-| 61 | Qoder | 2A | F | VS Code extension | ใช้ build ร่วม ยังไม่ตรวจ | — | — | ติดตั้ง VSIX แล้วยืนยัน editor ID |
+| 60 | PyCharm | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
+| 61 | Qoder | 2A | F | VS Code extension (`ea9b1569`) ส่ง editor ตาม host | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [hostIdentity](../extensions/vscode/src/hostIdentity.ts): unit test (29 พ.ย.) | ติดตั้ง VSIX แล้วยืนยัน uriScheme `qoder` |
 | 62 | Recaf | 7 | N | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจ plugin API |
 | 63 | ReClassEx | 7 | N/D | ไม่มี | ยังไม่เริ่ม | — | — | ห้ามอ่านหน่วยความจำ ใช้ Desktop ถ้าไม่มี event |
-| 64 | Rider | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
+| 64 | Rider | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin`, ยืนยัน `isInContent` ของไฟล์ใน solution |
 | 65 | Roblox Studio | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | ตรวจสิทธิ์ plugin ก่อน |
-| 66 | RubyMine | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
-| 67 | RustRover | 2B | F | ไม่มี | ยังไม่เริ่ม | — | — | รอ Kotlin plugin ร่วม |
+| 66 | RubyMine | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
+| 67 | RustRover | 2B | F | `extensions/jetbrains` 0.5.0 (`4e34a770`) | พัฒนาแล้ว | ยังไม่มีผลใน host จริง | [README](../extensions/jetbrains/README.md): unit test 18 รายการ + ZIP build (29 พ.ย.) | ติดตั้ง ZIP แล้วตรวจ focus/edit/save, spool เมื่อ CLI ล้ม/ปิด IDE กับ server และ Dashboard, รัน `verifyPlugin` |
 | 68 | Safari | 1A | B | `extensions/browser` (Safari Web Extension + companion) | ติดข้อจำกัด | archive แบบไม่ sign, Xcode, macOS arm64 | [host validation](extension-host-validation-2026-11-19.md) | ต้องมี Apple Developer team และ App Group ที่ provision แล้ว `safari-project.mjs` รองรับ `project.xcproj` แล้ว |
 | 69 | SiYuan | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
 | 70 | Sketch | 5 | N | ไม่มี | ยังไม่เริ่ม | — | — | — |
@@ -117,10 +117,10 @@
 | ตรวจเวลา | 0 |
 | ผ่านในโปรแกรมจริง | 0 |
 | ทดสอบอัตโนมัติผ่าน | 7 |
-| พัฒนาแล้ว | 9 |
-| ติดข้อจำกัด | 1 |
-| ใช้ build ร่วม ยังไม่ตรวจ | 9 |
-| ยังไม่เริ่ม | 49 |
+| พัฒนาแล้ว | 23 |
+| ติดข้อจำกัด | 3 |
+| ใช้ build ร่วม ยังไม่ตรวจ | 5 |
+| ยังไม่เริ่ม | 37 |
 | รวม | 75 |
 
 ยังไม่มีโปรแกรมใดอยู่ในสถานะเผยแพร่แล้วตามเกณฑ์ของแผนนี้
@@ -130,5 +130,8 @@
 - Chrome ผ่านเส้นทาง extension → API → Dashboard ในเครื่องแล้ว (22 พ.ย.) ด้วยบัญชีทดสอบ, build แบบ loopback และ headless
   host อื่นยังเป็น fixture, recording CLI หรือการทดสอบแยกส่วน ยังไม่มี host ใดผ่านด้วยบัญชีจริงบน production
 - ฉบับ 20 พ.ย. ให้สถานะ VS Code, Claude Code และ Codex CLI สูงกว่าหลักฐาน ฉบับนี้ลดลงตามนิยามด้านบน
+- ชุด 2 (29 พ.ย., branch `claude/extension-batch2`) พัฒนาและผ่าน unit test เท่านั้น ยังไม่ได้ติดตั้งใน host ใด
+  สถานะ "พัฒนาแล้ว" ของ 2A/2B จึงยังต้องผ่านการทดสอบรวมในเครื่องจริงก่อนเลื่อนขึ้น
+- แถว 2C ระบุ surface (CLI/IDE), แหล่งหลักฐาน (hook, transcript, SQLite, plugin marker) และส่ง edit หรือ dry-run ในคอลัมน์งานถัดไป
 - เครื่องทดสอบ resolve `api.atoaxis.com` ไม่ได้ ผลส่งเข้า production จึงยังไม่ได้ตรวจ
 - ทดสอบเฉพาะ macOS arm64 ช่อง Windows และ Linux ยังว่าง
