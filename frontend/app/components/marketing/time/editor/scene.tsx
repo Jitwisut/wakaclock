@@ -935,7 +935,6 @@ function FloatingIsland({
         <mesh castShadow geometry={built.ground} material={materials.ground} receiveShadow />
         <mesh geometry={built.water} material={sky.water} receiveShadow />
         <mesh castShadow geometry={built.place.body} material={materials.ground} receiveShadow />
-        <mesh geometry={built.place.body} material={sky.outline} />
         <mesh geometry={built.place.glow} material={sky.glow} />
         <mesh
           geometry={shapes.plane}
@@ -1007,7 +1006,6 @@ export function Landmarks({ detail = 1, particles }: { detail?: number; particle
         shared.sky.cloud,
         shared.sky.fall,
         shared.sky.glow,
-        shared.sky.outline,
         shared.sky.rainbow,
         shared.sky.water,
       ]) {

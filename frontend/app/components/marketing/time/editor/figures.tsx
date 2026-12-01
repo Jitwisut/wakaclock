@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef } from 'react';
 
 import { useFrame, useThree } from '@react-three/fiber';
 import {
-  BackSide,
   type BufferGeometry,
   type Camera,
   CapsuleGeometry,
@@ -145,23 +144,9 @@ function step(
 
 /**
  * The look (owner 2026-11-15: "sharper, bigger, better looking"): collectible vinyl toys —
- * big heads, real faces, soft rounded parts in matte paint, and a thin dark outline round
- * every main part so the silhouette reads crisply from across the desk.
+ * big heads, real faces, soft rounded parts in matte paint. (The thin dark outline round
+ * every part came off 2026-12-01: the owner found the black edges too strong.)
  */
-const OUTLINE = 0.045;
-
-function outlineMaterial() {
-  const material = new MeshBasicMaterial({ color: '#120d0a', side: BackSide });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      `#include <begin_vertex>\ntransformed += normal * ${OUTLINE.toFixed(3)};`
-    );
-  };
-  material.customProgramCacheKey = () => 'figure-outline';
-  return material;
-}
-
 function paint(
   color: string,
   roughness = 0.55,
@@ -174,23 +159,21 @@ function paint(
 function useKit<T extends Record<string, BufferGeometry>, M extends Record<string, Material>>(
   build: () => { geometry: T; paint: M }
 ) {
-  const kit = useMemo(() => ({ ...build(), outline: outlineMaterial() }), []); // eslint-disable-line react-hooks/exhaustive-deps -- built once
+  const kit = useMemo(() => build(), []); // eslint-disable-line react-hooks/exhaustive-deps -- built once
   useEffect(
     () => () => {
       for (const geometry of Object.values(kit.geometry)) geometry.dispose();
       for (const material of Object.values(kit.paint)) material.dispose();
-      kit.outline.dispose();
     },
     [kit]
   );
   return kit;
 }
 
-/** A part of a toy: its mesh and, for the silhouette parts, the outline shell round it. */
+/** A part of a toy: its mesh, casting a shadow unless told not to. */
 function Part({
   geometry,
   material,
-  outline,
   position,
   rotation,
   scale,
@@ -198,7 +181,6 @@ function Part({
 }: {
   geometry: BufferGeometry;
   material: Material;
-  outline?: Material;
   position?: [number, number, number];
   rotation?: [number, number, number];
   scale?: [number, number, number] | number;
@@ -207,7 +189,6 @@ function Part({
   return (
     <group position={position} rotation={rotation} scale={scale}>
       <mesh castShadow={shadow} geometry={geometry} material={material} />
-      {outline ? <mesh geometry={geometry} material={outline} /> : null}
     </group>
   );
 }
@@ -333,7 +314,7 @@ function Developer() {
       lip: paint('#b06a5d', 0.6),
     },
   }));
-  const { geometry: g, outline, paint: p } = kit;
+  const { geometry: g, paint: p } = kit;
   const root = useRef<Group>(null);
   const body = useRef<Group>(null);
   const eyes = useRef<Group>(null);
@@ -376,15 +357,15 @@ function Developer() {
         joints.current.hips[index] = node;
       }}
     >
-      <Part geometry={g.thigh} material={p.denim} outline={outline} position={[0, -0.42, 0]} />
+      <Part geometry={g.thigh} material={p.denim} position={[0, -0.42, 0]} />
       <group
         position={[0, -0.86, 0]}
         ref={(node) => {
           joints.current.knees[index] = node;
         }}
       >
-        <Part geometry={g.shin} material={p.denim} outline={outline} position={[0, -0.4, 0]} />
-        <Part geometry={g.shoe} material={p.white} outline={outline} position={[0, -0.95, 0.08]} />
+        <Part geometry={g.shin} material={p.denim} position={[0, -0.4, 0]} />
+        <Part geometry={g.shoe} material={p.white} position={[0, -0.95, 0.08]} />
         <Part geometry={g.sole} material={p.ink} position={[0, -1.04, 0.08]} shadow={false} />
       </group>
     </group>
@@ -397,15 +378,15 @@ function Developer() {
         joints.current.shoulders[index] = node;
       }}
     >
-      <Part geometry={g.upperArm} material={p.hoodie} outline={outline} position={[0, -0.3, 0]} />
+      <Part geometry={g.upperArm} material={p.hoodie} position={[0, -0.3, 0]} />
       <group
         position={[0, -0.6, 0]}
         ref={(node) => {
           joints.current.elbows[index] = node;
         }}
       >
-        <Part geometry={g.forearm} material={p.hoodie} outline={outline} position={[0, -0.27, 0]} />
-        <Part geometry={g.hand} material={p.skin} outline={outline} position={[0, -0.6, 0]} />
+        <Part geometry={g.forearm} material={p.hoodie} position={[0, -0.27, 0]} />
+        <Part geometry={g.hand} material={p.skin} position={[0, -0.6, 0]} />
       </group>
     </group>
   );
@@ -414,19 +395,12 @@ function Developer() {
       <group ref={body}>
         {leg(-1, 0)}
         {leg(1, 1)}
-        <Part geometry={g.hips} material={p.denim} outline={outline} position={[0, 1.93, 0]} />
+        <Part geometry={g.hips} material={p.denim} position={[0, 1.93, 0]} />
         {/* Hoodie: body, shoulders, hood behind the neck, pocket, drawstrings. */}
-        <Part
-          geometry={g.torso}
-          material={p.hoodie}
-          outline={outline}
-          position={[0, 1.95, 0]}
-          scale={[1, 1, 0.6]}
-        />
+        <Part geometry={g.torso} material={p.hoodie} position={[0, 1.95, 0]} scale={[1, 1, 0.6]} />
         <Part
           geometry={g.shoulders}
           material={p.hoodie}
-          outline={outline}
           position={[0, 2.82, 0]}
           rotation={[0, 0, Math.PI / 2]}
           scale={[1, 1, 0.85]}
@@ -458,7 +432,7 @@ function Developer() {
         <Part geometry={g.neck} material={p.skin} position={[0, 3.05, 0]} />
         {/* Head: a lathe egg with a jaw and chin, about a sixth and a half of the height. */}
         <group position={[0, 3.46, 0.01]} scale={[0.62, 0.64, 0.68]}>
-          <Part geometry={g.head} material={p.skin} outline={outline} />
+          <Part geometry={g.head} material={p.skin} />
           {[-1, 1].map((side) => (
             <Part
               geometry={g.ear}
@@ -471,7 +445,6 @@ function Developer() {
           <Part
             geometry={g.hair}
             material={p.hair}
-            outline={outline}
             position={[0, 0.1, -0.02]}
             rotation={[-0.22, 0, 0]}
             scale={[1.02, 1.05, 1.08]}
@@ -533,18 +506,12 @@ function Developer() {
             shadow={false}
           />
           {/* Headphones over the hair, cups on the ears. */}
-          <Part
-            geometry={g.phones}
-            material={p.phones}
-            outline={outline}
-            position={[0, 0.06, -0.02]}
-          />
+          <Part geometry={g.phones} material={p.phones} position={[0, 0.06, -0.02]} />
           {[-1, 1].map((side) => (
             <Part
               geometry={g.cup}
               key={`cup${side}`}
               material={p.phones}
-              outline={outline}
               position={[side * 0.43, 0.02, -0.02]}
               rotation={[0, 0, Math.PI / 2]}
             />
@@ -590,7 +557,7 @@ function Robot() {
       }),
     },
   }));
-  const { geometry: g, outline, paint: p } = kit;
+  const { geometry: g, paint: p } = kit;
   const root = useRef<Group>(null);
   const body = useRef<Group>(null);
   const eyes = useRef<Group>(null);
@@ -623,8 +590,8 @@ function Robot() {
           position={[0, 0.1, 0]}
           rotation={[-Math.PI / 2, 0, 0]}
         />
-        <Part geometry={g.thruster} material={p.dark} outline={outline} position={[0, 0.58, 0]} />
-        <Part geometry={g.body} material={p.shell} outline={outline} position={[0, 1.25, 0]} />
+        <Part geometry={g.thruster} material={p.dark} position={[0, 0.58, 0]} />
+        <Part geometry={g.body} material={p.shell} position={[0, 1.25, 0]} />
         <Part geometry={g.panel} material={p.teal} position={[0, 1.2, 0.44]} shadow={false} />
         <Part geometry={g.light} material={p.eye} position={[0, 1.36, 0.48]} shadow={false} />
         {[-1, 1].map((side, index) => (
@@ -636,23 +603,13 @@ function Robot() {
             }}
             scale={[side, 1, 1]}
           >
-            <Part
-              geometry={g.arm}
-              material={p.shell}
-              outline={outline}
-              position={[0.06, -0.26, 0]}
-            />
-            <Part
-              geometry={g.hand}
-              material={p.teal}
-              outline={outline}
-              position={[0.1, -0.56, 0]}
-            />
+            <Part geometry={g.arm} material={p.shell} position={[0.06, -0.26, 0]} />
+            <Part geometry={g.hand} material={p.teal} position={[0.1, -0.56, 0]} />
           </group>
         ))}
         <Part geometry={g.neck} material={p.dark} position={[0, 1.83, 0]} />
         <group position={[0, 2.32, 0]}>
-          <Part geometry={g.head} material={p.shell} outline={outline} />
+          <Part geometry={g.head} material={p.shell} />
           <Part geometry={g.screen} material={p.screen} position={[0, 0, 0.44]} shadow={false} />
           <group position={[0, 0.05, 0.48]} ref={eyes}>
             {[-1, 1].map((side) => (
@@ -677,13 +634,12 @@ function Robot() {
               geometry={g.ear}
               key={`ear${side}`}
               material={p.teal}
-              outline={outline}
               position={[side * 0.62, 0, 0]}
               rotation={[0, 0, Math.PI / 2]}
             />
           ))}
           <Part geometry={g.antenna} material={p.dark} position={[0, 0.6, 0]} />
-          <Part geometry={g.ball} material={p.ball} outline={outline} position={[0, 0.82, 0]} />
+          <Part geometry={g.ball} material={p.ball} position={[0, 0.82, 0]} />
         </group>
       </group>
     </group>
