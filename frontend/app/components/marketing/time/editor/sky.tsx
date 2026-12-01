@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef } from 'react';
 
 import { useFrame } from '@react-three/fiber';
 import {
-  BackSide,
   BufferAttribute,
   BufferGeometry,
   Color,
@@ -37,8 +36,15 @@ import { voyage } from '../voyage/state';
 import { type Anchors } from './buildings';
 import { eveningLevel } from './desk';
 import { GUTTER_RIGHT, ISLAND_TOP, LANDMARK_X, stopBase } from './file-plan';
-import { ISLAND_DEPTH, ISLAND_RADIUS, type IslandPlan } from './island';
-import { cone, finish, lump, post, rod, solid } from './model-kit';
+import {
+  floatingRock,
+  ISLAND_DEPTH,
+  ISLAND_RADIUS,
+  type IslandPlan,
+  LIP,
+  rimRadius,
+} from './island';
+import { atFineness, cone, finish, lump, post, rod, solid } from './model-kit';
 
 /**
  * The sky round each floating island (owner 2026-11-27, after a reference of sky islands):
@@ -96,38 +102,15 @@ export interface SkyMaterials {
   cloud: MeshStandardMaterial;
   fall: MeshBasicMaterial;
   glow: MeshStandardMaterial;
-  outline: MeshBasicMaterial;
   rainbow: MeshBasicMaterial;
   streaks: DataTexture;
   water: MeshStandardMaterial;
-}
-
-/** How far the buildings' dark outline stands out from their surface (m): about a pixel. */
-const OUTLINE = 0.07;
-
-/**
- * The buildings' thin dark outline (owner 2026-11-27, "sharper"): an inside-out shell pushed
- * out along each vertex's averaged normal, drawn behind the building, like the figurines'.
- */
-function outlineMaterial() {
-  const material = new MeshBasicMaterial({ color: '#1a130e', side: BackSide });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 outlineNormal;')
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>\ntransformed += outlineNormal * ${OUTLINE.toFixed(3)};`
-      );
-  };
-  material.customProgramCacheKey = () => 'island-outline';
-  return material;
 }
 
 export function makeSkyMaterials(): SkyMaterials {
   const streaks = streakTexture();
   return {
     streaks,
-    outline: outlineMaterial(),
     // Cotton wool: pale, matte and a little self-lit, so it stays soft white in lamplight.
     cloud: new MeshStandardMaterial({
       color: '#f3ede4',
@@ -193,16 +176,18 @@ export function buildFall(plan: IslandPlan): BufferGeometry {
   const position = ribbon.getAttribute('position');
   const colours = new Float32Array(position.count * 4);
   const { angle } = plan.waterfall;
+  const rim = rimRadius(angle, plan.phase);
   const out = { x: Math.cos(angle), z: Math.sin(angle) };
   const side = { x: -out.z, z: out.x };
   for (let index = 0; index < position.count; index += 1) {
     const across = position.getX(index); // −0.5 … 0.5
     const t = 0.5 - position.getY(index); // 0 at the lip, 1 at the bottom
     const width = 1.2 + 1.6 * t;
-    const reach = ISLAND_RADIUS + 0.4 + 2.2 * Math.sqrt(t) - 0.6 * t;
+    const reach = rim + 0.15 + 2.2 * Math.sqrt(t) - 0.6 * t;
     const x = out.x * reach + side.x * across * width;
     const z = out.z * reach + side.z * across * width;
-    position.setXYZ(index, x, ISLAND_TOP + 0.15 - t * FALL, z);
+    // From just over the turf's lip down to the cloud bank.
+    position.setXYZ(index, x, ISLAND_TOP - LIP + 0.2 - t * (FALL - LIP + 0.05), z);
     const edge = 1 - Math.abs(across) * 1.6;
     const alpha = Math.max(0, edge) * (t > 0.75 ? (1 - t) / 0.25 : 1) * 0.85;
     colours.set([1, 1, 1, alpha], index * 4);
@@ -218,12 +203,12 @@ function buildFoam(plan: IslandPlan, seed: number) {
   const { angle } = plan.waterfall;
   const parts: BufferGeometry[] = [];
   for (let index = 0; index < 5; index += 1) {
-    const reach = ISLAND_RADIUS + 0.2 + random() * 0.6;
+    const reach = rimRadius(angle, plan.phase) - 0.1 + random() * 0.5;
     const spread = angle + (random() - 0.5) * 0.12;
     parts.push(
       lump(
         0.35 + random() * 0.25,
-        [Math.cos(spread) * reach, ISLAND_TOP + 0.25, Math.sin(spread) * reach],
+        [Math.cos(spread) * reach, ISLAND_TOP - LIP * 0.5 + 0.05, Math.sin(spread) * reach],
         '#e6ecea',
         0.6
       )
@@ -354,8 +339,8 @@ function CloudBank({
   seed: number;
 }) {
   const puffs = useMemo(() => cloudPuffs(seed, detail), [detail, seed]);
-  // Rounder puffs where the device can afford them.
-  const geometry = useMemo(() => new IcosahedronGeometry(1, detail >= 1 ? 2 : 1), [detail]);
+  // Round puffs (a curved outline, not a polygon) where the device can afford them.
+  const geometry = useMemo(() => new IcosahedronGeometry(1, detail >= 1 ? 3 : 2), [detail]);
   const bank = useRef<InstancedMesh>(null);
   const drift = useRef<Group>(null);
   useEffect(() => () => geometry.dispose(), [geometry]);
@@ -419,11 +404,17 @@ function buildIslet(islet: Islet, seed: number) {
   const body: BufferGeometry[] = [];
   const glow: BufferGeometry[] = [];
   const s = islet.size;
-  body.push(post(s, s * 0.9, 0.5 * s, [0, -0.5 * s, 0], '#55705a', 9));
-  const rock = cone(s * 0.85, s * 2.2, [0, 0, 0], '#4e5363', 8);
-  rock.rotateX(Math.PI);
-  rock.translate(0, -0.45 * s, 0);
-  body.push(rock);
+  // The same sculpted rock as the islands', in miniature: turf lip, strata, a rounded tip.
+  body.push(
+    floatingRock({
+      depth: 2.65 * s,
+      lean: 0,
+      phase: (seed * 0.37) % (Math.PI * 2),
+      radius: s,
+      seed,
+      top: 0,
+    }).geometry
+  );
   if (islet.hut) {
     body.push(post(0.45 * s, 0.5 * s, 0.6 * s, [0, 0, 0], '#cdbf9f', 6));
     body.push(cone(0.65 * s, 0.6 * s, [0, 0.6 * s, 0], '#8a4f3c', 6));
@@ -463,11 +454,13 @@ function Islets({
     const islets = isletPlan(seed, detail);
     const body: BufferGeometry[] = [];
     const lights: BufferGeometry[] = [];
-    for (const [index, islet] of islets.entries()) {
-      const built = buildIslet(islet, seed * 31 + index);
-      body.push(...built.body);
-      lights.push(...built.glow);
-    }
+    atFineness(detail, () => {
+      for (const [index, islet] of islets.entries()) {
+        const built = buildIslet(islet, seed * 31 + index);
+        body.push(...built.body);
+        lights.push(...built.glow);
+      }
+    });
     const merge = (parts: BufferGeometry[]) => {
       if (parts.length === 0) return null;
       const merged = mergeGeometries(parts, false) as BufferGeometry;

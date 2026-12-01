@@ -1,11 +1,11 @@
-import { type BufferGeometry, Float32BufferAttribute, Vector3 } from 'three';
+import { type BufferGeometry, Vector3 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { seededRandom } from '../time-data';
 
 import { ISLAND_TOP } from './file-plan';
 import { type IslandPlan, type Slot } from './island';
-import { box, cone, dome, lump, post, rod } from './model-kit';
+import { atFineness, box, cone, dome, lump, post, rod } from './model-kit';
 
 /**
  * The buildings on each place's island (owner 2026-11-27: "creative buildings", themed on
@@ -160,7 +160,7 @@ function ship(k: Kit) {
   // A sky ship moored on its cradle: hull, deck house, mast and sail, and its gas envelope.
   k.body.push(box([0.4, 1.2, 4], [-1.4, g + 0.6, 0], WOOD));
   k.body.push(box([0.4, 1.2, 4], [1.4, g + 0.6, 0], WOOD));
-  const hull = lump(1, [0, 0, 0], WOOD, 1, 1);
+  const hull = lump(1, [0, 0, 0], WOOD, 1, 4.4, false);
   hull.scale(1.9, 1.1, 4.4);
   hull.translate(0, g + 2.3, 0);
   k.body.push(hull);
@@ -169,7 +169,7 @@ function ship(k: Kit) {
   pane(k, [0, g + 3.7, -1.18], [0.9, 0.4]);
   k.body.push(rod([0, g + 3, 0.8], [0, g + 11, 0.8], 0.12, WOOD));
   k.body.push(box([0.06, 3.6, 3], [0, g + 7, 1.6], CREAM));
-  const envelope = lump(1, [0, 0, 0], GOLD, 1, 1);
+  const envelope = lump(1, [0, 0, 0], GOLD, 1, 4.6, false);
   envelope.scale(2.2, 1.6, 4.6);
   envelope.translate(0, g + 13.2, 0);
   k.body.push(envelope);
@@ -254,7 +254,7 @@ function signal(k: Kit) {
     }
   }
   k.body.push(box([1, 0.3, 1], [0, g + height + 0.15, 0], SLATE));
-  k.glow.push(lump(0.42, [0, g + height + 0.7, 0], '#f2c27a', 1, 1));
+  k.glow.push(lump(0.42, [0, g + height + 0.7, 0], '#f2c27a', 1, 1, false));
   k.anchors.lights.push([0, g + height + 0.7, 0]);
   k.body.push(rod([0.4, g + height, 0], [0.4, g + height + 2.6, 0], 0.05, WOOD));
   k.body.push(box([1.2, 0.6, 0.04], [1.05, g + height + 2.2, 0], GOLD));
@@ -376,35 +376,6 @@ function place(k: Kit, slot: Slot, facing: number) {
   }
 }
 
-/**
- * Gives a building an `outlineNormal` per vertex: the average of every face normal meeting
- * at that point. The outline shell (scene.tsx) pushes the surface out along it, so the shell
- * stays closed round corners where the faces' own normals would split it apart.
- */
-export function addOutlineNormals(geometry: BufferGeometry) {
-  const position = geometry.getAttribute('position');
-  const normal = geometry.getAttribute('normal');
-  const sums = new Map<string, [number, number, number]>();
-  const keyAt = (index: number) =>
-    `${position.getX(index).toFixed(3)},${position.getY(index).toFixed(3)},${position.getZ(index).toFixed(3)}`;
-  for (let index = 0; index < position.count; index += 1) {
-    const key = keyAt(index);
-    const sum = sums.get(key) ?? [0, 0, 0];
-    sum[0] += normal.getX(index);
-    sum[1] += normal.getY(index);
-    sum[2] += normal.getZ(index);
-    sums.set(key, sum);
-  }
-  const out = new Float32Array(position.count * 3);
-  for (let index = 0; index < position.count; index += 1) {
-    const [x, y, z] = sums.get(keyAt(index)) as [number, number, number];
-    const length = Math.hypot(x, y, z) || 1;
-    out.set([x / length, y / length, z / length], index * 3);
-  }
-  geometry.setAttribute('outlineNormal', new Float32BufferAttribute(out, 3));
-  return geometry;
-}
-
 function merge(parts: BufferGeometry[]) {
   const merged = mergeGeometries(parts, false) as BufferGeometry;
   for (const part of parts) part.dispose();
@@ -416,6 +387,10 @@ function merge(parts: BufferGeometry[]) {
  * cottages round it, and a path of stepping stones from the chart to the building.
  */
 export function buildPlace(id: string, plan: IslandPlan, seed: number, detail = 1): Building {
+  return atFineness(detail, () => buildPlaceAt(id, plan, seed, detail));
+}
+
+function buildPlaceAt(id: string, plan: IslandPlan, seed: number, detail: number): Building {
   const all = kit();
   const theme = kit();
   (THEMES[id] ?? tavern)(theme);
@@ -452,7 +427,7 @@ export function buildPlace(id: string, plan: IslandPlan, seed: number, detail = 
   }
   return {
     anchors: all.anchors,
-    body: addOutlineNormals(merge(all.body)),
+    body: merge(all.body),
     glow: merge(all.glow),
   };
 }
