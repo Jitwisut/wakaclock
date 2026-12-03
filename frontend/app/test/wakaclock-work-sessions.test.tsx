@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkSessionReceiptDrawer } from '@/components/wakaclock/work-session-receipt';
+import { WakaclockError } from '@/lib/wakaclock/client';
 import {
   getSessionEvidence,
   getWorkSession,
@@ -32,6 +33,33 @@ function renderReceipt() {
   );
   return { ...render(view()), client, onClose, view };
 }
+
+function replayPage(start: number, end: number, cursor: null | string = null) {
+  return {
+    operations: Array.from({ length: end - start + 1 }, (_, offset) => ({
+      event_id: `operation-${start + offset}`,
+      occurred_at: 1,
+      actor: 'ai_verified',
+      agent: 'codex',
+      model: 'replay-fixture',
+      provider: 'openai',
+      repair_reference: `repair-${start + offset}`,
+      lines_added: start + offset,
+      lines_deleted: start + offset === 0 ? null : 0,
+      revision: 1,
+      identity_source: 'agent_hook',
+      identity_reason: null,
+    })),
+    has_more: cursor != null,
+    next_cursor: cursor,
+    date_basis: 'whole_native_session',
+  };
+}
+
+async function openReplay() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Replay session' }));
+  return within(screen.getByRole('region', { name: 'Session replay' }));
+}
 beforeEach(() => {
   vi.mocked(getWorkSession).mockResolvedValue(structuredClone(receiptFixture));
   vi.mocked(getSessionEvidence).mockResolvedValue({
@@ -43,6 +71,190 @@ beforeEach(() => {
   vi.mocked(setSessionOutcome).mockResolvedValue(undefined);
 });
 describe('work session receipt', () => {
+  it('plays, pauses, jumps, and continues from event 25 to 26', async () => {
+    vi.mocked(getSessionEvidence).mockImplementation(async (_id, cursor, options) => {
+      if (options?.order === 'asc') return cursor ? replayPage(25, 25) : replayPage(0, 24, 'next');
+      return replayPage(0, -1);
+    });
+    renderReceipt();
+    const replay = await openReplay();
+    expect(await replay.findByRole('heading', { name: 'Event 1' })).toBeVisible();
+    expect(replay.getByText('+0 / Deletions unavailable')).toBeVisible();
+    expect(replay.getByText(/agent_hook/)).toBeVisible();
+    expect(replay.getByRole('button', { name: 'Previous' })).toBeDisabled();
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(replay.getByRole('button', { name: 'Play' }));
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(replay.getByRole('heading', { name: 'Event 2' })).toBeVisible();
+      fireEvent.click(replay.getByRole('button', { name: 'Pause' }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(replay.getByRole('heading', { name: 'Event 2' })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    fireEvent.click(replay.getByRole('button', { name: /^Event 25 / }));
+    fireEvent.click(replay.getByRole('button', { name: 'Next' }));
+    expect(await replay.findByRole('heading', { name: 'Event 26' })).toBeVisible();
+    expect(replay.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(replay.getAllByRole('listitem')).toHaveLength(26);
+    fireEvent.click(replay.getByRole('button', { name: 'Previous' }));
+    expect(replay.getByRole('heading', { name: 'Event 25' })).toBeVisible();
+  });
+
+  it('keeps the current event on a network failure, then restarts for an invalidated cursor', async () => {
+    let nextAttempts = 0;
+    let firstAttempts = 0;
+    vi.mocked(getSessionEvidence).mockImplementation(async (_id, cursor, options) => {
+      if (options?.order !== 'asc') return replayPage(0, -1);
+      if (cursor === 'old') {
+        if (++nextAttempts === 1) throw new Error('offline');
+        throw new WakaclockError('operation evidence cursor is invalid', 400);
+      }
+      return ++firstAttempts === 1 ? replayPage(0, 1, 'old') : replayPage(10, 11);
+    });
+    renderReceipt();
+    const replay = await openReplay();
+    fireEvent.click(await replay.findByRole('button', { name: /^Event 2 / }));
+    fireEvent.click(replay.getByRole('button', { name: 'Next' }));
+    expect(await replay.findByRole('alert')).toHaveTextContent('Could not load the next events');
+    expect(replay.getByRole('heading', { name: 'Event 2' })).toBeVisible();
+    fireEvent.click(replay.getByRole('button', { name: 'Retry next events' }));
+    expect(await replay.findByText('+10 / −0')).toBeVisible();
+    expect(replay.getByRole('heading', { name: 'Event 1' })).toBeVisible();
+    expect(replay.getByRole('button', { name: 'Play' })).toBeVisible();
+  });
+
+  it('shows an empty replay and clears playback on account change', async () => {
+    let replaySignal: AbortSignal | undefined;
+    let finish: ((page: ReturnType<typeof replayPage>) => void) | undefined;
+    vi.mocked(getSessionEvidence).mockImplementation(async (_id, _cursor, options) => {
+      if (options?.order !== 'asc') return replayPage(0, -1);
+      if (replaySignal) return replayPage(0, -1);
+      replaySignal = options.signal;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const view = renderReceipt();
+    const oldReplay = await openReplay();
+    expect(oldReplay.getByRole('status')).toHaveTextContent('Loading replay');
+    view.rerender(view.view(receiptFixture.id, 'user-b'));
+    expect(replaySignal?.aborted).toBe(true);
+    await act(async () => finish?.(replayPage(99, 99)));
+    const replay = await openReplay();
+    expect(await replay.findByText(/No recorded operations are available/)).toBeVisible();
+    expect(replay.queryByText('+99 / −0')).not.toBeInTheDocument();
+    expect(screen.getByText('Reported usage')).toBeVisible();
+  });
+
+  it('refreshes the receipt when the first replay page has a newer revision', async () => {
+    let serverRevision = 'old';
+    vi.mocked(getWorkSession).mockImplementation(async () => ({
+      ...receiptFixture,
+      evidence_revision: serverRevision,
+      evidence_count: 1,
+      lines: {
+        ...receiptFixture.lines,
+        verified_ai_added: {
+          ...receiptFixture.lines.verified_ai_added,
+          value: serverRevision === 'old' ? 11 : 42,
+        },
+      },
+    }));
+    vi.mocked(getSessionEvidence).mockImplementation(async (_id, _cursor, options) => {
+      if (options?.revision !== serverRevision) throw new WakaclockError('evidence changed', 409);
+      return serverRevision === 'old' ? replayPage(11, 11) : replayPage(42, 42);
+    });
+    renderReceipt();
+    const evidence = within(await screen.findByRole('region', { name: 'Operation evidence' }));
+    expect(await evidence.findByText(/\+11/)).toBeVisible();
+    serverRevision = 'new';
+    await openReplay();
+    expect(await screen.findByText('+42 / −0')).toBeVisible();
+    expect(await evidence.findByText(/\+42/)).toBeVisible();
+    expect(evidence.queryByText(/\+11/)).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole('region', { name: 'Line evidence' })).getByText('42')
+    ).toBeVisible();
+  });
+
+  it('checks for a new revision before playing fully loaded evidence', async () => {
+    let serverRevision = 'old';
+    vi.mocked(getWorkSession).mockImplementation(async () => ({
+      ...receiptFixture,
+      evidence_revision: serverRevision,
+      evidence_count: 2,
+    }));
+    vi.mocked(getSessionEvidence).mockImplementation(async () =>
+      serverRevision === 'old' ? replayPage(11, 12) : replayPage(42, 43)
+    );
+    renderReceipt();
+    const replay = await openReplay();
+    fireEvent.click(await replay.findByRole('button', { name: 'Next' }));
+    expect(replay.getByRole('heading', { name: 'Event 2' })).toBeVisible();
+    serverRevision = 'new';
+    fireEvent.click(replay.getByRole('button', { name: 'Replay' }));
+    expect(await screen.findByText('+42 / −0')).toBeVisible();
+    const refreshed = within(screen.getByRole('region', { name: 'Session replay' }));
+    expect(refreshed.getByRole('heading', { name: 'Event 1' })).toBeVisible();
+    expect(refreshed.getByRole('button', { name: 'Play' })).toBeEnabled();
+    expect(refreshed.queryByText('+12 / −0')).not.toBeInTheDocument();
+  });
+
+  it('keeps the current event when only the outcome changes', async () => {
+    let outcome: typeof receiptFixture.outcome = null;
+    vi.mocked(getWorkSession).mockImplementation(async () => ({
+      ...receiptFixture,
+      evidence_count: 2,
+      revision_fingerprint: outcome ? 'updated-outcome' : 'original',
+      outcome,
+    }));
+    vi.mocked(getSessionEvidence).mockResolvedValue(replayPage(11, 12));
+    vi.mocked(setSessionOutcome).mockImplementation(async (_id, value) => {
+      outcome = { value, version: 1, updated_at: receiptFixture.generated_at };
+    });
+    renderReceipt();
+    const replay = await openReplay();
+    fireEvent.click(await replay.findByRole('button', { name: 'Next' }));
+    fireEvent.change(screen.getByLabelText('Your outcome'), { target: { value: 'completed' } });
+    await waitFor(() => expect(screen.getByLabelText('Your outcome')).toHaveValue('completed'));
+    expect(replay.getByRole('heading', { name: 'Event 2' })).toBeVisible();
+    expect(replay.getByText('+12 / −0')).toBeVisible();
+  });
+
+  it('refreshes fully loaded evidence while the replay stays open', async () => {
+    let serverRevision = 'old';
+    vi.mocked(getWorkSession).mockImplementation(async () => ({
+      ...receiptFixture,
+      evidence_revision: serverRevision,
+      evidence_count: 1,
+    }));
+    vi.mocked(getSessionEvidence).mockImplementation(async () =>
+      serverRevision === 'old' ? replayPage(11, 11) : replayPage(42, 42)
+    );
+    vi.useFakeTimers();
+    try {
+      renderReceipt();
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      fireEvent.click(screen.getByRole('button', { name: 'Replay session' }));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(screen.getByText('+11 / −0')).toBeVisible();
+      serverRevision = 'new';
+      await act(() => vi.advanceTimersByTimeAsync(30_010));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(screen.getByText('+42 / −0')).toBeVisible();
+      expect(screen.queryByText('+11 / −0')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps loading visible, retries a failed read, and closes with Escape', async () => {
     let finish!: (value: typeof receiptFixture) => void;
     vi.mocked(getWorkSession)
@@ -121,7 +333,11 @@ describe('work session receipt', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'More evidence' }));
     expect(await screen.findByText(/Additions unavailable/)).toBeVisible();
     expect(screen.getByText(/Source unavailable/)).toBeVisible();
-    expect(getSessionEvidence).toHaveBeenLastCalledWith(receiptFixture.id, 'next');
+    expect(getSessionEvidence).toHaveBeenLastCalledWith(
+      receiptFixture.id,
+      'next',
+      expect.objectContaining({ revision: receiptFixture.evidence_revision })
+    );
     let finish!: (value: typeof page) => void;
     vi.mocked(getSessionEvidence).mockReturnValue(
       new Promise((resolve) => {
@@ -132,6 +348,7 @@ describe('work session receipt', () => {
       view.client.setQueryData(sessionKeys.detail('user-a', receiptFixture.id), {
         ...receiptFixture,
         evidence_count: 1,
+        evidence_revision: 'new-evidence',
         revision_fingerprint: 'new',
       });
     });

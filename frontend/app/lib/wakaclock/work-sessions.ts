@@ -29,6 +29,7 @@ export interface WorkSessionReceipt {
   evidence_count: number;
   evidence_references: string[];
   evidence_references_truncated: boolean;
+  evidence_revision?: string;
   generated_at: string;
   id: string;
   identity_status: string;
@@ -81,6 +82,8 @@ export const sessionKeys = {
   detail: (user: string, id: string) => ['wakaclock', user, 'work-session', id] as const,
   evidence: (user: string, id: string, revision?: string) =>
     ['wakaclock', user, 'work-session', id, 'evidence', revision] as const,
+  replay: (user: string, id: string, revision: string) =>
+    ['wakaclock', user, 'work-session', id, 'evidence', revision, 'asc'] as const,
   list: (user: string, filters: SessionFilters) =>
     ['wakaclock', user, 'work-sessions', filters] as const,
 };
@@ -98,11 +101,18 @@ export async function getWorkSession(id: string) {
     )
   );
 }
-export async function getSessionEvidence(id: string, cursor?: string) {
+export async function getSessionEvidence(
+  id: string,
+  cursor?: string,
+  options?: { order?: 'asc'; revision?: string; signal?: AbortSignal }
+) {
   return unwrapV2(
     await wakaclockV2Client.get<V2Envelope<OperationEvidencePage>>(
       `/me/work-sessions/${encodeURIComponent(id)}/evidence`,
-      { params: { cursor, limit: 25 } }
+      {
+        params: { cursor, limit: 25, order: options?.order, revision: options?.revision },
+        signal: options?.signal,
+      }
     )
   );
 }

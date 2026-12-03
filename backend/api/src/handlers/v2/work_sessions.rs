@@ -19,6 +19,23 @@ pub struct SessionQuery {
     limit: Option<usize>,
     cursor: Option<String>,
 }
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum EvidenceOrder {
+    #[default]
+    Desc,
+    Asc,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionEvidenceQuery {
+    cursor: Option<String>,
+    limit: Option<usize>,
+    revision: Option<String>,
+    #[serde(default)]
+    order: EvidenceOrder,
+}
 #[derive(Debug, Deserialize, Serialize, Row)]
 pub struct SessionSummary {
     pub id: String,
@@ -261,10 +278,33 @@ async fn operations(
             "session exceeds the 10000 operation receipt limit; totals were not truncated",
         ));
     }
-    Ok(rows
+    let mut evidence: Vec<_> = rows
         .into_iter()
-        .map(|r| operation_evidence_from_row(user, r))
-        .collect())
+        .map(|row| {
+            let uses_change_id = row.ai_event_id.as_deref().is_none_or(str::is_empty);
+            let mut op = operation_evidence_from_row(user, row);
+            if uses_change_id {
+                // Canonical change IDs and event IDs are distinct namespaces. Keep the
+                // shared Trust Center repair reference for consumers of that contract.
+                op.event_id = digest(&[
+                    "session-change-event-v1",
+                    &user.to_string(),
+                    &op.repair_reference,
+                ]);
+            }
+            op
+        })
+        .collect();
+    evidence.sort_by(|a, b| {
+        b.occurred_at
+            .total_cmp(&a.occurred_at)
+            .then_with(|| a.event_id.cmp(&b.event_id))
+    });
+    Ok(evidence)
+}
+
+fn evidence_revision(operations: &[OperationEvidence]) -> Result<String, ApiError> {
+    Ok(digest(&[&serde_json::to_string(operations).map_err(ApiError::internal)?]))
 }
 #[derive(Deserialize, Row)]
 struct SegmentsRow {
@@ -431,7 +471,7 @@ fn assemble(
             "inferred_operations": operations.iter().filter(|r| r.actor == "ai_inferred").count(),
             "unknown_operations": operations.iter().filter(|r| r.actor == "unknown").count(),
             "reason": if !scoped { Some("collector_identity_missing") } else if operations.is_empty() { Some("no_exact_session_operations") } else { None }},
-        "evidence_count": operations.len(),
+        "evidence_count": operations.len(), "evidence_revision": evidence_revision(operations)?,
         "evidence_references": operations.iter().take(100).map(|r| &r.event_id).collect::<Vec<_>>(),
         "evidence_references_truncated": operations.len() > 100,
         "diagnostics": {"latest_received_at": rows.iter().map(|r| r.received_at).max(),
@@ -533,19 +573,58 @@ pub async fn detail(
     Ok(Json(envelope(receipt, "UTC", None)))
 }
 
+fn evidence_cursor_key(id: &str, version: &str, order: EvidenceOrder) -> String {
+    match order {
+        EvidenceOrder::Desc => format!("session-evidence-v2:{id}:{version}"),
+        EvidenceOrder::Asc => format!("session-evidence-asc-v2:{id}:{version}"),
+    }
+}
+
+fn evidence_page(
+    mut ops: Vec<OperationEvidence>,
+    order: EvidenceOrder,
+    cursor: Option<&OperationEvidenceCursor>,
+    limit: usize,
+) -> Vec<OperationEvidence> {
+    // Reverse both sort keys so rows with the same timestamp paginate consistently.
+    if order == EvidenceOrder::Asc {
+        ops.reverse();
+    }
+    ops.into_iter()
+        .filter(|row| {
+            cursor.is_none_or(|cursor| match order {
+                EvidenceOrder::Desc => {
+                    row.occurred_at < cursor.last_time
+                        || (row.occurred_at == cursor.last_time
+                            && row.event_id > cursor.last_row_key)
+                }
+                EvidenceOrder::Asc => {
+                    row.occurred_at > cursor.last_time
+                        || (row.occurred_at == cursor.last_time
+                            && row.event_id < cursor.last_row_key)
+                }
+            })
+        })
+        .take(limit + 1)
+        .collect()
+}
+
 pub async fn evidence(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(query): Query<RangeQuery>,
+    Query(query): Query<SessionEvidenceQuery>,
 ) -> Result<Json<V2Envelope<OperationEvidencePage>>, ApiError> {
     let user = require_scope(&state, &headers, "read_ai_analytics").await?;
     enabled(&state)?;
     let rows = facts(&state, user, &id).await?;
     let ops = operations(&state, user, &rows[0]).await?;
     // Bind pages to the canonical revision set: don't silently skip changed evidence.
-    let version = digest(&[&serde_json::to_string(&ops).map_err(ApiError::internal)?]);
-    let key = format!("session-evidence:{id}:{version}");
+    let version = evidence_revision(&ops)?;
+    if query.revision.as_ref().is_some_and(|expected| expected != &version) {
+        return Err(ApiError::conflict("session evidence changed; reload the receipt"));
+    }
+    let key = evidence_cursor_key(&id, &version, query.order);
     let cursor = query
         .cursor
         .as_deref()
@@ -562,16 +641,7 @@ pub async fn evidence(
         })
         .transpose()?;
     let limit = query.limit.unwrap_or(25).clamp(1, 100);
-    let mut operations: Vec<_> = ops
-        .into_iter()
-        .filter(|r| {
-            cursor.as_ref().is_none_or(|c| {
-                r.occurred_at < c.last_time
-                    || (r.occurred_at == c.last_time && r.repair_reference > c.last_row_key)
-            })
-        })
-        .take(limit + 1)
-        .collect();
+    let mut operations = evidence_page(ops, query.order, cursor.as_ref(), limit);
     let has_more = operations.len() > limit;
     operations.truncate(limit);
     let next_cursor = if has_more {
@@ -587,7 +657,7 @@ pub async fn evidence(
                         timezone: "UTC".into(),
                         project_id: None,
                         last_time: r.occurred_at,
-                        last_row_key: r.repair_reference.clone(),
+                        last_row_key: r.event_id.clone(),
                         expires_at: Utc::now().timestamp() + 3600,
                     },
                 )
@@ -1083,5 +1153,70 @@ mod tests {
         pg.execute("DELETE FROM users WHERE id=$1", &[&other])
             .await
             .unwrap();
+    }
+    #[test]
+    fn replay_evidence_paginates_across_timestamp_ties() {
+        let rows = || {
+            (0..26)
+                .map(|index| OperationEvidence {
+                    event_id: format!("{index:064}"),
+                    repair_reference: "a".repeat(64),
+                    occurred_at: if index == 0 { 2.0 } else { 1.0 },
+                    actor: "ai_verified".into(),
+                    agent: None,
+                    provider: None,
+                    model: None,
+                    identity_reason: None,
+                    identity_source: None,
+                    lines_added: None,
+                    lines_deleted: None,
+                    revision: 0,
+                })
+                .collect()
+        };
+        let user = Uuid::new_v4();
+        for order in [EvidenceOrder::Asc, EvidenceOrder::Desc] {
+            let mut page = evidence_page(rows(), order, None, 24);
+            assert_eq!(page.len(), 25);
+            page.truncate(24);
+            let last = page.last().unwrap();
+            let key = evidence_cursor_key("session", "revision", order);
+            let token = encode_operation_evidence_cursor(
+                "test-secret",
+                OperationEvidenceCursor {
+                    user_id: user,
+                    start: key.clone(),
+                    end: key.clone(),
+                    timezone: "UTC".into(),
+                    project_id: None,
+                    last_time: last.occurred_at,
+                    last_row_key: last.event_id.clone(),
+                    expires_at: Utc::now().timestamp() + 60,
+                },
+            )
+            .unwrap();
+            let decode = |user, key: &str| {
+                decode_operation_evidence_cursor(&token, "test-secret", user, key, key, "UTC", None)
+            };
+            let cursor = decode(user, &key).unwrap();
+            page.extend(evidence_page(rows(), order, Some(&cursor), 24));
+            let mut expected: Vec<_> = (0..26).map(|index| format!("{index:064}")).collect();
+            if order == EvidenceOrder::Asc {
+                expected.reverse();
+            }
+            assert_eq!(
+                page.into_iter().map(|row| row.event_id).collect::<Vec<_>>(),
+                expected
+            );
+
+            let other_order = if order == EvidenceOrder::Asc {
+                EvidenceOrder::Desc
+            } else {
+                EvidenceOrder::Asc
+            };
+            assert!(decode(user, &evidence_cursor_key("session", "revision", other_order)).is_err());
+            assert!(decode(user, &evidence_cursor_key("session", "changed", order)).is_err());
+            assert!(decode(Uuid::new_v4(), &key).is_err());
+        }
     }
 }

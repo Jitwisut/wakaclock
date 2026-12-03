@@ -1,5 +1,7 @@
 'use client';
 
+import { useCallback, useState } from 'react';
+
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 
@@ -11,6 +13,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import { WorkSessionReplay } from '@/components/wakaclock/work-session-replay';
+import { WakaclockError } from '@/lib/wakaclock/client';
 import {
   getSessionEvidence,
   getWorkSession,
@@ -54,18 +58,30 @@ export function WorkSessionReceiptDrawer({
   userId: string;
 }) {
   const client = useQueryClient();
+  const [replayOpen, setReplayOpen] = useState(false);
   const receipt = useQuery({
     queryKey: sessionKeys.detail(userId, id),
     queryFn: () => getWorkSession(id),
+    refetchInterval: replayOpen ? 30_000 : false,
+    refetchOnWindowFocus: replayOpen ? 'always' : false,
   });
-  const { data } = receipt;
+  const { data, refetch: refetchReceipt } = receipt;
+  const evidenceRevision = data?.evidence_revision;
+  const checkEvidenceRevision = useCallback(async () => {
+    const result = await refetchReceipt({ cancelRefetch: false });
+    if (result.isError || !result.data) return 'unavailable';
+    return result.data.evidence_revision === evidenceRevision ? 'same' : 'changed';
+  }, [evidenceRevision, refetchReceipt]);
   const evidence = useInfiniteQuery({
-    queryKey: sessionKeys.evidence(userId, id, data?.revision_fingerprint),
-    queryFn: ({ pageParam }) => getSessionEvidence(id, pageParam),
+    queryKey: sessionKeys.evidence(userId, id, evidenceRevision ?? data?.revision_fingerprint),
+    queryFn: ({ pageParam, signal }) =>
+      getSessionEvidence(id, pageParam, { revision: evidenceRevision, signal }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: Boolean(data),
   });
+  const evidenceConflict =
+    evidence.error instanceof WakaclockError && evidence.error.status === 409;
   const mutation = useMutation({
     mutationFn: (outcome: null | Outcome) => setSessionOutcome(id, outcome),
     onSuccess: async () => {
@@ -114,6 +130,24 @@ export function WorkSessionReceiptDrawer({
                   Collector or session scope is unresolved. Operations are not joined by guessing
                   from timestamps.
                 </p>
+              )}
+              {evidenceRevision && (
+                <Button
+                  aria-expanded={replayOpen}
+                  onClick={() => setReplayOpen(!replayOpen)}
+                  variant="outline"
+                >
+                  {replayOpen ? 'Close replay' : 'Replay session'}
+                </Button>
+              )}
+              {replayOpen && evidenceRevision && (
+                <WorkSessionReplay
+                  checkEvidenceRevision={checkEvidenceRevision}
+                  id={id}
+                  key={`${userId}:${id}:${evidenceRevision}`}
+                  revision={evidenceRevision}
+                  userId={userId}
+                />
               )}
               <section aria-label="Session projects">
                 <h3 className="font-medium">Projects</h3>
@@ -230,38 +264,47 @@ export function WorkSessionReceiptDrawer({
                 {evidence.isError && (
                   <p role="alert">
                     Could not load evidence.{' '}
-                    <Button onClick={() => void evidence.refetch()} variant="outline">
+                    <Button
+                      onClick={async () => {
+                        if (evidenceConflict && (await checkEvidenceRevision()) !== 'same') return;
+                        await evidence.refetch();
+                      }}
+                      variant="outline"
+                    >
                       Reload evidence
                     </Button>
                   </p>
                 )}
                 <ul className="mt-2 space-y-2">
-                  {evidence.data?.pages
-                    .flatMap((page) => page.operations)
-                    .map((op) => (
-                      <li className="rounded-md border p-2 text-sm" key={op.event_id}>
-                        <p>
-                          {new Date(op.occurred_at * 1000).toLocaleString()} · {op.actor}
-                        </p>
-                        <p>
-                          {op.lines_added == null ? 'Additions unavailable' : `+${op.lines_added}`}{' '}
-                          /{' '}
-                          {op.lines_deleted == null
-                            ? 'deletions unavailable'
-                            : `−${op.lines_deleted}`}{' '}
-                          · revision {op.revision}
-                        </p>
-                        <p className="text-muted-foreground text-xs">
-                          {op.identity_source ?? 'Source unavailable'} ·{' '}
-                          {op.identity_reason ?? 'No identity reason reported'}
-                        </p>
-                      </li>
-                    ))}
+                  {!evidenceConflict &&
+                    evidence.data?.pages
+                      .flatMap((page) => page.operations)
+                      .map((op) => (
+                        <li className="rounded-md border p-2 text-sm" key={op.event_id}>
+                          <p>
+                            {new Date(op.occurred_at * 1000).toLocaleString()} · {op.actor}
+                          </p>
+                          <p>
+                            {op.lines_added == null
+                              ? 'Additions unavailable'
+                              : `+${op.lines_added}`}{' '}
+                            /{' '}
+                            {op.lines_deleted == null
+                              ? 'deletions unavailable'
+                              : `−${op.lines_deleted}`}{' '}
+                            · revision {op.revision}
+                          </p>
+                          <p className="text-muted-foreground text-xs">
+                            {op.identity_source ?? 'Source unavailable'} ·{' '}
+                            {op.identity_reason ?? 'No identity reason reported'}
+                          </p>
+                        </li>
+                      ))}
                 </ul>
                 {data.evidence_count === 0 && (
                   <p className="text-sm">No exact session operations are available.</p>
                 )}
-                {evidence.hasNextPage && (
+                {!evidenceConflict && evidence.hasNextPage && (
                   <Button
                     disabled={evidence.isFetchingNextPage}
                     onClick={() => void evidence.fetchNextPage()}
