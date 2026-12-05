@@ -52,6 +52,7 @@ export const receiptFixture: WorkSessionReceipt = {
     reason: 'no_exact_session_operations',
   },
   evidence_count: 0,
+  evidence_revision: 'c'.repeat(64),
   evidence_references: [],
   evidence_references_truncated: false,
   diagnostics: {

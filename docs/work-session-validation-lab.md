@@ -103,6 +103,60 @@ The flag test starts its own temporary server on ports 18081/19091, verifies con
 telemetry while receipts and outcome writes return 503, then restarts with receipts
 enabled and checks persistence. It does not stop the main lab or developer server.
 
+### Agent Session Replay
+
+With the local lab running, run this from `frontend/app`:
+
+```sh
+ATOAXIS_RECEIPT_LIVE_TEST=1 npx playwright test --config=playwright.receipt.config.ts -g 'replays Codex and Claude Code'
+```
+
+The test creates a fresh local trial account with a synthetic Codex session and
+a synthetic Claude Code session. Each has 26 operations with distinct line counts.
+The first event reports one added line. The last two share a timestamp and use
+the same identifier in distinct `ai_event_id` and `ai_change_id` fields. The test
+checks the page boundary in Replay and the evidence list, rejects a stale revision,
+and confirms that updating the outcome preserves the replay position and time totals.
+For manual review, open a session with operation evidence in **AI Stats → Work sessions**,
+choose **Replay session**, and use Play, Pause, or the event list. Session totals appear
+in the receipt below the replay. These fixtures count as synthetic evidence only.
+
+If the lab cannot pull the object-store image, use the existing local databases for
+this browser check. From the repository root, initialize the lab and build the API:
+
+```sh
+python3 scripts/work-sessions/local_lab.py init
+cargo build --locked --manifest-path backend/api/Cargo.toml --bin wakaclock-server
+python3 - <<'PY'
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, 'scripts/work-sessions')
+from local_lab import REPO, ROOT, env
+
+values = env()
+subprocess.run(['docker', 'compose', '-f', 'scripts/work-sessions/compose.yaml',
+                'up', '-d', '--wait', 'postgres', 'clickhouse'], env=values, check=True)
+values = {key: value for key, value in values.items() if not key.startswith('ATOAXIS_OBJECT_STORE_')}
+values.pop('ATOAXIS_JOB_QUEUE_URL', None)
+values['ATOAXIS_ACCOUNT_DELETION_MODE'] = 'disabled'
+binary = str(REPO / 'backend/api/target/debug/wakaclock-server')
+os.chdir(ROOT)
+os.execve(binary, [binary], values)
+PY
+```
+
+In another terminal, run the Dashboard from `frontend/app`:
+
+```sh
+ATOAXIS_VALIDATION_BUILD=1 NEXT_PUBLIC_WAKACLOCK_API_URL=http://127.0.0.1:18080 \
+  NEXT_PUBLIC_APP_URL=http://127.0.0.1:13000 npm run dev -- --hostname 127.0.0.1 --port 13000
+```
+
+Run the targeted Playwright command above. This setup checks Replay using the real
+API and databases in development mode. It does not produce a release evidence report.
+
 Also run the ignored Rust test
 `receipt_live_databases_isolate_sessions_replay_revisions_and_outcomes` with explicit
 `CLICKHOUSE_TEST_URL`, `CLICKHOUSE_TEST_USER`, `CLICKHOUSE_TEST_PASSWORD`,

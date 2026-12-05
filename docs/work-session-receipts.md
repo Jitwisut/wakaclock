@@ -15,8 +15,8 @@ Rollback: set the flag false and restart. Keep additive columns/tables and exist
 ## Contracts
 
 - `GET /api/v2/me/work-sessions`: start/end/timezone, optional agent/project_id/cursor/limit. Default 25, maximum 100. Date/project filters select sessions; summaries retain the whole session. Signed keyset cursors bind owner and filters and expire after one hour.
-- `GET /api/v2/me/work-sessions/:id`: metadata-only receipt with field coverage, schema/calculation version, snapshot timestamp and revision fingerprint. Unknown owner/ID yields 404.
-- `GET /api/v2/me/work-sessions/:id/evidence`: paginated canonical operation evidence; cursors also bind the revision set. Reload evidence after a correction changes that set.
+- `GET /api/v2/me/work-sessions/:id` returns a metadata-only receipt with a snapshot fingerprint and an `evidence_revision` for the operation list. Updating the user-reported outcome leaves `evidence_revision` stable. Unknown owner/ID yields 404.
+- `GET /api/v2/me/work-sessions/:id/evidence` returns paginated canonical operation evidence, newest first by default. Pass `order=asc` for replay and `revision=<evidence_revision>` to read the same operation set as the receipt. A revision mismatch returns `409`, so the client can reload the receipt and start with fresh evidence. Cursors are bound to owner, session, order and evidence revision.
 - `PUT /api/v2/me/work-sessions/:id/outcome`: `{ "outcome": "completed" | "needs_work" | "abandoned" }`. Unknown fields/free text are rejected.
 - `DELETE /api/v2/me/work-sessions/:id/outcome`: withdraw outcome. Each change is transactional and audited; both tables cascade on account deletion. The write holds the account activity lock and rechecks deletion.
 
