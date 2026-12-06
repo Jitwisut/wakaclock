@@ -157,6 +157,33 @@ ATOAXIS_VALIDATION_BUILD=1 NEXT_PUBLIC_WAKACLOCK_API_URL=http://127.0.0.1:18080 
 Run the targeted Playwright command above. This setup checks Replay using the real
 API and databases in development mode. It does not produce a release evidence report.
 
+### Overview drill-down
+
+Time Machine and Agent Universe link a session to its receipt. This check needs both
+features on, and the receipt release checks leave them off. Start the API with
+`python3 scripts/work-sessions/local_lab.py api --overview-links`. In the development
+setup above, add these two lines before `os.execve`:
+
+```python
+values['ATOAXIS_TIME_MACHINE_ENABLED'] = 'true'
+values['ATOAXIS_AGENT_UNIVERSE_ENABLED'] = 'true'
+```
+
+Then run this from `frontend/app`:
+
+```sh
+ATOAXIS_RECEIPT_LIVE_TEST=1 npx playwright test --config=playwright.drilldown.config.ts
+```
+
+The test creates a fresh local trial account. Through the real API it sends one Codex
+session from one collector, one Codex session id from two collectors, and ten minutes
+of editor heartbeats. It checks that only the first session carries a receipt id in the
+replay and universe responses, and that neither returns a native session id. In the
+browser it opens the exact receipt from Time Machine and the agent-and-day list for the
+other session. It changes a list filter, then checks that Back restores the Time Machine
+range and view. It repeats the exact link from Agent Universe. It is not part of
+`run_browser_checks.py` and does not produce release evidence.
+
 Also run the ignored Rust test
 `receipt_live_databases_isolate_sessions_replay_revisions_and_outcomes` with explicit
 `CLICKHOUSE_TEST_URL`, `CLICKHOUSE_TEST_USER`, `CLICKHOUSE_TEST_PASSWORD`,

@@ -222,3 +222,66 @@ export function receiptExport(receipt: WorkSessionReceipt) {
 export function measuredLabel(metric: MeasuredValue): string {
   return metric.value == null ? 'Not available' : metric.value.toLocaleString();
 }
+
+/** Agents the session list filters by. The server rejects any other value. */
+export const WORK_SESSION_AGENTS = [
+  'claude-code',
+  'codex',
+  'gemini-cli',
+  'cursor',
+  'cursor-agent',
+  'kilo-code',
+  'kimi-code-cli',
+  'deep-code',
+  'antigravity',
+  'copilot',
+  'windsurf',
+  'cline',
+  'roo-code',
+  'opencode',
+  'qwen-code',
+  'pi',
+  'kiro',
+  'factory-droid',
+  'ibm-bob',
+  'qoder',
+  'generic-mcp',
+  'chatgpt-mcp',
+] as const;
+
+export function isWorkSessionAgent(agent: string): boolean {
+  return (WORK_SESSION_AGENTS as readonly string[]).includes(agent);
+}
+
+/** The calendar day of `epochSeconds` in `timezone`, as `yyyy-MM-dd`. */
+export function dayIn(epochSeconds: number, timezone: string): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: timezone,
+    year: 'numeric',
+  }).format(new Date(epochSeconds * 1000));
+}
+
+/**
+ * Where a session found on an overview page opens. With an exact receipt the drawer opens on
+ * it; without one, the session list opens filtered to the agent and day so the user picks. The
+ * overview's timezone goes along, so the list reads the same calendar day.
+ */
+export function workSessionHref({
+  agent,
+  at,
+  receiptId,
+  timezone,
+}: {
+  agent: string;
+  at: number;
+  receiptId?: null | string;
+  timezone: string;
+}): string {
+  const day = dayIn(at, timezone);
+  const params = new URLSearchParams({ start: day, end: day, timezone });
+  if (receiptId) params.set('session', receiptId);
+  else if (isWorkSessionAgent(agent)) params.set('agent', agent);
+  return `/dashboard/wakaclock/ai?${params.toString()}#work-sessions`;
+}

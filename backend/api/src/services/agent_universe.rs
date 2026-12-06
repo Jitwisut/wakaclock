@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::infrastructure::database::ClickHouseClient;
 use crate::model::agent_universe::{
     AgentLiveResponse, AgentUniverseResponse, CostStatus, LiveAgentActivity, LiveCoverage,
-    UniverseActivity, UniverseAgent, UniverseCoverage, UniverseProject,
+    UniverseActivity, UniverseAgent, UniverseCoverage, UniverseProject, UniverseSession,
     AGENT_LIVE_FUTURE_SLACK_SECONDS, AGENT_LIVE_MAX_ROWS, AGENT_LIVE_SCHEMA_VERSION,
     AGENT_LIVE_WINDOW_SECONDS, AGENT_UNIVERSE_MAX_PROJECTS, AGENT_UNIVERSE_MAX_ROWS,
     AGENT_UNIVERSE_SCHEMA_VERSION,
@@ -20,6 +20,7 @@ use crate::model::date_range::ResolvedRange;
 use crate::repository::agent_universe::{
     AgentHourRow, AgentLiveRow, AgentUniverseRepository, ProjectNameRow,
 };
+use crate::services::work_session_links::{NativeSession, WorkSessionLinkService};
 
 const OTHER_KEY: &str = "other";
 const UNASSIGNED_KEY: &str = "unassigned";
@@ -36,20 +37,25 @@ impl std::fmt::Display for TooManyRows {
 impl std::error::Error for TooManyRows {}
 
 pub struct AgentUniverseService {
+    links: WorkSessionLinkService,
     repository: AgentUniverseRepository,
 }
 
 impl AgentUniverseService {
     pub fn new(clickhouse: Arc<ClickHouseClient>) -> Self {
         Self {
+            links: WorkSessionLinkService::new(clickhouse.clone()),
             repository: AgentUniverseRepository::new(clickhouse),
         }
     }
 
+    /// `link_receipts` is whether work session receipts are enabled, so a session can link
+    /// to its receipt.
     pub async fn universe(
         &self,
         user_id: Uuid,
         range: &ResolvedRange,
+        link_receipts: bool,
     ) -> Result<AgentUniverseResponse> {
         let (start, end) = range.unix_bounds();
         let rows = self.repository.hours(user_id, start, end).await?;
@@ -63,7 +69,16 @@ impl AgentUniverseService {
             .into_iter()
             .collect::<Vec<_>>();
         let names = self.repository.project_names(user_id, &project_ids).await?;
-        Ok(build_agent_universe(&rows, &names, range))
+        let receipts = if link_receipts {
+            let sessions = rows
+                .iter()
+                .map(|row| (row.agent.clone(), row.session.clone()))
+                .collect::<BTreeSet<_>>();
+            self.links.exact_receipts(user_id, &sessions).await
+        } else {
+            HashMap::new()
+        };
+        Ok(build_agent_universe(&rows, &names, range, &receipts))
     }
 
     /// Which agents sent heartbeats in the last few minutes, by the server's clock.
@@ -179,6 +194,7 @@ pub fn build_agent_universe(
     rows: &[AgentHourRow],
     names: &[ProjectNameRow],
     range: &ResolvedRange,
+    receipts: &HashMap<NativeSession, String>,
 ) -> AgentUniverseResponse {
     let mut agents: BTreeMap<&str, AgentTotals> = BTreeMap::new();
     let mut projects: BTreeMap<Option<Uuid>, ProjectTotals> = BTreeMap::new();
@@ -279,13 +295,21 @@ pub fn build_agent_universe(
         .collect::<HashMap<_, _>>();
 
     let mut session_numbers: HashMap<(&str, &str), u32> = HashMap::new();
+    let mut sessions = Vec::new();
     let activity = rows
         .iter()
         .map(|row| {
             let next = session_numbers.len() as u32;
             let session = *session_numbers
                 .entry((row.agent.as_str(), row.session.as_str()))
-                .or_insert(next);
+                .or_insert_with(|| {
+                    sessions.push(UniverseSession {
+                        receipt_id: receipts
+                            .get(&(row.agent.clone(), row.session.clone()))
+                            .cloned(),
+                    });
+                    next
+                });
             UniverseActivity {
                 agent: agent_index[row.agent.as_str()],
                 hour: row.hour,
@@ -320,6 +344,7 @@ pub fn build_agent_universe(
         projects: project_list,
         range: range.info(),
         schema_version: AGENT_UNIVERSE_SCHEMA_VERSION,
+        sessions,
     }
 }
 
@@ -362,7 +387,7 @@ mod tests {
     }
 
     fn build(rows: &[AgentHourRow], names: &[ProjectNameRow]) -> AgentUniverseResponse {
-        build_agent_universe(rows, names, &range())
+        build_agent_universe(rows, names, &range(), &HashMap::new())
     }
 
     #[test]
@@ -523,6 +548,28 @@ mod tests {
         for field in ["seconds", "duration", "prompt_character", "span"] {
             assert!(!json.contains(field), "{field}");
         }
+    }
+
+    #[test]
+    fn sessions_carry_only_an_exact_receipt_at_their_activity_index() {
+        let rows = [
+            row("codex", "secret-a", None, HOUR, 10),
+            row("claude-code", "secret-b", None, HOUR, 5),
+            row("codex", "secret-a", None, HOUR + 3600, 10),
+        ];
+        let receipts = HashMap::from([(
+            ("claude-code".to_string(), "secret-b".to_string()),
+            "f".repeat(64),
+        )]);
+        let built = build_agent_universe(&rows, &[], &range(), &receipts);
+        assert_eq!(built.sessions.len(), 2);
+        let b = built.activity[1].session as usize;
+        assert_eq!(built.sessions[b].receipt_id, Some("f".repeat(64)));
+        let a = built.activity[0].session as usize;
+        assert_eq!(built.activity[2].session as usize, a);
+        assert_eq!(built.sessions[a].receipt_id, None);
+        let json = serde_json::to_string(&built).unwrap();
+        assert!(!json.contains("secret-a") && !json.contains("secret-b"));
     }
 
     const NOW: u32 = 1_793_300_000;
@@ -724,7 +771,7 @@ mod tests {
             .project_names(user, &ids.into_iter().collect::<Vec<_>>())
             .await
             .unwrap();
-        let built = build_agent_universe(&rows, &names, &range());
+        let built = build_agent_universe(&rows, &names, &range(), &HashMap::new());
         println!(
             "rows={} agents={} projects={} json={}KB {}ms coverage={:?}",
             rows.len(),

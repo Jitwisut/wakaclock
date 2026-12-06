@@ -22,7 +22,7 @@ pub async fn get(
         )));
     }
     let universe = AgentUniverseService::new(state.clickhouse.clone())
-        .universe(user_id, &range)
+        .universe(user_id, &range, state.config.work_sessions_enabled)
         .await
         .map_err(|error| {
             if error.downcast_ref::<TooManyRows>().is_some() {

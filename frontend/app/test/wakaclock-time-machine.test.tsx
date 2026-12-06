@@ -16,6 +16,7 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import {
   actorGroup,
   activeAgentsAt,
+  activeSessionsAt,
   aiSessionBands,
   buildActivityTrack,
   buildReplayTimeline,
@@ -622,5 +623,82 @@ describe('TimeMachinePanel', () => {
     expect(wakaclockKeys.replayEvents('user-1', 'org-1', 'a', 'b')).not.toEqual(
       wakaclockKeys.replayEvents('user-2', 'org-1', 'a', 'b')
     );
+  });
+});
+
+describe('work session links', () => {
+  const linked = (): ReplayResponse['ai_sessions'] => [
+    {
+      agent: 'claude-code',
+      end: START + 900,
+      model: null,
+      receipt_id: 'receipt-a',
+      start: START + 600,
+    },
+    // A second band of the same receipt is still one link.
+    {
+      agent: 'claude-code',
+      end: START + 900,
+      model: 'm',
+      receipt_id: 'receipt-a',
+      start: START + 650,
+    },
+    { agent: 'codex', end: START + 900, model: null, start: START + 600 },
+    { agent: 'codex', end: START + 900, model: null, start: START + 620 },
+  ];
+
+  it('keeps one entry per receipt, and one per agent without a receipt', () => {
+    expect(
+      activeSessionsAt(linked(), START + 700).map((item) => item.receipt_id ?? item.agent)
+    ).toEqual(['receipt-a', 'codex']);
+    expect(activeSessionsAt(linked(), START + 900)).toEqual([]);
+  });
+
+  it('opens an exact receipt, or the list filtered to the agent and day', () => {
+    renderPanel(<TimeMachinePlayer data={replay({ ai_sessions: linked() })} linkSessions />);
+    fireEvent.change(screen.getByRole('slider', { name: 'Replay position' }), {
+      target: { value: '700' },
+    });
+
+    expect(screen.getAllByRole('link', { name: 'claude-code' })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'claude-code' })).toHaveAttribute(
+      'href',
+      '/dashboard/wakaclock/ai?start=2026-08-01&end=2026-08-01&timezone=UTC&session=receipt-a#work-sessions'
+    );
+    expect(screen.getByRole('link', { name: 'codex (find session)' })).toHaveAttribute(
+      'href',
+      '/dashboard/wakaclock/ai?start=2026-08-01&end=2026-08-01&timezone=UTC&agent=codex#work-sessions'
+    );
+  });
+
+  it('shows plain names when the server has no receipts', () => {
+    renderPanel(<TimeMachinePlayer data={replay({ ai_sessions: linked() })} />);
+    fireEvent.change(screen.getByRole('slider', { name: 'Replay position' }), {
+      target: { value: '700' },
+    });
+
+    expect(screen.getByText('AI session: claude-code, codex')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /codex/ })).not.toBeInTheDocument();
+  });
+
+  it('links sessions on the panel only when receipts are available', async () => {
+    navigation.params = new URLSearchParams(
+      'start=2026-08-01&end=2026-08-01&timezone=UTC&view=timeline'
+    );
+    vi.mocked(listOrganizations).mockResolvedValue([]);
+    session.userId = 'user-1';
+    vi.mocked(useCapabilities).mockReturnValue({
+      featureAvailability: { time_machine: true, work_session_receipts: true },
+      isLoading: false,
+      postgresEnabled: true,
+      presenceV2Available: false,
+    });
+    vi.mocked(getReplay).mockResolvedValue(replay({ ai_sessions: linked() }));
+    renderPanel();
+
+    fireEvent.change(await screen.findByRole('slider', { name: 'Replay position' }), {
+      target: { value: '700' },
+    });
+    expect(screen.getByRole('link', { name: 'claude-code' })).toBeInTheDocument();
   });
 });

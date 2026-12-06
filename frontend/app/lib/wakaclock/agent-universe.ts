@@ -198,6 +198,42 @@ export interface UniverseSelection {
   kind: 'agent' | 'project';
 }
 
+export interface AgentSessionLink {
+  firstHour: number;
+  lastHour: number;
+  /** Set only when the server matched exactly one work session receipt. */
+  receiptId: null | string;
+  session: number;
+}
+
+/** An agent's sessions seen up to `clock`, most recent first. */
+export function agentSessionsUpTo(
+  data: AgentUniverseResponse,
+  agent: number,
+  clock: number,
+  limit: number
+): AgentSessionLink[] {
+  const sessions = new Map<number, AgentSessionLink>();
+  for (const item of data.activity) {
+    if (item.agent !== agent || item.session < 0 || item.hour > clock) continue;
+    const found = sessions.get(item.session);
+    if (found) {
+      found.firstHour = Math.min(found.firstHour, item.hour);
+      found.lastHour = Math.max(found.lastHour, item.hour);
+    } else {
+      sessions.set(item.session, {
+        firstHour: item.hour,
+        lastHour: item.hour,
+        receiptId: data.sessions?.[item.session]?.receipt_id ?? null,
+        session: item.session,
+      });
+    }
+  }
+  return [...sessions.values()]
+    .sort((left, right) => right.lastHour - left.lastHour || left.session - right.session)
+    .slice(0, limit);
+}
+
 export function selectionName(
   selection: UniverseSelection,
   agents: UniverseAgent[],

@@ -6,7 +6,7 @@ use crate::model::ai_usage::AiUsageEventRow;
 use std::collections::BTreeSet;
 
 const MAX_FACTS: usize = 10_000;
-const ID_SQL: &str = "lower(hex(SHA256(concat(toString(user_id), ':', toString(length(ai_agent)), ':', ai_agent, ':', ifNull(collector_id, ''), ':', ai_session_id))))";
+use crate::repository::work_session_ids::RECEIPT_ID_SQL as ID_SQL;
 const FACT_COLUMNS: &str = "user_id, toUInt16(date) AS date, usage_event_id, event_payload_hash, ai_session_id, collector_id, event_time, project_id, project_attribution_method, ai_agent, ai_provider, ai_model, prompt_count, prompt_character_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_microusd, pricing_version, token_source, version, received_at";
 
 #[derive(Debug, Deserialize)]

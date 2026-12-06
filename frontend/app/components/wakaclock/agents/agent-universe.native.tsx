@@ -13,6 +13,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { RangePicker } from '@/components/wakaclock/range-picker';
+import { WorkSessionLink } from '@/components/wakaclock/work-session-link';
 import { SEGMENTED_GROUP, SEGMENTED_ITEM, Widget } from '@/components/wakaclock/workspace';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { useDeliveryHealth } from '@/hooks/use-delivery-health';
@@ -20,6 +21,7 @@ import { useWakaclockRange } from '@/hooks/use-wakaclock-range';
 import {
   activityColumns,
   agentColour,
+  agentSessionsUpTo,
   busiestClock,
   formatAgo,
   formatCost,
@@ -49,6 +51,7 @@ import type { UniverseScene } from './universe-scene';
 const SPEEDS = [1, 3, 8];
 const COLUMNS = 180;
 const LINKS = 4;
+const SESSION_LINKS = 5;
 const number = new Intl.NumberFormat('en-US');
 const NO_LIVE = { comets: [], heat: new Map<string, number>(), unplaced: 0 };
 
@@ -71,6 +74,32 @@ function moment(clock: number, timezone: string) {
     month: 'long',
     timeZone: timezone,
   }).format(new Date(clock * 1000));
+}
+
+/** The selected agent's sessions so far, each opening its receipt or the filtered list. */
+function AgentSessionItems({
+  agent,
+  clock,
+  data,
+}: {
+  agent: number;
+  clock: number;
+  data: AgentUniverseResponse;
+}) {
+  return agentSessionsUpTo(data, agent, clock, SESSION_LINKS).map((item) => (
+    <li key={`session-${item.session}`}>
+      <span>
+        <WorkSessionLink
+          agent={data.agents[agent].name}
+          at={item.firstHour}
+          className={styles.sessionLink}
+          receiptId={item.receiptId}
+          timezone={data.range.timezone}
+        />
+      </span>
+      <em>{moment(item.firstHour, data.range.timezone)}</em>
+    </li>
+  ));
 }
 
 function coverageNote(data: AgentUniverseResponse, liveOn: boolean) {
@@ -178,7 +207,16 @@ function LivePanel({
   );
 }
 
-export function UniversePlayer({ data, live }: { data: AgentUniverseResponse; live?: LiveView }) {
+export function UniversePlayer({
+  data,
+  linkSessions = false,
+  live,
+}: {
+  data: AgentUniverseResponse;
+  /** Link the selected agent's sessions to their work session receipts. */
+  linkSessions?: boolean;
+  live?: LiveView;
+}) {
   const layout = React.useMemo(() => layoutUniverse(data), [data]);
   const { first, last } = React.useMemo(() => universeBounds(data), [data]);
   const columns = React.useMemo(() => activityColumns(data, COLUMNS), [data]);
@@ -519,6 +557,9 @@ export function UniversePlayer({ data, live }: { data: AgentUniverseResponse; li
                   <em>{formatTokens(link.tokens)}</em>
                 </li>
               ))}
+              {linkSessions && selection.kind === 'agent' && (
+                <AgentSessionItems agent={selection.index} clock={clock} data={data} />
+              )}
             </ul>
           ) : (
             <p className={styles.note}>Select a star or a planet to see who worked there.</p>
@@ -594,6 +635,7 @@ export function AgentUniversePanel() {
         <UniversePlayer
           data={query.data}
           key={`${start}:${end}`}
+          linkSessions={featureAvailability?.work_session_receipts === true}
           live={{
             available: liveAvailable,
             data: liveQuery.data,

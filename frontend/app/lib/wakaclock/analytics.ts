@@ -94,6 +94,8 @@ export interface ReplayAiSession {
   agent: string;
   end: number;
   model: null | string;
+  /** Present only when the session maps to exactly one work session receipt. */
+  receipt_id?: string;
   start: number;
 }
 
@@ -206,6 +208,13 @@ export interface AgentUniverseResponse {
   projects: UniverseProject[];
   range: { days_included: number; end: string; start: string; timezone: string };
   schema_version: number;
+  /** Indexed by `UniverseActivity.session`. Older servers send none. */
+  sessions?: UniverseSession[];
+}
+
+export interface UniverseSession {
+  /** Set only when the session maps to exactly one work session receipt. */
+  receipt_id: null | string;
 }
 
 /** One agent seen on one project in the last few minutes. */

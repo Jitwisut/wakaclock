@@ -213,6 +213,14 @@
   font-size: 13px;
   font-style: normal;
 }
+.sessionLink {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.sessionLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
 .note {
   margin: 12px 0 0;
   color: var(--muted-foreground);
