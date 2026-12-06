@@ -1744,38 +1744,7 @@ pub async fn operation_evidence(
             )
         })
         .transpose()?;
-    let filter = if project.is_some() {
-        "h.user_id = ? AND h.time >= ? AND h.time < ? AND \
-         (h.project_id = ? OR (h.project_id IS NULL AND h.project IN ?))"
-    } else {
-        "h.user_id = ? AND h.time >= ? AND h.time < ?"
-    };
-    let relation = crate::repository::canonical::canonical_winner_relation(filter, "h");
-    let effective_actor = crate::services::ai_stats::effective_actor_type_expr();
-    // The key is a one-way digest of internal operation metadata. It gives rows with
-    // equal timestamps a deterministic keyset order without putting file paths in the
-    // signed page cursor.
-    let row_key_expr = "lower(hex(SHA256(concat(
-        toString(length(ifNull(h.session_id, ''))), ':', ifNull(h.session_id, ''),
-        toString(length(coalesce(nullIf(h.ai_event_id, ''), nullIf(h.ai_change_id, ''), nullIf(h.heartbeat_id, ''), ''))), ':',
-            coalesce(nullIf(h.ai_event_id, ''), nullIf(h.ai_change_id, ''), nullIf(h.heartbeat_id, ''), ''),
-        toString(length(h.entity)), ':', h.entity
-    ))))";
-    let cursor_filter = cursor
-        .as_ref()
-        .map(|_| " AND (h.time < ? OR (h.time = ? AND h.row_key > ?))")
-        .unwrap_or("");
-    let sql = format!(
-        "SELECT h.time, h.entity, h.session_id, h.ai_event_id, h.ai_change_id, \
-         h.heartbeat_id, h.ai_agent, h.ai_provider, h.ai_model, h.identity_reason, \
-         h.identity_source, h.effective_actor_type, h.ai_lines_added, \
-         h.ai_lines_deleted, h.revision, h.row_key FROM ( \
-         SELECT h.*, {effective_actor} AS effective_actor_type, {row_key_expr} AS row_key FROM {relation} \
-         ) AS h WHERE (length(ifNull(h.ai_event_id, '')) > 0 \
-         OR length(ifNull(h.ai_change_id, '')) > 0) \
-         {cursor_filter} ORDER BY h.time DESC, h.row_key ASC LIMIT {}",
-        limit + 1
-    );
+    let sql = operation_evidence_sql(project.is_some(), cursor.is_some(), limit);
     let mut request = state
         .clickhouse
         .get_client()
@@ -1810,7 +1779,7 @@ pub async fn operation_evidence(
                         timezone: range.timezone.to_string(),
                         project_id: query.project_id,
                         last_time: row.time,
-                        last_row_key: row.row_key.clone(),
+                        last_row_key: operation_page_key(row),
                         expires_at: Utc::now().timestamp() + 30 * 60,
                     },
                 )
@@ -1833,6 +1802,65 @@ pub async fn operation_evidence(
         range.timezone.to_string().as_str(),
         None,
     )))
+}
+
+/// The Trust Center evidence query. Rows with the same timestamp page by `page_key`, a digest
+/// of the identifier kind (event, change, heartbeat) and `row_key`. An event id and a change id
+/// may share a value, so `row_key` alone can tie and drop a row at a page boundary. `row_key`
+/// itself is the measurement repair reference and stays as it is.
+fn operation_evidence_sql(project_filter: bool, after_cursor: bool, limit: usize) -> String {
+    let filter = if project_filter {
+        "h.user_id = ? AND h.time >= ? AND h.time < ? AND \
+         (h.project_id = ? OR (h.project_id IS NULL AND h.project IN ?))"
+    } else {
+        "h.user_id = ? AND h.time >= ? AND h.time < ?"
+    };
+    let relation = crate::repository::canonical::canonical_winner_relation(filter, "h");
+    let effective_actor = crate::services::ai_stats::effective_actor_type_expr();
+    // The key is a one-way digest of internal operation metadata. It gives rows with
+    // equal timestamps a deterministic keyset order without putting file paths in the
+    // signed page cursor.
+    let row_key_expr = "lower(hex(SHA256(concat(
+        toString(length(ifNull(h.session_id, ''))), ':', ifNull(h.session_id, ''),
+        toString(length(coalesce(nullIf(h.ai_event_id, ''), nullIf(h.ai_change_id, ''), nullIf(h.heartbeat_id, ''), ''))), ':',
+            coalesce(nullIf(h.ai_event_id, ''), nullIf(h.ai_change_id, ''), nullIf(h.heartbeat_id, ''), ''),
+        toString(length(h.entity)), ':', h.entity
+    ))))";
+    let page_key_expr = "lower(hex(SHA256(concat(multiIf(notEmpty(ifNull(h.ai_event_id, '')), \
+         'event', notEmpty(ifNull(h.ai_change_id, '')), 'change', 'heartbeat'), ':', row_key))))";
+    let cursor_filter = if after_cursor {
+        " AND (h.time < ? OR (h.time = ? AND h.page_key > ?))"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT h.time, h.entity, h.session_id, h.ai_event_id, h.ai_change_id, \
+         h.heartbeat_id, h.ai_agent, h.ai_provider, h.ai_model, h.identity_reason, \
+         h.identity_source, h.effective_actor_type, h.ai_lines_added, \
+         h.ai_lines_deleted, h.revision, h.row_key FROM ( \
+         SELECT h.*, {effective_actor} AS effective_actor_type, {row_key_expr} AS row_key, \
+         {page_key_expr} AS page_key FROM {relation} \
+         ) AS h WHERE (length(ifNull(h.ai_event_id, '')) > 0 \
+         OR length(ifNull(h.ai_change_id, '')) > 0) \
+         {cursor_filter} ORDER BY h.time DESC, h.page_key ASC LIMIT {}",
+        limit + 1
+    )
+}
+
+/// The same key `operation_evidence_sql` orders by.
+fn operation_page_key(row: &OperationEvidenceRow) -> String {
+    let filled = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
+    let kind = if filled(&row.ai_event_id) {
+        "event"
+    } else if filled(&row.ai_change_id) {
+        "change"
+    } else {
+        "heartbeat"
+    };
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{kind}:{}", row.row_key).as_bytes())
+    )
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3915,6 +3943,124 @@ mod measurement_quality_tests {
         assert_eq!(coverage.heartbeat_denominator, 1);
         assert_eq!(coverage.line_change_denominator, 15);
         assert_eq!(coverage.attributed_line_changes, 12);
+    }
+}
+
+#[cfg(test)]
+mod operation_evidence_page_tests {
+    use super::{operation_evidence_sql, operation_page_key, OperationEvidenceRow};
+    use uuid::Uuid;
+
+    fn row(event: Option<&str>, change: Option<&str>) -> OperationEvidenceRow {
+        OperationEvidenceRow {
+            time: 1_700_000_000.0,
+            entity: "/private/a.rs".to_string(),
+            session_id: Some("session".to_string()),
+            ai_event_id: event.map(str::to_string),
+            ai_change_id: change.map(str::to_string),
+            heartbeat_id: None,
+            ai_agent: None,
+            ai_provider: None,
+            ai_model: None,
+            identity_reason: None,
+            identity_source: None,
+            effective_actor_type: "unknown".to_string(),
+            ai_lines_added: None,
+            ai_lines_deleted: None,
+            revision: 0,
+            // Both rows share one repair reference: the id value and entity are equal.
+            row_key: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn an_event_and_a_change_with_one_id_page_apart() {
+        let event = operation_page_key(&row(Some("dup"), None));
+        let change = operation_page_key(&row(Some(""), Some("dup")));
+        assert_ne!(event, change);
+        assert_eq!(event.len(), 64);
+        assert_eq!(change.len(), 64);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated CLICKHOUSE_TEST_URL"]
+    async fn pages_reach_both_rows_that_share_a_repair_reference() {
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Probe {
+            row_key: String,
+            page_key: String,
+        }
+        let client = crate::test_support::clickhouse_client().await;
+        crate::repository::heartbeat::HeartbeatRepository::new(client.clone())
+            .migrate()
+            .await
+            .unwrap();
+        let user = Uuid::new_v4();
+        // Same time, entity and session; the id value is an event id on one row and a change
+        // id on the other. Before the page key, the second page came back empty.
+        client
+            .get_client()
+            .query(&format!(
+                "INSERT INTO wakaclock.heartbeats (user_id,entity,entity_type,time,date,is_write,category,editor,operating_system,machine,user_agent,heartbeat_id,ai_event_id,ai_change_id,session_id,actor_type) VALUES \
+                 ('{user}','/private/a.rs','file',1789171200,'2026-09-12',1,'coding','test','test','m','test','hb-1','dup','','s','unknown'), \
+                 ('{user}','/private/a.rs','file',1789171200,'2026-09-12',1,'coding','test','test','m','test','hb-2','','dup','s','unknown')"
+            ))
+            .execute()
+            .await
+            .unwrap();
+        let (start, end) = (1_789_170_000.0_f64, 1_789_180_000.0_f64);
+        let first = client
+            .get_client()
+            .query(&operation_evidence_sql(false, false, 1))
+            .bind(user)
+            .bind(start)
+            .bind(end)
+            .fetch_all::<OperationEvidenceRow>()
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 2, "limit 1 asks for one extra row");
+        assert_eq!(
+            first[0].row_key, first[1].row_key,
+            "the repair reference is shared"
+        );
+        let last = &first[0];
+        let second = client
+            .get_client()
+            .query(&operation_evidence_sql(false, true, 1))
+            .bind(user)
+            .bind(start)
+            .bind(end)
+            .bind(last.time)
+            .bind(last.time)
+            .bind(operation_page_key(last))
+            .fetch_all::<OperationEvidenceRow>()
+            .await
+            .unwrap();
+        assert_eq!(second.len(), 1, "the second row must be on the next page");
+        assert_ne!(second[0].heartbeat_id, last.heartbeat_id);
+        // The Rust key and the SQL key agree.
+        let keys = client
+            .get_client()
+            .query(&format!(
+                "SELECT row_key, page_key FROM ({}) ORDER BY page_key",
+                operation_evidence_sql(false, false, 10).replace(
+                    "h.revision, h.row_key FROM",
+                    "h.revision, h.row_key, h.page_key FROM"
+                )
+            ))
+            .bind(user)
+            .bind(start)
+            .bind(end)
+            .fetch_all::<Probe>()
+            .await
+            .unwrap();
+        let mut rust_keys = first.iter().map(operation_page_key).collect::<Vec<_>>();
+        rust_keys.sort();
+        assert_eq!(
+            keys.iter().map(|k| k.page_key.clone()).collect::<Vec<_>>(),
+            rust_keys
+        );
+        assert!(keys.iter().all(|k| k.row_key == first[0].row_key));
     }
 }
 
