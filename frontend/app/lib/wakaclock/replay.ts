@@ -177,6 +177,20 @@ export function activeAgentsAt(sessions: ReplayAiSession[], wallTime: number) {
   return [...new Set(active.map((session) => session.agent))];
 }
 
+/**
+ * The sessions running at `wallTime`, one entry per receipt. Sessions of one agent without an
+ * exact receipt share one entry, because they open the same filtered list.
+ */
+export function activeSessionsAt(sessions: ReplayAiSession[], wallTime: number) {
+  const seen = new Map<string, ReplayAiSession>();
+  for (const session of sessions) {
+    if (session.start > wallTime || wallTime >= session.end) continue;
+    const key = session.receipt_id ? `receipt:${session.receipt_id}` : `agent:${session.agent}`;
+    if (!seen.has(key)) seen.set(key, session);
+  }
+  return [...seen.values()];
+}
+
 export function replayEventLabel(event: ReplayEvent) {
   return `PR #${event.number} ${EVENT_LABELS[event.kind]}`;
 }

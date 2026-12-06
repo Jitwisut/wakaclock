@@ -11,6 +11,7 @@ import { useDeliveryHealth } from '@/hooks/use-delivery-health';
 import {
   activityColumns,
   agentColour,
+  agentSessionsUpTo,
   busiestClock,
   edgeKey,
   formatAgo,
@@ -276,6 +277,30 @@ describe('universe data', () => {
     expect(selectionName({ index: 1, kind: 'project' }, data.agents, data.projects)).toBe('Blog');
   });
 
+  it("lists an agent's sessions so far, latest first, with only exact receipts", () => {
+    const data = universe({
+      activity: [
+        ...universe().activity,
+        // A live session number never comes from this range, so it never links.
+        { agent: 0, hour: HOUR, project: 0, session: -1, tokens: 1 },
+      ],
+      sessions: [{ receipt_id: 'receipt-0' }, { receipt_id: null }, { receipt_id: null }],
+    });
+    expect(agentSessionsUpTo(data, 0, HOUR + 7200, 5)).toEqual([
+      { firstHour: HOUR + 7200, lastHour: HOUR + 7200, receiptId: null, session: 2 },
+      { firstHour: HOUR + 7200, lastHour: HOUR + 7200, receiptId: null, session: 3 },
+      { firstHour: HOUR, lastHour: HOUR + 3600, receiptId: 'receipt-0', session: 0 },
+    ]);
+    expect(agentSessionsUpTo(data, 0, HOUR, 5)).toEqual([
+      { firstHour: HOUR, lastHour: HOUR, receiptId: 'receipt-0', session: 0 },
+    ]);
+    expect(agentSessionsUpTo(data, 0, HOUR + 7200, 1)).toHaveLength(1);
+    // An older server sends no receipts at all.
+    expect(agentSessionsUpTo(universe(), 1, HOUR, 5)).toEqual([
+      { firstHour: HOUR, lastHour: HOUR, receiptId: null, session: 1 },
+    ]);
+  });
+
   it('keys cached universes by account', () => {
     expect(wakaclockKeys.agentUniverse('user-1', 'a', 'b')).not.toEqual(
       wakaclockKeys.agentUniverse('user-2', 'a', 'b')
@@ -491,6 +516,64 @@ describe('UniversePlayer', () => {
     expect(screen.getByText('Sessions in range')).toBeInTheDocument();
     act(() => onSelect(null));
     expect(screen.getByRole('heading', { name: 'Details' })).toBeInTheDocument();
+  });
+
+  it("links the selected agent's sessions to an exact receipt or the filtered list", async () => {
+    const user = userEvent.setup();
+    wrap(
+      <UniversePlayer
+        data={universe({
+          sessions: [
+            { receipt_id: 'receipt-0' },
+            { receipt_id: null },
+            { receipt_id: null },
+            { receipt_id: 'receipt-3' },
+          ],
+        })}
+        linkSessions
+      />
+    );
+    await waitFor(() => expect(created.options).toHaveLength(1));
+    const table = within(screen.getByRole('table'));
+    await user.click(table.getByRole('button', { name: 'Claude Code' }));
+    // The busiest hour is the first one, where only the first session has started.
+    expect(screen.getByRole('link', { name: 'Claude Code' })).toHaveAttribute(
+      'href',
+      '/dashboard/wakaclock/ai?start=2026-10-29&end=2026-10-29&timezone=UTC&session=receipt-0#work-sessions'
+    );
+
+    fireEvent.change(screen.getByRole('slider', { name: 'Time in the selected range' }), {
+      target: { value: String(HOUR + 7200) },
+    });
+    expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'Claude Code (find session)',
+      'Claude Code',
+      'Claude Code',
+    ]);
+    expect(screen.getAllByRole('link')[1]).toHaveAttribute(
+      'href',
+      expect.stringContaining('session=receipt-3')
+    );
+
+    await user.click(table.getByRole('button', { name: 'codex' }));
+    expect(screen.getByRole('link', { name: 'codex (find session)' })).toHaveAttribute(
+      'href',
+      '/dashboard/wakaclock/ai?start=2026-10-29&end=2026-10-29&timezone=UTC&agent=codex#work-sessions'
+    );
+
+    const { onSelect } = created.options[0] as { onSelect(value: unknown): void };
+    act(() => onSelect({ index: 0, kind: 'project' }));
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('shows no session links unless receipts are on', async () => {
+    const user = userEvent.setup();
+    wrap(<UniversePlayer data={universe({ sessions: [{ receipt_id: 'receipt-0' }] })} />);
+    await waitFor(() => expect(created.options).toHaveLength(1));
+    await user.click(
+      within(screen.getByRole('table')).getByRole('button', { name: 'Claude Code' })
+    );
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 
   it('zooms and disposes the scene', async () => {
@@ -726,6 +809,24 @@ describe('AgentUniversePanel', () => {
       .flatMap((group) => group.items)
       .find((item) => item.href === '/dashboard/wakaclock/agents');
     expect(entry?.requiresFeature).toBe('agent_universe');
+  });
+
+  it('links sessions only when the server offers receipts', async () => {
+    vi.mocked(useCapabilities).mockReturnValue({
+      featureAvailability: { agent_universe: true, work_session_receipts: true },
+      isLoading: false,
+      postgresEnabled: true,
+      presenceV2Available: false,
+    });
+    vi.mocked(getAgentUniverse).mockResolvedValue(universe({ sessions: [{ receipt_id: 'r-0' }] }));
+    wrap(<AgentUniversePanel />);
+
+    const table = within(await screen.findByRole('table'));
+    await userEvent.click(table.getByRole('button', { name: 'Claude Code' }));
+    expect(screen.getByRole('link', { name: 'Claude Code' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('session=r-0')
+    );
   });
 
   it('shows an empty sky', async () => {

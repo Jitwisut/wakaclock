@@ -37,6 +37,10 @@ pub struct ReplayAiSession {
     pub end: f64,
     pub agent: String,
     pub model: Option<String>,
+    /// The session's work session receipt, only when it maps to exactly one receipt and
+    /// receipts are enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

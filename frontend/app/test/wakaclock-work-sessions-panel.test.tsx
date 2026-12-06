@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkSessionsPanel } from '@/components/wakaclock/work-sessions-panel';
 import { getProjectAnalytics } from '@/lib/wakaclock/endpoints';
@@ -143,7 +143,17 @@ it('uses filters and cursors, opens the URL, and clears a selected session witho
     'signed-cursor'
   );
   fireEvent.change(screen.getByLabelText('Agent'), { target: { value: 'claude-code' } });
+  expect(state.replace).toHaveBeenLastCalledWith(
+    '/dashboard/wakaclock/ai?keep=yes&agent=claude-code',
+    { scroll: false }
+  );
   fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'project-a' } });
+  expect(state.replace).toHaveBeenLastCalledWith(
+    '/dashboard/wakaclock/ai?keep=yes&project=project-a',
+    { scroll: false }
+  );
+  state.params = 'keep=yes&agent=claude-code&project=project-a';
+  view.rerender(view.view());
   await waitFor(() =>
     expect(getWorkSessions).toHaveBeenLastCalledWith(
       expect.objectContaining({ agent: 'claude-code', project_id: 'project-a' }),
@@ -202,4 +212,68 @@ it('starts a new first page when the date range changes and never reuses the old
     expect.objectContaining({ start: state.start, end: state.end })
   );
   expect(screen.queryByRole('button', { name: 'More sessions' })).not.toBeInTheDocument();
+});
+
+it('takes its filters from the URL, so a link or Back lands on the same list', async () => {
+  state.params = 'agent=gemini-cli&project=project-a&timezone=Asia%2FBangkok';
+  setup();
+  await waitFor(() =>
+    expect(getWorkSessions).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agent: 'gemini-cli',
+        project_id: 'project-a',
+        timezone: 'Asia/Bangkok',
+      }),
+      undefined
+    )
+  );
+  // An agent outside the usual pair is still shown as the selected filter.
+  expect(screen.getByLabelText('Agent')).toHaveValue('gemini-cli');
+  expect(await screen.findByLabelText('Project')).toHaveValue('project-a');
+  fireEvent.change(screen.getByLabelText('Agent'), { target: { value: '' } });
+  expect(state.replace).toHaveBeenLastCalledWith(
+    '/dashboard/wakaclock/ai?project=project-a&timezone=Asia%2FBangkok',
+    {
+      scroll: false,
+    }
+  );
+});
+
+it('ignores an agent the server would reject', async () => {
+  state.params = 'agent=Claude+Code';
+  setup();
+  await waitFor(() => expect(getWorkSessions).toHaveBeenCalled());
+  expect(vi.mocked(getWorkSessions).mock.lastCall?.[0].agent).toBeUndefined();
+  expect(screen.getByLabelText('Agent')).toHaveValue('');
+});
+
+describe('arriving from a link', () => {
+  afterEach(() => {
+    window.location.hash = '';
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+
+  it('scrolls to the list once when the link points at it', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    window.location.hash = '#work-sessions';
+    const view = setup();
+    expect(document.getElementById('work-sessions')).toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    view.rerender(view.view());
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the page where it is otherwise', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    setup();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('does not fail where scrolling is unsupported', () => {
+    window.location.hash = '#work-sessions';
+    setup();
+    expect(screen.getByText('Work sessions')).toBeInTheDocument();
+  });
 });

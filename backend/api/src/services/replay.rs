@@ -388,6 +388,7 @@ mod tests {
                 end: DAY_START + 50_000.0,
                 agent: "claude-code".to_string(),
                 model: None,
+                receipt_id: None,
             }],
             ReplayAiSessionsStatus::Available,
         )

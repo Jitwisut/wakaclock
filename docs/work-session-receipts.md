@@ -26,6 +26,13 @@ Receipt reads have an explicit 10,000 usage-fact / 10,000 operation bound. Excee
 
 Only explicit project hints are used by receipt project filters/labels. Display names are resolved against the owner's project identities; missing names remain explicit. Legacy sole-project inferences are treated as unassigned in the receipt; no inferred allocation is silently promoted to source evidence. Legacy sessions without collector metadata or the new session scope retain usage visibility but do not join operations heuristically. Canonical winners are chosen before filtering mutable attribution fields, so a later unknown correction cannot resurrect an older verified row.
 
+## Links from Time Machine and Agent Universe
+
+- With receipts enabled, `GET /api/v1/dashboard/replay` adds `receipt_id` to an `ai_sessions` band. `GET /api/v2/me/agents/universe` adds `sessions`, indexed by `activity[].session`, each with a `receipt_id` or `null`.
+- A receipt id is sent only when the agent and native session map to exactly one receipt. A native id reported by two collectors has two receipts, so it gets none. There is no join by time, model or project, and the native session id never leaves the server.
+- One response looks up at most 5,000 native sessions, 1,000 per query. Beyond that, or if the lookup fails, the response carries no links and the page still loads.
+- The dashboard opens an exact receipt in its drawer on AI Stats. Any other session opens the Work sessions list filtered to that agent and day, in the overview's timezone. The list keeps its agent, project and timezone filters in the URL and replaces the history entry when they change, so Back returns to the overview's range and filters. The playhead and selection start over.
+
 ## Measurement semantics
 
 - `null` is unavailable; a measured zero remains zero. Per-field coverage counts reporting records against **received** usage facts.

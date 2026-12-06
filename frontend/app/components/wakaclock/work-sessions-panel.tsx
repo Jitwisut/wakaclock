@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -13,20 +13,37 @@ import { useCapabilities } from '@/hooks/use-capabilities';
 import { useWakaclockRange } from '@/hooks/use-wakaclock-range';
 import { getProjectAnalytics } from '@/lib/wakaclock/endpoints';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
-import { getWorkSessions, sessionKeys } from '@/lib/wakaclock/work-sessions';
+import { getWorkSessions, isWorkSessionAgent, sessionKeys } from '@/lib/wakaclock/work-sessions';
+
+/** The agents offered before any link brings another one in. */
+const LISTED_AGENTS = [
+  { id: 'codex', label: 'Codex' },
+  { id: 'claude-code', label: 'Claude Code' },
+];
 
 export function WorkSessionsPanel() {
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const { featureAvailability } = useCapabilities();
   const enabled = Boolean(userId && featureAvailability?.work_session_receipts);
   const { start, end, setRange } = useWakaclockRange(14);
-  const [agent, setAgent] = useState('');
-  const [project, setProject] = useState('');
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const selected = params.get('session');
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // The filters live in the URL, so Back from a receipt, or a link from Time Machine or Agent
+  // Universe, lands on the same list. An agent the server would reject is ignored.
+  const requestedAgent = params.get('agent') ?? '';
+  const agent = isWorkSessionAgent(requestedAgent) ? requestedAgent : '';
+  const project = params.get('project') ?? '';
+  const card = useRef<HTMLDivElement>(null);
+  const scrolled = useRef(false);
+  useEffect(() => {
+    if (!enabled || scrolled.current || window.location.hash !== '#work-sessions') return;
+    scrolled.current = true;
+    card.current?.scrollIntoView?.({ block: 'start' });
+  }, [enabled]);
+  // A link from an overview page brings its timezone, so its day means the same day here.
+  const timezone = params.get('timezone') || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const filters = {
     start,
     end,
@@ -46,15 +63,16 @@ export function WorkSessionsPanel() {
     queryFn: () => getProjectAnalytics({ start, end, timezone, limit: 100 }),
     enabled,
   });
-  const open = (id?: string) => {
+  const setParam = (name: string, value?: string) => {
     const next = new URLSearchParams(params.toString());
-    if (id) next.set('session', id);
-    else next.delete('session');
+    if (value) next.set(name, value);
+    else next.delete(name);
     router.replace(`${pathname}?${next.toString()}`, { scroll: false });
   };
+  const open = (id?: string) => setParam('session', id);
   if (!enabled) return null;
   return (
-    <Card>
+    <Card id="work-sessions" ref={card}>
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>Work sessions</CardTitle>
@@ -70,19 +88,25 @@ export function WorkSessionsPanel() {
             Agent{' '}
             <select
               className="rounded-md border p-2"
-              onChange={(event) => setAgent(event.target.value)}
+              onChange={(event) => setParam('agent', event.target.value)}
               value={agent}
             >
               <option value="">All agents</option>
-              <option value="codex">Codex</option>
-              <option value="claude-code">Claude Code</option>
+              {LISTED_AGENTS.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+              {agent && !LISTED_AGENTS.some((item) => item.id === agent) && (
+                <option value={agent}>{agent}</option>
+              )}
             </select>
           </label>
           <label className="text-sm">
             Project{' '}
             <select
               className="rounded-md border p-2"
-              onChange={(event) => setProject(event.target.value)}
+              onChange={(event) => setParam('project', event.target.value)}
               value={project}
             >
               <option value="">All projects</option>

@@ -150,6 +150,8 @@ def main():
     parser.add_argument('--identity', choices=['campaign', 'daily'], default='campaign')
     parser.add_argument('--tool', choices=['codex', 'claude-code'], default='codex')
     parser.add_argument('--receipts-disabled', action='store_true')
+    parser.add_argument('--overview-links', action='store_true',
+                        help='also enable Time Machine and Agent Universe, whose sessions link to receipts')
     parser.add_argument('--vsix', type=Path)
     args, extra = parser.parse_known_args()
     if args.action == 'init':
@@ -204,6 +206,9 @@ def main():
     elif args.action == 'api':
         if args.receipts_disabled:
             values['ATOAXIS_WORK_SESSIONS_ENABLED'] = 'false'
+        if args.overview_links:
+            values['ATOAXIS_TIME_MACHINE_ENABLED'] = 'true'
+            values['ATOAXIS_AGENT_UNIVERSE_ENABLED'] = 'true'
         binary = str(REPO / 'backend/api/target/release/wakaclock-server')
         from runtime_binding import launch
         launch('api', [binary], ROOT, values, not args.receipts_disabled)

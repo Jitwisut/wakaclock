@@ -60,6 +60,14 @@ pub struct UniverseActivity {
     pub tokens: u64,
 }
 
+/// One native session, at the index `UniverseActivity::session` points to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UniverseSession {
+    /// The work session receipt for this session, only when it maps to exactly one receipt
+    /// and receipts are enabled. Otherwise the dashboard offers the filtered session list.
+    pub receipt_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UniverseCoverage {
     pub events: u64,
@@ -77,6 +85,7 @@ pub struct AgentUniverseResponse {
     pub projects: Vec<UniverseProject>,
     pub range: RangeInfo,
     pub schema_version: u32,
+    pub sessions: Vec<UniverseSession>,
 }
 
 /// One agent seen on one project in the live window. No path, entity or session id.

@@ -11,6 +11,7 @@ import { AnalyticsFilterBar } from '@/components/wakaclock/analytics/analytics-f
 import { TimeMachineCity } from '@/components/wakaclock/analytics/time-machine-city';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { RangePicker } from '@/components/wakaclock/range-picker';
+import { WorkSessionLink } from '@/components/wakaclock/work-session-link';
 import { InspectorLayout } from '@/components/wakaclock/workspace';
 import { useAnalyticsFilters } from '@/hooks/use-analytics-filters';
 import { useCapabilities } from '@/hooks/use-capabilities';
@@ -28,6 +29,7 @@ import { getReplayEvents } from '@/lib/wakaclock/github-endpoints';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import {
   activeAgentsAt,
+  activeSessionsAt,
   actorGroup,
   aiSessionBands,
   buildActivityTrack,
@@ -112,10 +114,13 @@ export function TimeMachinePlayer({
   data,
   events = [],
   githubStatus,
+  linkSessions = false,
 }: {
   data: ReplayResponse;
   events?: ReplayEvent[];
   githubStatus?: string;
+  /** Work session receipts are on, so each AI session links to its receipt or list. */
+  linkSessions?: boolean;
 }) {
   const timeline = React.useMemo(() => buildReplayTimeline(data.segments), [data.segments]);
   const track = React.useMemo(() => buildActivityTrack(timeline, TRACK_COLUMNS), [timeline]);
@@ -158,6 +163,7 @@ export function TimeMachinePlayer({
   const wallTime = wallTimeAt(timeline, position);
   const moment = formatReplayMoment(wallTime, data.range.timezone);
   const agents = activeAgentsAt(data.ai_sessions, wallTime);
+  const sessions = activeSessionsAt(data.ai_sessions, wallTime);
   const latestEvent = latestEventAt(events, wallTime);
   const note = aiSessionsNote(data.ai_sessions_status);
   const aiShare = snapshot.totalSeconds > 0 ? snapshot.aiSeconds / snapshot.totalSeconds : 0;
@@ -175,7 +181,24 @@ export function TimeMachinePlayer({
               .filter(Boolean)
               .join(' · ')}
           </p>
-          {agents.length > 0 && <p className={styles.note}>AI session: {agents.join(', ')}</p>}
+          {agents.length > 0 && (
+            <p className={styles.note}>
+              AI session:{' '}
+              {linkSessions
+                ? sessions.map((session, index) => (
+                    <React.Fragment key={session.receipt_id ?? session.agent}>
+                      {index > 0 && ', '}
+                      <WorkSessionLink
+                        agent={session.agent}
+                        at={wallTime}
+                        receiptId={session.receipt_id}
+                        timezone={data.range.timezone}
+                      />
+                    </React.Fragment>
+                  ))
+                : agents.join(', ')}
+            </p>
+          )}
           {latestEvent && (
             <p className={styles.note}>
               Latest on GitHub:{' '}
@@ -468,6 +491,7 @@ export function TimeMachinePanel() {
               events={visibleEvents}
               githubStatus={githubStatus}
               key={query.data.generated_at}
+              linkSessions={featureAvailability?.work_session_receipts === true}
             />
           )}
         </QueryState>

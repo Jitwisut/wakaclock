@@ -61,6 +61,7 @@ pub mod user;
 pub mod vcs;
 pub mod vcs_attribution;
 pub mod wakatime_import;
+pub mod work_session_links;
 
 /// Product surfaces that are deliberately fail-closed until their complete
 /// runtime/provider contract is implemented and certified. Keeping this list

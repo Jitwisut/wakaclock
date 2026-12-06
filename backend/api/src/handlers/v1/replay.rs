@@ -3,6 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -15,9 +16,11 @@ use crate::model::date_range::ResolvedRange;
 use crate::model::replay::{
     ReplayAiSession, ReplayAiSessionsStatus, ReplayResponse, REPLAY_MAX_RANGE_DAYS,
 };
+use crate::repository::ai_usage::SessionWindow;
 use crate::services::activity_timeline::clipped_session_interval;
 use crate::services::analytics_explorer::ExplorerFilters;
 use crate::services::replay::build_replay_response;
+use crate::services::work_session_links::{NativeSession, WorkSessionLinkService};
 
 pub async fn get(
     State(state): State<Arc<AppState>>,
@@ -103,8 +106,29 @@ async fn load_ai_sessions(
         .session_windows(user_id, start, end)
         .await
         .map_err(|error| internal_error("replay AI session request failed", error))?;
-    Ok(rows
-        .into_iter()
+    let receipts = if state.config.work_sessions_enabled {
+        let sessions = rows
+            .iter()
+            .map(|row| (row.ai_agent.clone(), row.ai_session_id.clone()))
+            .collect::<BTreeSet<_>>();
+        WorkSessionLinkService::new(state.clickhouse.clone())
+            .exact_receipts(user_id, &sessions)
+            .await
+    } else {
+        HashMap::new()
+    };
+    Ok(ai_session_bands(rows, start, end, &receipts))
+}
+
+/// Pure so clipping and the receipt link can be tested without a database. The native session
+/// id stays here; only its receipt id, when there is exactly one, reaches the dashboard.
+fn ai_session_bands(
+    rows: Vec<SessionWindow>,
+    start: f64,
+    end: f64,
+    receipts: &HashMap<NativeSession, String>,
+) -> Vec<ReplayAiSession> {
+    rows.into_iter()
         .filter_map(|row| {
             let (start, end) = clipped_session_interval(
                 row.started_at,
@@ -113,14 +137,18 @@ async fn load_ai_sessions(
                 start,
                 end,
             )?;
+            let receipt_id = receipts
+                .get(&(row.ai_agent.clone(), row.ai_session_id))
+                .cloned();
             Some(ReplayAiSession {
                 start,
                 end,
                 agent: row.ai_agent,
                 model: row.primary_model,
+                receipt_id,
             })
         })
-        .collect())
+        .collect()
 }
 
 fn internal_error(
@@ -169,5 +197,44 @@ mod tests {
             operating_system: Some("macOS".to_string()),
             ..Default::default()
         }));
+    }
+
+    fn window(agent: &str, session: &str, started_at: u32) -> SessionWindow {
+        SessionWindow {
+            started_at,
+            ended_at: Some(started_at + 600),
+            last_event_at: started_at + 600,
+            ai_agent: agent.to_string(),
+            primary_model: None,
+            ai_session_id: session.to_string(),
+        }
+    }
+
+    #[test]
+    fn bands_carry_only_an_exact_receipt_and_never_the_native_id() {
+        let receipts = HashMap::from([(
+            ("codex".to_string(), "native-a".to_string()),
+            "e".repeat(64),
+        )]);
+        let bands = ai_session_bands(
+            vec![
+                window("codex", "native-a", 1_000),
+                window("codex", "native-b", 2_000),
+                // Same native id, another agent: not the same session.
+                window("claude-code", "native-a", 3_000),
+                // Outside the range: dropped before any link is made.
+                window("codex", "native-a", 90_000),
+            ],
+            0.0,
+            10_000.0,
+            &receipts,
+        );
+        assert_eq!(bands.len(), 3);
+        assert_eq!(bands[0].receipt_id, Some("e".repeat(64)));
+        assert_eq!(bands[1].receipt_id, None);
+        assert_eq!(bands[2].receipt_id, None);
+        let json = serde_json::to_string(&bands).unwrap();
+        assert!(!json.contains("native-"));
+        assert_eq!(json.matches("receipt_id").count(), 1);
     }
 }

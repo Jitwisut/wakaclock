@@ -521,7 +521,7 @@ impl AiUsageRepository {
         self.client
             .get_client()
             .query(
-                "SELECT started_at, ended_at, last_event_at, ai_agent, primary_model
+                "SELECT started_at, ended_at, last_event_at, ai_agent, primary_model, ai_session_id
                  FROM wakaclock.ai_sessions FINAL
                  WHERE user_id = ?
                    AND started_at < toUInt32(?)
@@ -775,6 +775,8 @@ pub struct SessionWindow {
     pub last_event_at: u32,
     pub ai_agent: String,
     pub primary_model: Option<String>,
+    /// Used on the server to find the session's receipt. Never sent to the dashboard.
+    pub ai_session_id: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, clickhouse::Row)]

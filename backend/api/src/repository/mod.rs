@@ -22,6 +22,7 @@ pub mod team_insights;
 #[cfg(test)]
 mod team_privacy_tests;
 pub mod team_webhooks;
+pub mod work_session_ids;
 
 pub mod presence_office;
 
