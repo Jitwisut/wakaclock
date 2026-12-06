@@ -1733,7 +1733,7 @@ pub async fn operation_evidence(
         .cursor
         .as_deref()
         .map(|token| {
-            decode_operation_evidence_cursor(
+            decode_trust_center_cursor(
                 token,
                 &state.config.jwt_secret,
                 user_id,
@@ -1774,8 +1774,8 @@ pub async fn operation_evidence(
                     &state.config.jwt_secret,
                     OperationEvidenceCursor {
                         user_id,
-                        start: start.clone(),
-                        end: end.clone(),
+                        start: trust_center_cursor_date(&start),
+                        end: trust_center_cursor_date(&end),
                         timezone: range.timezone.to_string(),
                         project_id: query.project_id,
                         last_time: row.time,
@@ -1863,6 +1863,45 @@ fn operation_page_key(row: &OperationEvidenceRow) -> String {
     )
 }
 
+// Version the range binding for Trust Center only. Work Sessions also signs
+// OperationEvidenceCursor payloads, with a separate scope.
+fn trust_center_cursor_date(date: &str) -> String {
+    format!("trust-center:v1:{date}")
+}
+
+fn decode_trust_center_cursor(
+    token: &str,
+    secret: &str,
+    user_id: Uuid,
+    start: &str,
+    end: &str,
+    timezone: &str,
+    project_id: Option<Uuid>,
+) -> Result<OperationEvidenceCursor, ApiError> {
+    let result = decode_operation_evidence_cursor(
+        token,
+        secret,
+        user_id,
+        &trust_center_cursor_date(start),
+        &trust_center_cursor_date(end),
+        timezone,
+        project_id,
+    );
+    if result
+        .as_ref()
+        .is_err_and(|error| error.status == StatusCode::BAD_REQUEST)
+        && decode_operation_evidence_cursor(
+            token, secret, user_id, start, end, timezone, project_id,
+        )
+        .is_ok()
+    {
+        return Err(ApiError::conflict(
+            "operation evidence cursor version changed; reload the list",
+        ));
+    }
+    result
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct OperationEvidenceCursor {
     user_id: Uuid,
@@ -1928,13 +1967,18 @@ fn decode_operation_evidence_cursor(
 }
 
 fn operation_evidence_from_row(user_id: Uuid, row: OperationEvidenceRow) -> OperationEvidence {
+    let event_id = row.ai_event_id.as_deref().filter(|id| !id.is_empty());
+    let change_id = row.ai_change_id.as_deref().filter(|id| !id.is_empty());
     let mut hasher = Sha256::new();
+    // Trust Center keys rendered rows by event_id, including change-only evidence.
+    if event_id.is_none() && change_id.is_some() {
+        hasher.update(b"operation-evidence:change:");
+    }
     for part in [
         user_id.to_string().as_str(),
         row.session_id.as_deref().unwrap_or_default(),
-        row.ai_event_id
-            .as_deref()
-            .or(row.ai_change_id.as_deref())
+        event_id
+            .or(change_id)
             .or(row.heartbeat_id.as_deref())
             .unwrap_or_default(),
         &row.entity,
@@ -3948,7 +3992,10 @@ mod measurement_quality_tests {
 
 #[cfg(test)]
 mod operation_evidence_page_tests {
-    use super::{operation_evidence_sql, operation_page_key, OperationEvidenceRow};
+    use super::{
+        operation_evidence_from_row, operation_evidence_sql, operation_page_key,
+        OperationEvidenceRow,
+    };
     use uuid::Uuid;
 
     fn row(event: Option<&str>, change: Option<&str>) -> OperationEvidenceRow {
@@ -3980,6 +4027,14 @@ mod operation_evidence_page_tests {
         assert_ne!(event, change);
         assert_eq!(event.len(), 64);
         assert_eq!(change.len(), 64);
+
+        let user = Uuid::new_v4();
+        let event = operation_evidence_from_row(user, row(Some("dup"), None));
+        let change = operation_evidence_from_row(user, row(None, Some("dup")));
+        let change_with_empty_event = operation_evidence_from_row(user, row(Some(""), Some("dup")));
+        assert_ne!(event.event_id, change.event_id);
+        assert_eq!(change.event_id, change_with_empty_event.event_id);
+        assert_eq!(event.repair_reference, change.repair_reference);
     }
 
     #[tokio::test]
@@ -4067,7 +4122,8 @@ mod operation_evidence_page_tests {
 #[cfg(test)]
 mod operation_evidence_cursor_tests {
     use super::{
-        decode_operation_evidence_cursor, encode_operation_evidence_cursor, OperationEvidenceCursor,
+        decode_operation_evidence_cursor, decode_trust_center_cursor,
+        encode_operation_evidence_cursor, trust_center_cursor_date, OperationEvidenceCursor,
     };
     use chrono::Utc;
     use uuid::Uuid;
@@ -4121,6 +4177,63 @@ mod operation_evidence_cursor_tests {
             Some(project_id),
         )
         .is_err());
+    }
+
+    #[test]
+    fn trust_center_cursor_restarts_legacy_pages_without_changing_the_shared_format() {
+        let user = Uuid::new_v4();
+        let secret = "test-secret";
+        let (start, end) = ("2026-09-01", "2026-09-07");
+        let cursor = |start: String, end: String| {
+            encode_operation_evidence_cursor(
+                secret,
+                OperationEvidenceCursor {
+                    user_id: user,
+                    start,
+                    end,
+                    timezone: "UTC".to_owned(),
+                    project_id: None,
+                    last_time: 1_790_000_000.0,
+                    last_row_key: "a".repeat(64),
+                    expires_at: Utc::now().timestamp() + 60,
+                },
+            )
+            .unwrap()
+        };
+
+        let legacy = cursor(start.to_owned(), end.to_owned());
+        let obsolete =
+            decode_trust_center_cursor(&legacy, secret, user, start, end, "UTC", None).unwrap_err();
+        assert_eq!(obsolete.status, axum::http::StatusCode::CONFLICT);
+        assert!(obsolete.message.contains("reload the list"));
+        assert_eq!(
+            decode_trust_center_cursor(&legacy, secret, Uuid::new_v4(), start, end, "UTC", None)
+                .unwrap_err()
+                .status,
+            axum::http::StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            decode_trust_center_cursor(&legacy, "wrong-secret", user, start, end, "UTC", None)
+                .unwrap_err()
+                .status,
+            axum::http::StatusCode::BAD_REQUEST
+        );
+
+        let current = cursor(
+            trust_center_cursor_date(start),
+            trust_center_cursor_date(end),
+        );
+        assert!(
+            decode_trust_center_cursor(&current, secret, user, start, end, "UTC", None).is_ok()
+        );
+        assert!(
+            decode_operation_evidence_cursor(&current, secret, user, start, end, "UTC", None)
+                .is_err()
+        );
+        assert!(
+            decode_operation_evidence_cursor(&legacy, secret, user, start, end, "UTC", None)
+                .is_ok()
+        );
     }
 
     #[test]
