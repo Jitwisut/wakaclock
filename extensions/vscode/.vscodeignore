@@ -5,6 +5,7 @@ out/test/**
 tsconfig.json
 vitest.config.ts
 node_modules/.vitest/**
+node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-!(rust).wasm
 **/*.map
 .vscode/**
 .gitignore
