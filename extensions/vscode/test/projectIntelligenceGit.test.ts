@@ -2,8 +2,27 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalGitReader } from "../project-intelligence/gitReader";
+import { buildCodeMap, codeExtensions, dependencyPaths } from "../project-intelligence/codeMap";
+
+const batch = vi.hoisted(() => ({ response: undefined as Buffer | undefined }));
+
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn(command: string, args: string[], options: import("node:child_process").SpawnOptions) {
+      if (batch.response && command === "git" && args.includes("--batch")) {
+        return actual.spawn(process.execPath, [
+          "-e", "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(Buffer.from(process.argv[1], 'base64')));",
+          batch.response.toString("base64")
+        ], options);
+      }
+      return actual.spawn(command, args, options);
+    }
+  };
+});
 
 let repo: string;
 function git(...args: string[]): string {
@@ -19,6 +38,7 @@ function commit(message: string): string {
 }
 
 beforeEach(() => {
+  batch.response = undefined;
   repo = mkdtempSync(join(tmpdir(), "atoaxis-git-fixture-"));
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Fixture");
@@ -30,6 +50,170 @@ beforeEach(() => {
 afterEach(() => rmSync(repo, { recursive: true, force: true }));
 
 describe("local Git history", () => {
+  it("skips a missing batch object and preserves framing for the next blob", async () => {
+    file("a.ts", "a");
+    file("b.ts", "b");
+    file("c.ts", "c");
+    const revision = commit("batch objects");
+    const [a, b, c] = ["a", "b", "c"].map(name => git("rev-parse", "HEAD:" + name + ".ts"));
+    batch.response = Buffer.from(a + " blob 1\na\n" + b + " missing\n" + c + " blob 1\nc\n");
+    const reader = await LocalGitReader.open(repo);
+    const sources = await reader.readSources(revision, codeExtensions, new AbortController().signal);
+    expect([...sources.files]).toEqual([["a.ts", "a"], ["c.ts", "c"]]);
+    expect(sources.paths.has("b.ts")).toBe(true);
+    expect(sources.skipped).toBe(1);
+  });
+
+  it("rejects a truncated batch instead of returning a misleading partial graph", async () => {
+    file("file.ts", "text");
+    const revision = commit("truncated data");
+    batch.response = Buffer.from(git("rev-parse", "HEAD:file.ts") + " blob 4\nte");
+    const reader = await LocalGitReader.open(repo);
+    await expect(reader.readSources(revision, codeExtensions, new AbortController().signal))
+      .rejects.toMatchObject({ reason: "incomplete" });
+  });
+
+  it("keeps the committed path and reports an unreadable source blob", async () => {
+    file("main.ts", 'import "./dep.js";');
+    file("dep.ts", 'export const value = 1;');
+    file("dep.js", 'export const value = 2;');
+    const revision = commit("source objects");
+    const id = git("rev-parse", "HEAD:dep.ts");
+    renameSync(join(repo, ".git/objects", id.slice(0, 2), id.slice(2)), join(repo, "absent-blob"));
+    const reader = await LocalGitReader.open(repo);
+    const signal = new AbortController().signal;
+    const sources = await reader.readSources(revision, codeExtensions, signal);
+    expect([...sources.files.keys()]).toEqual(["dep.js", "main.ts"]);
+    expect(sources.paths.has("dep.ts")).toBe(true);
+    expect(sources.skipped).toBe(1);
+    const graph = await buildCodeMap(revision, sources, signal);
+    expect(graph.files.get("main.ts")).toEqual([{ specifier: "./dep.js", reason: "unavailable" }]);
+  });
+
+  it("resolves conventional Rust modules and reports attributed and ambiguous declarations", async () => {
+    mkdirSync(join(repo, "nested"));
+    mkdirSync(join(repo, "ambiguous"));
+    file("lib.rs", [
+      "mod leaf;",
+      "mod nested { pub mod child; }",
+      '/* mod fake; */',
+      '#[path = "leaf.rs"]',
+      'mod override_name;',
+      'mod ambiguous;',
+      'use crate::leaf::Thing;',
+    ].join("\n"));
+    file("leaf.rs", "pub struct Thing;");
+    file("nested/child.rs", "");
+    file("ambiguous.rs", "");
+    file("ambiguous/mod.rs", "");
+    const revision = commit("rust code map");
+    const reader = await LocalGitReader.open(repo);
+    const signal = new AbortController().signal;
+    const graph = await buildCodeMap(revision, await reader.readSources(revision, codeExtensions, signal), signal);
+    expect(graph.files.get("lib.rs")).toEqual(expect.arrayContaining([
+      { specifier: "mod leaf", target: "leaf.rs" },
+      { specifier: "mod child", target: "nested/child.rs" },
+      { specifier: "mod override_name", reason: "configuration" },
+      { specifier: "mod ambiguous", reason: "ambiguous" },
+      { specifier: "crate::leaf::Thing", reason: "configuration" },
+    ]));
+    expect(graph.files.get("lib.rs")).toHaveLength(5);
+    expect([...dependencyPaths(graph, "nested/child.rs")]).toEqual([["lib.rs", "nested/child.rs"]]);
+  });
+
+  it("uses module directories for nested Rust main.rs and lib.rs", async () => {
+    mkdirSync(join(repo, "src/group/main"), { recursive: true });
+    mkdirSync(join(repo, "src/group/lib"));
+    file("src/lib.rs", "mod group;");
+    file("src/group/mod.rs", "mod main; mod lib;");
+    file("src/group/main.rs", "mod child;");
+    file("src/group/lib.rs", "mod child;");
+    file("src/group/main/child.rs", "");
+    file("src/group/lib/child.rs", "");
+    file("src/group/child.rs", "");
+    const revision = commit("nested Rust modules");
+    const reader = await LocalGitReader.open(repo);
+    const signal = new AbortController().signal;
+    const graph = await buildCodeMap(revision, await reader.readSources(revision, codeExtensions, signal), signal);
+    expect(graph.files.get("src/group/main.rs")).toEqual([{ specifier: "mod child", target: "src/group/main/child.rs" }]);
+    expect(graph.files.get("src/group/lib.rs")).toEqual([{ specifier: "mod child", target: "src/group/lib/child.rs" }]);
+    expect(dependencyPaths(graph, "src/group/child.rs").size).toBe(0);
+  });
+
+  it("marks a Rust file with conflicting crate and module directories ambiguous", async () => {
+    mkdirSync(join(repo, "src/bin/tool"), { recursive: true });
+    file("src/lib.rs", "mod bin;");
+    file("src/bin.rs", "mod tool;");
+    file("src/bin/tool.rs", "mod child;");
+    file("src/bin/child.rs", "");
+    file("src/bin/tool/child.rs", "");
+    const revision = commit("multiple Rust contexts");
+    const reader = await LocalGitReader.open(repo);
+    const signal = new AbortController().signal;
+    const graph = await buildCodeMap(revision, await reader.readSources(revision, codeExtensions, signal), signal);
+    expect(graph.files.get("src/bin/tool.rs")).toEqual([{ specifier: "mod child", reason: "ambiguous" }]);
+  });
+
+  it("uses TypeScript extension substitution in a pinned revision", async () => {
+    file("main.ts", 'import "./dep.js"; import "./module.mjs"; import "./common.cjs"; import "./view.jsx"; import "./only.js";');
+    file("runtime.js", 'import "./dep.js";');
+    for (const path of ["dep.ts", "dep.js", "module.mts", "module.mjs", "common.cts", "common.cjs", "view.tsx", "view.jsx", "only.js"]) {
+      file(path, "");
+    }
+    const revision = commit("explicit module extensions");
+    renameSync(join(repo, "dep.ts"), join(repo, "uncommitted.ts"));
+    const reader = await LocalGitReader.open(repo);
+    const signal = new AbortController().signal;
+    const graph = await buildCodeMap(revision, await reader.readSources(revision, codeExtensions, signal), signal);
+    expect(graph.files.get("main.ts")).toEqual(expect.arrayContaining([
+      { specifier: "./dep.js", target: "dep.ts" },
+      { specifier: "./module.mjs", target: "module.mts" },
+      { specifier: "./common.cjs", target: "common.cts" },
+      { specifier: "./view.jsx", target: "view.tsx" },
+      { specifier: "./only.js", target: "only.js" },
+    ]));
+    expect(graph.files.get("runtime.js")).toEqual([{ specifier: "./dep.js", target: "dep.js" }]);
+  });
+
+  it("builds a revision-pinned static map and finds dependency paths through cycles", async () => {
+    file("main.ts", [
+      "import type { Value } from './mid'",
+      "export * from './mid'",
+      "import './absent'",
+      "import './ambiguous'",
+      "import 'external-package'",
+      "void import('./target')",
+      "// import './fake'",
+    ].join("\n"));
+    file("mid.ts", "export * from './target';");
+    file("target.ts", "export * from './main';");
+    file("ambiguous.ts", "");
+    file("ambiguous.js", "");
+    file("binary.ts", Buffer.from([0]));
+    symlinkSync("target.ts", join(repo, "link.ts"));
+    const revision = commit("code map");
+    file("mid.ts", "not the committed contents");
+    const reader = await LocalGitReader.open(repo);
+    const signal = new AbortController().signal;
+    const sources = await reader.readSources(revision, codeExtensions, signal);
+    const graph = await buildCodeMap(revision, sources, signal);
+    expect(graph.skipped).toBe(1);
+    expect(graph.files.has("link.ts")).toBe(false);
+    expect(graph.files.has("ambiguous.js")).toBe(true);
+    expect(graph.files.get("main.ts")).toEqual(expect.arrayContaining([
+      { specifier: "./mid", target: "mid.ts" },
+      { specifier: "./absent", reason: "missing" },
+      { specifier: "./ambiguous", reason: "ambiguous" },
+      { specifier: "external-package", reason: "external" },
+      { specifier: "./target", reason: "dynamic" },
+    ]));
+    expect(graph.files.get("main.ts")).toHaveLength(5);
+    expect([...dependencyPaths(graph, "target.ts")]).toEqual([
+      ["mid.ts", "target.ts"], ["main.ts", "mid.ts"],
+    ]);
+    expect(git("status", "--porcelain")).toBe("M mid.ts");
+  });
+
   it("reads immutable revisions and compares a root commit to the empty tree", async () => {
     file("line.txt", "root\n");
     const root = commit("first");

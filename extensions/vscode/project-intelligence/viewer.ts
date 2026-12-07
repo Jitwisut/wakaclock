@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
-import { commitPageSize, GitReadError, LocalGitReader } from "./gitReader";
-import type { CodeRevisionPair, FileChange, TextPreview } from "./gitReader";
+import { commitPageSize, GitReadError, isSourcePath, LocalGitReader } from "./gitReader";
+import type { BlobRef, CodeRevisionPair, FileChange, TextPreview } from "./gitReader";
+import { buildCodeMap, codeExtensions, dependencyPaths } from "./codeMap";
+import type { DependencySnapshot } from "./codeMap";
 
 const viewId = "wakaclock.projectIntelligence";
 const scheme = "atoaxis-revision";
@@ -9,6 +11,7 @@ const setting = "projectIntelligence.enabled";
 const openCommand = "wakaclock.openProjectIntelligence";
 const selectCommand = "wakaclock.projectIntelligence.selectRevisions";
 const diffCommand = "wakaclock.projectIntelligence.openDiff";
+const mapCommand = "wakaclock.projectIntelligence.openCodeMap";
 
 const previewLabels: Record<Exclude<TextPreview["kind"], "text">, string> = {
   binary: "Binary or non-UTF-8 content",
@@ -18,6 +21,43 @@ const previewLabels: Record<Exclude<TextPreview["kind"], "text">, string> = {
 };
 
 type Comparison = Awaited<ReturnType<LocalGitReader["compare"]>>;
+
+interface SourceSelection {
+  label: string;
+  description?: string;
+  basePath?: string;
+  headPath?: string;
+}
+
+function sourcePath(ref: BlobRef | null): string | undefined {
+  if (!ref || (ref.mode !== "100644" && ref.mode !== "100755")) return;
+  const bytes = Buffer.from(ref.pathBytesBase64, "base64");
+  const path = bytes.toString("utf8");
+  if (Buffer.from(path).equals(bytes) && isSourcePath(path, codeExtensions)) return path;
+}
+
+function codeMapSelections(head: DependencySnapshot, comparison: Comparison): SourceSelection[] {
+  const files = new Map<string, SourceSelection>();
+  for (const path of head.files.keys()) {
+    files.set(path, { label: pickerLabel(path), basePath: comparison.pair.base ? path : undefined, headPath: path });
+  }
+  for (const change of comparison.changes) {
+    const basePath = sourcePath(change.before);
+    const headPath = sourcePath(change.after);
+    const path = headPath ?? basePath;
+    if (!path || (!files.has(path) && !basePath)) continue;
+    const description = !headPath ? "Removed · base revision" :
+      !basePath ? "Added · head revision" :
+      basePath !== headPath ? "Renamed from " + pickerLabel(basePath) : undefined;
+    files.set(path, { label: pickerLabel(path), description, basePath, headPath });
+  }
+  return [...files.values()];
+}
+
+function scanStatus(snapshot: DependencySnapshot): string {
+  const files = snapshot.files.size + " TS/JS/Rust files";
+  return snapshot.skipped ? files + " · Incomplete scan · " + snapshot.skipped + " skipped" : files;
+}
 
 function cancellationToken(signal: AbortSignal, context: vscode.Disposable[]): vscode.CancellationToken {
   const source = new vscode.CancellationTokenSource();
@@ -37,6 +77,16 @@ function short(id: string | null): string {
 
 function revisionLabel(pair: CodeRevisionPair): string {
   return short(pair.base) + " → " + short(pair.head);
+}
+
+function pickerLabel(value: string): string {
+  return value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "�");
+}
+
+function formatDependencyPath(paths: ReturnType<typeof dependencyPaths>, start: string): string {
+  const chain = [start];
+  for (let next = paths.get(start); next; next = paths.get(next)) chain.push(next);
+  return pickerLabel(chain.join(" → "));
 }
 
 class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.Disposable {
@@ -111,6 +161,8 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
 
     const range = new vscode.TreeItem(revisionLabel(current.pair));
     range.description = current.changes.length + (current.changes.length === 1 ? " file" : " files");
+    range.tooltip = "Open Code Map for this comparison";
+    range.command = { command: mapCommand, title: "Open Code Map" };
     const files = current.changes.map((file, index) => {
       const path = file.after?.path ?? file.before?.path ?? "";
       const item = new vscode.TreeItem(path);
@@ -236,6 +288,18 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
     return uri;
   }
 
+  async pickDiff(): Promise<void> {
+    if (!this.comparison) await this.open();
+    const comparison = this.comparison;
+    if (!comparison || !this.supported() || !this.enabled()) return;
+    const selected = await vscode.window.showQuickPick(comparison.changes.map((change, index) => ({
+      label: pickerLabel(change.after?.path ?? change.before?.path ?? ""),
+      description: change.kind,
+      index
+    })), { placeHolder: "Choose a file in " + revisionLabel(comparison.pair) });
+    if (selected) await this.diff(comparison.key, selected.index);
+  }
+
   async diff(key: string, index: number): Promise<void> {
     const reader = this.reader;
     const comparison = this.comparison;
@@ -268,6 +332,90 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
       }
     });
   }
+
+  async codeMap(): Promise<void> {
+    if (!this.comparison) {
+      await this.open();
+    }
+    const { reader, comparison } = this;
+    if (!reader || !comparison) return;
+    await this.run(async (signal, token) => {
+      const load = async (revision: string) => buildCodeMap(
+        revision, await reader.readSources(revision, codeExtensions, signal), signal
+      );
+      const head = await load(comparison.pair.head);
+      const files = codeMapSelections(head, comparison);
+      if (!files.length) {
+        void vscode.window.showInformationMessage("No TypeScript, JavaScript or Rust source files could be read at this revision. " + scanStatus(head));
+        return;
+      }
+      const selected = await vscode.window.showQuickPick(files, {
+        title: "Code Map · " + short(head.revision),
+        placeHolder: scanStatus(head) + " · Search files",
+        matchOnDescription: true
+      }, token);
+      signal.throwIfAborted();
+      if (!selected) return;
+
+      const { basePath, headPath } = selected;
+      const baseRevision = comparison.pair.base;
+      let base: DependencySnapshot | undefined;
+      if (!headPath && baseRevision) base = await load(baseRevision);
+      const snapshot = base ?? head;
+      const path = headPath ?? basePath!;
+      const incoming = dependencyPaths(snapshot, path);
+      const outgoing = snapshot.files.get(path) ?? [];
+      const rows = [
+        ...(baseRevision ? [{ label: "Preview Change Impact", description: "View dependency paths across revisions", impact: true }] : []),
+        ...(snapshot.files.has(path) ? [] : [{ label: "Source unavailable in this scan", description: "", impact: false }]),
+        ...outgoing.map(dependency => ({
+          label: pickerLabel(dependency.specifier),
+          description: dependency.target ? pickerLabel(dependency.target) : "Unresolved · " + dependency.reason,
+          impact: false
+        })),
+        ...[...incoming].filter(([, parent]) => parent === path).map(([file]) => ({
+          label: pickerLabel(file), description: "Imports this file", impact: false
+        }))
+      ];
+      if (!rows.length) rows.push({ label: "No static imports found", description: "", impact: false });
+      const detail = await vscode.window.showQuickPick(rows, {
+        title: pickerLabel(path) + (base ? " · Base revision" : ""),
+        placeHolder: scanStatus(snapshot) + " · " + snapshot.parserVersion,
+        matchOnDescription: true
+      }, token);
+      signal.throwIfAborted();
+      if (!detail?.impact || !baseRevision) return;
+      base ??= await load(baseRevision);
+      await this.showChangeImpact(base, head, selected, token);
+    });
+  }
+
+  private async showChangeImpact(
+    base: DependencySnapshot, head: DependencySnapshot, file: SourceSelection, token: vscode.CancellationToken
+  ) {
+    const before = file.basePath ? dependencyPaths(base, file.basePath) : new Map();
+    const after = file.headPath ? dependencyPaths(head, file.headPath) : new Map();
+    const candidates = [...new Set([...before.keys(), ...after.keys()])].sort();
+    const countBoundaries = (snapshot: DependencySnapshot) => [...snapshot.files.values()]
+      .flat().filter(dependency => !dependency.target || !snapshot.files.has(dependency.target)).length;
+    await vscode.window.showQuickPick(candidates.map(file => ({
+      label: pickerLabel(file),
+      description: before.has(file) ? (after.has(file) ? "Both revisions" : "Base revision only") : "Head revision only",
+      detail: [
+        ...(before.has(file) ? ["Base: " + formatDependencyPath(before, file)] : []),
+        ...(after.has(file) ? ["Head: " + formatDependencyPath(after, file)] : [])
+      ].join(" · ")
+    })).concat(candidates.length ? [] : [{
+      label: "No dependent files found in the scanned graph", description: "", detail: ""
+    }]), {
+      title: "Change Impact Preview · " + file.label,
+      placeHolder: (base.skipped || head.skipped ? "Incomplete scan" : "Static imports") +
+        " · Base/head skipped " + base.skipped + "/" + head.skipped +
+        " · Unresolved boundaries " + countBoundaries(base) + "/" + countBoundaries(head),
+      matchOnDescription: true,
+      matchOnDetail: true
+    }, token);
+  }
 }
 
 export function registerProjectIntelligence(context: vscode.ExtensionContext): void {
@@ -275,7 +423,11 @@ export function registerProjectIntelligence(context: vscode.ExtensionContext): v
   context.subscriptions.push(
     view,
     vscode.commands.registerCommand(openCommand, () => view.open()),
+    vscode.commands.registerCommand(mapCommand, () => view.codeMap()),
     vscode.commands.registerCommand(selectCommand, () => view.select()),
-    vscode.commands.registerCommand(diffCommand, (key: string, index: number) => view.diff(key, index))
+    vscode.commands.registerCommand(diffCommand, (key?: string, index?: number) => {
+      if (key === undefined && index === undefined) return view.pickDiff();
+      if (typeof key === "string" && typeof index === "number") return view.diff(key, index);
+    })
   );
 }

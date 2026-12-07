@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { devNull } from "node:os";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, posix, relative, sep } from "node:path";
 
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const mode = /^(?:000000|100644|100755|120000|160000)$/;
@@ -45,7 +45,19 @@ export type TextPreview =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "submodule" | "lfs" | "binary" | "too_large" };
 
-function localGit(cwd: string, args: string[], signal?: AbortSignal, maxBytes = outputLimit): Promise<Buffer> {
+export interface GitSources {
+  readonly files: ReadonlyMap<string, string>;
+  readonly paths: ReadonlySet<string>;
+  readonly skipped: number;
+}
+
+export function isSourcePath(path: string, extensions: readonly string[]): boolean {
+  return extensions.includes(posix.extname(path)) && !/(^|\/)(node_modules|vendor|dist|build|\.next)\//.test(path);
+}
+
+function localGit(
+  cwd: string, args: string[], signal?: AbortSignal, maxBytes = outputLimit, input?: string
+): Promise<Buffer> {
   signal?.throwIfAborted();
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^git_/i.test(name)));
   Object.assign(env, {
@@ -62,7 +74,7 @@ function localGit(cwd: string, args: string[], signal?: AbortSignal, maxBytes = 
   return new Promise((resolve, reject) => {
     const child = spawn("git", [
       "-c", "core.fsmonitor=false", "-c", "core.quotePath=true", "--no-pager", ...args
-    ], { cwd, env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    ], { cwd, env, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
     let size = 0;
     let failure: Error | undefined;
@@ -89,6 +101,10 @@ function localGit(cwd: string, args: string[], signal?: AbortSignal, maxBytes = 
     child.on("error", () => {
       failure ??= new GitReadError("unavailable", "Git could not be started.");
     });
+    child.stdin.on("error", () => {
+      if (input) stop(new GitReadError("incomplete", "Git could not read the selected objects locally."));
+    });
+    child.stdin.end(input);
     child.on("close", (code) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
@@ -243,5 +259,75 @@ export class LocalGitReader {
     if (/^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\n/.test(text)) return { kind: "lfs" };
     if (text.split(/\r\n|\r|\n/).length > 20_000) return { kind: "too_large" };
     return { kind: "text", text };
+  }
+
+  async readSources(revision: string, extensions: readonly string[], signal: AbortSignal): Promise<GitSources> {
+    const maxFiles = 1_000;
+    const maxFileBytes = 256 * 1024;
+    const maxBytes = 8 * 1024 * 1024;
+    const tree = await localGit(this.root, ["ls-tree", "-rlz", "--full-tree", checkedId(revision), "--"], signal);
+    const paths = new Set<string>();
+    const selected: { path: string; id: string; size: number }[] = [];
+    let bytes = 0;
+    let skipped = 0;
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    for (const entry of nulFields(tree)) {
+      const tab = entry.indexOf(9);
+      if (tab < 0) throw new GitReadError("incomplete", "Incomplete Git source list.");
+      const header = entry.toString("ascii", 0, tab);
+      if (!/^(100644|100755) /.test(header)) continue;
+      const rawPath = entry.subarray(tab + 1);
+      if (!isSourcePath(rawPath.toString("utf8"), extensions)) continue;
+      let path: string;
+      try {
+        path = decoder.decode(rawPath);
+      } catch {
+        skipped++;
+        continue;
+      }
+      const blob = /^(100644|100755) blob ([0-9a-f]+) +(\d+|BAD)$/.exec(header);
+      if (!blob) throw new GitReadError("incomplete", "Invalid Git source metadata.");
+      paths.add(path);
+      const id = checkedId(blob[2]);
+      const size = Number(blob[3]);
+      if (!Number.isSafeInteger(size) || size > maxFileBytes || bytes + size > maxBytes || selected.length === maxFiles) {
+        skipped++;
+        continue;
+      }
+      selected.push({ path, id, size });
+      bytes += size;
+    }
+
+    const files = new Map<string, string>();
+    if (!selected.length) return { files, paths, skipped };
+    const blobs = await localGit(this.root, ["cat-file", "--batch"], signal,
+      maxBytes + maxFiles * 128, selected.map(entry => entry.id + "\n").join(""));
+    let offset = 0;
+    for (const { id, path, size } of selected) {
+      const newline = blobs.indexOf(10, offset);
+      const header = newline < 0 ? undefined : blobs.toString("ascii", offset, newline);
+      if (header === id + " missing") {
+        offset = newline + 1;
+        skipped++;
+        continue;
+      }
+      if (header !== id + " blob " + size || blobs[newline + size + 1] !== 10) {
+        throw new GitReadError("incomplete", "Incomplete Git source blob data.");
+      }
+      const data = blobs.subarray(newline + 1, newline + size + 1);
+      offset = newline + size + 2;
+      try {
+        const text = decoder.decode(data);
+        if (text.includes("\0") || /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\n/.test(text)) {
+          skipped++;
+        } else {
+          files.set(path, text);
+        }
+      } catch {
+        skipped++;
+      }
+    }
+    if (offset !== blobs.length) throw new GitReadError("incomplete", "Unexpected data after Git source blobs.");
+    return { files, paths, skipped };
   }
 }
