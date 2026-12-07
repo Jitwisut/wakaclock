@@ -232,6 +232,70 @@ fn durable_ack_replays_original_ids_after_lost_response_and_isolates_bad_sibling
     assert_eq!(home.queue().len().unwrap(), 0);
 }
 #[test]
+fn observer_id_seen_by_a_second_window_is_a_duplicate_but_other_id_conflicts_stay_dead_letters() {
+    let home = Home::new();
+    let scope: Value =
+        serde_json::from_slice(&home.command(&["journal-scope"], None).stdout).unwrap();
+    let batch =
+        |items: Value| json!({"schema_version":1,"scope_id":scope["scope_id"],"items":items});
+    let run = |items: Value| -> Value {
+        let output = home.command(&["heartbeat-batch"], Some(&batch(items)));
+        assert!(output.status.success());
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    // Window over the nested repo folder hands off the observed change first.
+    let first = run(json!([
+        {"heartbeat_id":"observer:fixture-change","time":1000.0,"entity":"/nonexistent/repo/query.sql","alternate_project":"repo","write":true,"active_seconds":0.0},
+        {"heartbeat_id":"editor-fixture-id","time":1001.0,"entity":"/nonexistent/repo/editor.rs","alternate_project":"repo","active_seconds":2.0},
+        {"heartbeat_id":"observer:fixture-same","time":1002.0,"entity":"/nonexistent/repo/other.sql","alternate_project":"repo","write":true,"active_seconds":0.0}
+    ]));
+    assert!(first["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["status"] == "accepted"));
+    let queued = home.queue().len().unwrap();
+    assert_eq!(queued, 3);
+    // Parent-folder window reports the same IDs with its own workspace name.
+    let second = run(json!([
+        {"heartbeat_id":"observer:fixture-change","time":1000.0,"entity":"/nonexistent/repo/query.sql","alternate_project":"parent","write":true,"active_seconds":0.0},
+        {"heartbeat_id":"editor-fixture-id","time":1001.0,"entity":"/nonexistent/repo/editor.rs","alternate_project":"parent","active_seconds":2.0},
+        {"heartbeat_id":"observer:fixture-same","time":1002.0,"entity":"/nonexistent/repo/other.sql","alternate_project":"repo","write":true,"active_seconds":0.0},
+        {"heartbeat_id":"observer:fixture-new","time":1003.0,"entity":"/nonexistent/repo/new.sql","alternate_project":"parent","write":true,"active_seconds":0.0}
+    ]));
+    let result = |id: &str| {
+        second["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["heartbeat_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(result("observer:fixture-change")["status"], "duplicate");
+    assert_eq!(
+        result("observer:fixture-change")["error_code"],
+        "observer_id_already_accepted"
+    );
+    assert_eq!(result("editor-fixture-id")["status"], "permanent_rejection");
+    assert_eq!(
+        result("editor-fixture-id")["error_code"],
+        "invalid_metadata_or_id_conflict"
+    );
+    assert_eq!(result("observer:fixture-same")["status"], "duplicate");
+    assert!(result("observer:fixture-same")["error_code"].is_null());
+    assert_eq!(result("observer:fixture-new")["status"], "accepted");
+    // Only the genuinely new observation is enqueued; the first window's copy is kept.
+    let rows = home.queue().pop_all().unwrap();
+    assert_eq!(rows.len(), queued + 1);
+    let change = rows
+        .iter()
+        .find(|r| r.1["heartbeat_id"] == "observer:fixture-change")
+        .unwrap();
+    // Outside a repository the workspace name falls back to `project`.
+    assert_eq!(change.1["project"], "repo");
+}
+#[test]
 fn journal_replay_labels_files_by_extension_without_changing_time_or_ids() {
     let home = Home::new();
     let scope: Value =

@@ -1694,6 +1694,16 @@ async fn run_command(
                     let (status, code) = match result {
                         Ok(true) => ("accepted", None),
                         Ok(false) => ("duplicate", None),
+                        // `observer:` IDs are content-addressed (entity, change kind,
+                        // fingerprint, mtime, second). Two editor windows over nested
+                        // folders observe the same change with different workspace
+                        // metadata; the first receipt already holds that event, so the
+                        // copy is a duplicate, not a dead letter. Nothing is enqueued.
+                        Err(AppError::Validation(code))
+                            if code == "heartbeat_id_conflict" && id.starts_with("observer:") =>
+                        {
+                            ("duplicate", Some("observer_id_already_accepted"))
+                        }
                         Err(AppError::Validation(_)) => (
                             "permanent_rejection",
                             Some("invalid_metadata_or_id_conflict"),
