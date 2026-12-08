@@ -14,7 +14,7 @@
     "codex/tests/heartbeat-hook.test.sh": "8db425a641b38d0811d64af34fbd9aaa14bf99b30c7ecdb0ea204270f0b4c2e9",
     "codex/tool-abort.sh": "0ece030164357d38ac303c960be9b58cc5228364d09c5a7cbd0a0175f140b32a",
     "common/README.md": "aa2812f53c08967d672aeb6c0be40338db4e31344289eca97f00d4b4dd3f4d14",
-    "common/activity-producer.py": "26db4cc32637f12a47491090beebf859a5204d961bf6abe0d3b7c8baef4175cb",
+    "common/activity-producer.py": "c74c4dab218b3377d34b8066b41bc97d76a678653d16e5bcb3b609a1574dccca",
     "common/activity-spool.ts": "7c68defc7619fdc408631d822f00df71c7b0cdbe0408f951b83fd61e6d4eda87",
     "common/context-producer.py": "9b7008125105cd95c9530f5451cd9c3f5469a936c99770bd43306f7d29e65f82",
     "common/emit-event.sh": "966cdc164393b790ee51152f965c588ef60d4840a1101598836ae2a2dbfd7d86",
@@ -24,7 +24,7 @@
     "common/session-event.sh": "2517fda0fb6f4dae188109f88d316c4be430e3d3a4f728e6b5e04069e22ada4a",
     "common/tests/activity-spool.test.ts": "e15760496b1c1a5f97e4ed212a7a92e3cc7738b6a4fea13f0ef17da65fb92e8d",
     "common/tests/emit-event.test.sh": "ccd919b1a435e763b5d10ac64d1088e25a1cfe62efa6da0576d2310023ba93ca",
-    "common/tests/test_activity_producer.py": "e5f0657124e954690ac975d2f4ee38e57406b0e1d20479452d37cac501063a73",
+    "common/tests/test_activity_producer.py": "c015a5e09573e948f30bd10221861ddd4ad2ac97569e8e93219a7965e8e99032",
     "common/tests/test_context_producer.py": "83e8db10b4eff66d290562d47f509eec22fab46cdf7f0da32cc30fa062156ab5",
     "common/tests/test_metadata_producer.py": "9607d42f878b7316a4d59667ca35284b8f77576254246952761dd359d136204a",
     "common/tests/test_tool_boundary_producer.py": "dc009e5d4a839e7d0f966730dcb85247c8e0638096b8eeaef653e6cf3d3c247c",
@@ -69,7 +69,7 @@
     "opencode/src/plugin.ts": "78a2608f1154b918890c186cd8d6b4d16bba24e0a6c750ecd34ceb69dcb42c67",
     "opencode/test/plugin.test.ts": "3d3d8427ea0edf83aa98ae308e91ebfb5964ada6ad60a39ef6205e64a96f53e7",
     "plugins/atoaxis-heartbeat/.claude-plugin/plugin.json": "5a5d44c6723bcd30670c2341bde846cc79374763881f8247ccc90a08c1abb00d",
-    "plugins/atoaxis-heartbeat/common/activity-producer.py": "26db4cc32637f12a47491090beebf859a5204d961bf6abe0d3b7c8baef4175cb",
+    "plugins/atoaxis-heartbeat/common/activity-producer.py": "c74c4dab218b3377d34b8066b41bc97d76a678653d16e5bcb3b609a1574dccca",
     "plugins/atoaxis-heartbeat/common/context-producer.py": "9b7008125105cd95c9530f5451cd9c3f5469a936c99770bd43306f7d29e65f82",
     "plugins/atoaxis-heartbeat/common/emit-event.sh": "966cdc164393b790ee51152f965c588ef60d4840a1101598836ae2a2dbfd7d86",
     "plugins/atoaxis-heartbeat/common/metadata-producer.py": "2263e1e52efe52e56a90839268d76ed4548443aae68935e1d6b8158c63b67228",
@@ -88,5 +88,5 @@
     "plugins/atoaxis-heartbeat/scripts/tool-abort.sh": "daca9bf4176c727367311ed0ad891bcc7b3131b47e767dc6ccb8f27118f747dd",
     "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "40aa515f747ee8a6dc8fffd17c545ef32cd2aa1caf6350e5e0d498f58f3dfa30"
   },
-  "digest": "de2ec97702f53a598e0270a33792a95655f4f9ba1237361e610eb33222cc7942"
+  "digest": "f87161382701a5c70ab4f48ec600312e80e343944c705bb2ed7b55cc85f73b35"
 }

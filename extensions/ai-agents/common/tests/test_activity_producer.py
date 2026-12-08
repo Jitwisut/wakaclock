@@ -61,5 +61,96 @@ class ProducerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root); (home / '.wakaclock').symlink_to(home)
             with self.assertRaisesRegex(ValueError, 'symlink'): producer.retain(self.profile(), self.raw(), home)
+    def test_antigravity_post_tool_use_emits_file_mutation_with_exact_id_and_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            profile = {'schema_version': 1, 'adapter_id': 'antigravity', 'execution_surface': 'ide', 'scope_id': 'b' * 64, 'cli_path': '/missing/fixture-cli'}
+            raw = {
+                'hook_event_name': 'PostToolUse',
+                'conversationId': 'conv-123',
+                'workspacePaths': ['/workspace/wakaclock'],
+                'stepIdx': 42,
+                'modelName': 'gemini-2.5-pro',
+                'toolCall': {
+                    'id': 'call_1',
+                    'name': 'edit_file',
+                    'args': {
+                        'Path': '"/workspace/wakaclock/src/lib.rs"',
+                        'Target': '"SENSITIVE_OLD\\nline2"',
+                        'Replacement': '"SENSITIVE_NEW\\nline2\\nline3"',
+                    },
+                },
+            }
+            producer.run(profile, raw, home)
+            files = primary_files((home / '.wakaclock/native-producer-spool').rglob('*.json'))
+            self.assertEqual(len(files), 2)
+            records = [json.loads(p.read_text()) for p in files]
+            fm = next(r for r in records if r.get('kind') == 'file_mutation')
+            self.assertNotIn('SENSITIVE', json.dumps(fm))
+            self.assertEqual(fm['schema_version'], 2)
+            self.assertEqual(fm['adapter_id'], 'antigravity')
+            meta = fm['metadata']
+            self.assertEqual(meta['entity'], '/workspace/wakaclock/src/lib.rs')
+            self.assertEqual(meta['project_root'], '/workspace/wakaclock')
+            self.assertEqual(meta['change_kind'], 'modify')
+            self.assertEqual(meta['tool'], 'edit_file')
+            self.assertEqual(meta['tool_event_id'], 'conv-123:42')
+            self.assertEqual(meta['lines_added'], 3)
+            self.assertEqual(meta['lines_deleted'], 2)
+            self.assertEqual(meta['source'], 'agent_hook')
+            self.assertEqual(meta['transport'], 'native_plugin')
+            self.assertEqual(meta['producer_surface'], 'ide')
+            self.assertEqual(meta['model'], 'gemini-2.5-pro')
+            self.assertTrue(meta['event_id'].startswith('antigravity-hook-v1:'))
+            # Verify canonical payload_hash matches Rust serde_json::to_vec(&Value)
+            import hashlib
+            canonical = json.dumps(meta, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+            self.assertEqual(fm['payload_hash'], hashlib.sha256(canonical).hexdigest())
+    def test_antigravity_skips_read_file_artifacts_failed_and_scratch_file_mutations(self):
+        profile = {'schema_version': 1, 'adapter_id': 'antigravity', 'execution_surface': 'ide', 'scope_id': 'b' * 64, 'cli_path': '/missing/fixture-cli'}
+        base = {'hook_event_name': 'PostToolUse', 'conversationId': 'conv-1', 'workspacePaths': ['/workspace/wakaclock'], 'stepIdx': 9}
+        cases = [
+            {**base, 'toolCall': {'name': 'read_file', 'args': {'Path': '/workspace/wakaclock/src/lib.rs'}}},
+            {**base, 'error': 'failed', 'toolCall': {'name': 'write_file', 'args': {'Path': '/workspace/wakaclock/a.rs', 'Content': 'x'}}},
+            {**base, 'toolCall': {'name': 'write_file', 'args': {'Path': '/Users/me/.gemini/antigravity/brain/conv-1/walkthrough.md', 'Content': 'x'}}},
+            {**base, 'toolCall': {'name': 'write_file', 'args': {'Path': '/Users/me/.gemini/antigravity-ide/brain/conv-1/plan.md', 'Content': 'x'}}},
+            {**base, 'toolCall': {'name': 'write_file', 'args': {'Path': '/tmp/scratch-outside.rs', 'Content': 'x'}}},
+            {**base, 'toolCall': {'name': 'write_file', 'args': {'Path': '/workspace/wakaclock/empty.rs', 'Content': ''}}},
+        ]
+        for raw in cases:
+            self.assertIsNone(producer.build_antigravity_file_mutation(profile, raw, '2026-12-08T18:00:00Z'))
+    def test_antigravity_write_file_create_and_replace_file_content(self):
+        profile = {'schema_version': 1, 'adapter_id': 'antigravity', 'execution_surface': 'ide', 'scope_id': 'b' * 64, 'cli_path': '/missing/fixture-cli'}
+        created = producer.build_antigravity_file_mutation(
+            profile,
+            {
+                'hook_event_name': 'PostToolUse',
+                'conversationId': 'conv-2',
+                'workspacePaths': ['/workspace/a', '/workspace/b'],
+                'stepIdx': 11,
+                'modelName': 'auto',
+                'toolCall': {'name': 'write_file', 'args': {'Path': '/workspace/b/new.ts', 'Content': 'a\nb\n', 'Overwrite': False}},
+            },
+            '2026-12-08T18:00:00Z',
+        )
+        self.assertEqual(created['change_kind'], 'create')
+        self.assertEqual(created['project_root'], '/workspace/b')
+        self.assertEqual(created['lines_added'], 2)
+        self.assertEqual(created['lines_deleted'], 0)
+        self.assertNotIn('model', created)
+        replaced = producer.build_antigravity_file_mutation(
+            profile,
+            {
+                'hook_event_name': 'PostToolUse',
+                'conversationId': 'conv-2',
+                'workspacePaths': ['/workspace/b'],
+                'stepIdx': 12,
+                'toolCall': {'name': 'replace_file_content', 'args': {'TargetFile': '/workspace/b/new.ts', 'TargetContent': 'a', 'ReplacementContent': 'a\nb\nc'}},
+            },
+            '2026-12-08T18:00:01Z',
+        )
+        self.assertEqual(replaced['change_kind'], 'modify')
+        self.assertEqual(replaced['lines_added'], 3)
+        self.assertEqual(replaced['lines_deleted'], 1)
 
 if __name__ == '__main__': unittest.main()
