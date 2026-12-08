@@ -61,9 +61,62 @@ if [[ "$FILE_PATH" != /* ]]; then
   FILE_PATH="${SESSION_CWD:-$PWD}/${FILE_PATH}"
 fi
 
-AUTHORSHIP_FINGERPRINT=""
-if [[ "$TOOL_NAME" =~ ^(Write|Edit|MultiEdit|NotebookEdit)$ ]] && [ -n "$CALL_ID" ]; then
-  AUTHORSHIP_FINGERPRINT="$(python3 "$SCRIPT_DIR/authorship-fingerprint.py" "$FILE_PATH" <<<"$INPUT" 2>/dev/null || true)"
+# Lexical component containment matching BrokerEventV1::normalize()
+# (Path::new(entity).starts_with(project_root)).
+collapse_slashes() {
+  local p="$1"
+  while [[ "$p" == *"//"* ]]; do
+    p="${p//\/\///}"
+  done
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s\n' "$p"
+}
+
+path_is_within() {
+  local target root
+  target="$(collapse_slashes "$1")"
+  root="$(collapse_slashes "$2")"
+  [ -n "$target" ] && [ -n "$root" ] || return 1
+  if [ "$root" = "/" ]; then
+    [[ "$target" == /* ]]
+    return
+  fi
+  [ "$target" = "$root" ] || [[ "$target" == "${root}/"* ]]
+}
+
+is_claude_internal_path() {
+  local target="${1%/}"
+  [ -n "${HOME:-}" ] || return 1
+  path_is_within "$target" "${HOME%/}/.claude"
+}
+
+is_temp_scratch_path() {
+  local target="${1%/}"
+  path_is_within "$target" "/tmp" && return 0
+  path_is_within "$target" "/private/tmp" && return 0
+  return 1
+}
+
+align_project_root_prefix() {
+  local file="$1"
+  local root="$2"
+  if [ -n "$root" ] && ! path_is_within "$file" "$root"; then
+    if [[ "$root" == /private/* ]] && path_is_within "$file" "${root#/private}"; then
+      printf '%s\n' "${root#/private}"
+      return 0
+    elif [[ "$file" == /private/* ]] && path_is_within "$file" "/private${root}"; then
+      printf '%s\n' "/private${root}"
+      return 0
+    fi
+  fi
+  printf '%s\n' "$root"
+}
+
+# Claude's own memory/plans/settings under ~/.claude are never project code edits.
+if is_claude_internal_path "$FILE_PATH"; then
+  exit 0
 fi
 
 resolve_workspace_root() {
@@ -95,9 +148,35 @@ resolve_workspace_root() {
 }
 
 PROJECT_ROOT="$(resolve_workspace_root "$SESSION_CWD")"
+PROJECT_ROOT="$(align_project_root_prefix "$FILE_PATH" "$PROJECT_ROOT")"
+if [ -z "$PROJECT_ROOT" ] || ! path_is_within "$FILE_PATH" "$PROJECT_ROOT"; then
+  # For real cross-repo edits (e.g. additionalDirectories or sibling repos),
+  # anchor project_root to the edited file's workspace so entity stays inside it.
+  # Scratch files under /tmp or /private/tmp that are not in a git repository
+  # are skipped so they never fail broker project_root validation.
+  FILE_DIR="$(dirname "$FILE_PATH")"
+  FILE_GIT_ROOT=""
+  if [ -d "$FILE_DIR" ]; then
+    FILE_GIT_ROOT="$(git -C "$FILE_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  if [ -z "$FILE_GIT_ROOT" ] && is_temp_scratch_path "$FILE_PATH"; then
+    exit 0
+  fi
+  PROJECT_ROOT="$(resolve_workspace_root "$FILE_DIR")"
+  PROJECT_ROOT="$(align_project_root_prefix "$FILE_PATH" "$PROJECT_ROOT")"
+  if [ -z "$PROJECT_ROOT" ] || ! path_is_within "$FILE_PATH" "$PROJECT_ROOT"; then
+    PROJECT_ROOT="$FILE_DIR"
+  fi
+fi
+
 PROJECT_NAME=""
 if [ -n "$PROJECT_ROOT" ]; then
   PROJECT_NAME="$(basename "$PROJECT_ROOT")"
+fi
+
+AUTHORSHIP_FINGERPRINT=""
+if [[ "$TOOL_NAME" =~ ^(Write|Edit|MultiEdit|NotebookEdit)$ ]] && [ -n "$CALL_ID" ]; then
+  AUTHORSHIP_FINGERPRINT="$(python3 "$SCRIPT_DIR/authorship-fingerprint.py" "$FILE_PATH" <<<"$INPUT" 2>/dev/null || true)"
 fi
 
 # The PostToolUse payload carries no model field, so the lookup above always came up

@@ -16,6 +16,7 @@ if [ "${1:-}" = journal-scope ]; then
 fi
 printf 'ARGS:%s\n' "$*" >>"$ATOAXIS_CAPTURE"
 cat >>"$ATOAXIS_CAPTURE"
+printf '\n' >>"$ATOAXIS_CAPTURE"
 MOCK
 chmod +x "$MOCK"
 
@@ -77,15 +78,95 @@ if grep -q 'secret command' "$CAPTURE"; then
   echo "privacy failure: failed Claude tool payload reached CLI" >&2
   exit 1
 fi
-printf '%s' '{"session_id":"s1","agent":"claude-code","provider":"Anthropic","model":"claude-sonnet","cwd":"/repo","prompt":"do not forward"}' \
-  | ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" "$ROOT/scripts/session-start.sh"
-grep -q '"session_id":"s1"' "$CAPTURE"
-grep -q '"agent":"claude-code"' "$CAPTURE"
-if grep -q 'do not forward' "$CAPTURE"; then
-  echo "privacy failure: session payload reached CLI" >&2
+check_session_hook() {
+  local phase="$1"
+  : >"$CAPTURE"
+  ATOAXIS_CLIENT_ID= ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" \
+    "$ROOT/scripts/session-${phase}.sh"
+  if ! sed -n '/^{/p' "$CAPTURE" | jq -e --arg kind "session_${phase}" '
+    (.records | length == 1) and
+    (.records[0] | .kind == $kind and .adapter_id == "claude-code" and
+      .metadata.session_id == "s1" and .metadata.agent == "claude-code")
+  ' >/dev/null; then
+    echo "session $phase did not hand off Claude Code metadata" >&2
+    return 1
+  fi
+  test "$(grep -Fxc 'ARGS:sync --agent claude-code --automatic --json' "$CAPTURE")" -eq 1
+  if grep -q 'do not forward' "$CAPTURE"; then
+    echo "privacy failure: session payload reached CLI" >&2
+    return 1
+  fi
+}
+
+jq -cn --arg cwd "$TMP/repo" '{
+  session_id:"s1", transcript_path:($cwd + "/session.jsonl"), cwd:$cwd,
+  hook_event_name:"SessionStart", permission_mode:"default",
+  source:"startup", model:"claude-sonnet", prompt:"do not forward"
+}' | check_session_hook start
+jq -cn --arg cwd "$TMP/repo" '{
+  session_id:"s1", transcript_path:($cwd + "/session.jsonl"), cwd:$cwd,
+  hook_event_name:"SessionEnd", permission_mode:"default", reason:"other"
+}' | check_session_hook end
+
+# Claude internal files (~/.claude/*) must be skipped so they never fail
+# broker project_root validation or pollute coding heartbeats.
+FAKE_HOME="$TMP/fake-home"
+mkdir -p "$FAKE_HOME/.claude/projects/demo/memory"
+CLAUDE_MEM="$FAKE_HOME/.claude/projects/demo/memory/note.md"
+printf 'memory note\n' > "$CLAUDE_MEM"
+: >"$CAPTURE"
+jq -cn --arg cwd "$TMP/repo" --arg path "$CLAUDE_MEM" '{
+  session_id:"s1", tool_use_id:"toolu-mem", cwd:$cwd,
+  tool_name:"Write", tool_input:{file_path:$path, content:"memory note\n"}
+}' | HOME="$FAKE_HOME" ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" "$ROOT/scripts/heartbeat.sh"
+if [ -s "$CAPTURE" ]; then
+  echo "expected ~/.claude internal file to be skipped" >&2
   exit 1
 fi
-printf '%s' '{"session_id":"s1","agent":"claude-code","cwd":"/repo"}' \
-  | ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" "$ROOT/scripts/session-end.sh"
-grep -q '"session_id":"s1"' "$CAPTURE"
+
+# Scratch files under /tmp or /private/tmp outside the active project must be skipped.
+SCRATCH_ROOT="$TMP/scratch-project"
+mkdir -p "$SCRATCH_ROOT"
+: >"$CAPTURE"
+jq -cn --arg cwd "$SCRATCH_ROOT" '{
+  session_id:"s1", tool_use_id:"toolu-tmp", cwd:$cwd,
+  tool_name:"Write", tool_input:{file_path:"/tmp/claude-scratch-test.sh", content:"echo hi\n"}
+}' | ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" "$ROOT/scripts/heartbeat.sh"
+if [ -s "$CAPTURE" ]; then
+  echo "expected out-of-project /tmp scratch file to be skipped" >&2
+  exit 1
+fi
+: >"$CAPTURE"
+jq -cn --arg cwd "$SCRATCH_ROOT" '{
+  session_id:"s1", tool_use_id:"toolu-ptmp", cwd:$cwd,
+  tool_name:"Write", tool_input:{file_path:"/private/tmp/claude-501/scratch.sh", content:"echo hi\n"}
+}' | ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" "$ROOT/scripts/heartbeat.sh"
+if [ -s "$CAPTURE" ]; then
+  echo "expected out-of-project /private/tmp scratch file to be skipped" >&2
+  exit 1
+fi
+
+# Cross-repo edit into a prefix-similar sibling repo (example-db vs example-db-repo)
+# must re-anchor project_root to the edited file's workspace so entity is inside project_root.
+mkdir -p "$TMP/projects/example-db" "$TMP/projects/example-db-repo/src"
+git -C "$TMP/projects/example-db-repo" init -q
+SIBLING_FILE="$TMP/projects/example-db-repo/src/index.html"
+printf '<h1>hi</h1>\n' > "$SIBLING_FILE"
+: >"$CAPTURE"
+jq -cn --arg cwd "$TMP/projects/example-db" --arg path "$SIBLING_FILE" '{
+  session_id:"s1", tool_use_id:"toolu-sibling", cwd:$cwd,
+  tool_name:"Write", tool_input:{file_path:$path, content:"<h1>hi</h1>\n"}
+}' | ATOAXIS_CAPTURE="$CAPTURE" WAKACLOCK_CLI_PATH="$MOCK" "$ROOT/scripts/heartbeat.sh"
+EXPECTED_SIBLING_ROOT="$(printf '%s' "$TMP/projects/example-db-repo" | sed 's|//*|/|g')"
+if ! sed -n '/^{/p' "$CAPTURE" | jq -e --arg root "$EXPECTED_SIBLING_ROOT" --arg ent "$SIBLING_FILE" '
+  (.records | length == 1) and
+  (.records[0].kind == "file_mutation") and
+  (.records[0].metadata.entity == $ent) and
+  (.records[0].metadata.project_root == $root)
+' >/dev/null; then
+  echo "expected cross-repo edit to re-anchor project_root to sibling repo" >&2
+  cat "$CAPTURE" >&2
+  exit 1
+fi
+
 echo "claude heartbeat ok"
