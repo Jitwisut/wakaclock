@@ -151,6 +151,23 @@ pub struct ActivityContext {
     #[serde(default)]
     monitoring_only: bool,
     calls: BTreeMap<String, PendingTool>,
+    #[serde(default)]
+    seen_messages: Vec<String>,
+}
+impl ActivityContext {
+    /// Track completed message/item IDs across streaming chunks and bounded
+    /// batches (FIFO cap 512) so repeated `end_turn` / `AgentMessage` lines
+    /// never conflict with an already-committed `MessageComplete` marker.
+    fn remember_message(&mut self, id: &str) -> bool {
+        if self.seen_messages.iter().any(|seen| seen == id) {
+            return false;
+        }
+        if self.seen_messages.len() >= 512 {
+            self.seen_messages.remove(0);
+        }
+        self.seen_messages.push(id.to_owned());
+        true
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingTool {
@@ -376,6 +393,7 @@ fn parse_activity_bounded(
                                 | "Reasoning"
                                 | "ContextCompaction"
                                 | "Plan"
+                                | "SubAgentActivity"
                         )
                     {
                         return Err("unsupported_native_item".into());
@@ -504,7 +522,7 @@ fn parse_activity_bounded(
                                     (status, 1),
                                 ),
                             );
-                        } else if typ == "AgentMessage" {
+                        } else if typ == "AgentMessage" && c.remember_message(op) {
                             emit(
                                 &mut events,
                                 make(
@@ -582,20 +600,26 @@ fn parse_activity_bounded(
                         .as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("message:{}", at.timestamp_micros()));
-                    emit(
-                        &mut events,
-                        make(
-                            c,
-                            ActivityKind::MessageComplete,
-                            &op,
-                            at,
-                            None,
-                            false,
-                            None,
-                            (None, 1),
-                        ),
-                    );
+                    if c.remember_message(&op) {
+                        emit(
+                            &mut events,
+                            make(
+                                c,
+                                ActivityKind::MessageComplete,
+                                &op,
+                                at,
+                                None,
+                                false,
+                                None,
+                                (None, 1),
+                            ),
+                        );
+                    }
                 }
+                // Codex emits tool-declaration envelopes (`additional_tools`) as
+                // response_item metadata; they declare available tools rather than
+                // executing a tool call.
+                "additional_tools" => {}
                 typ if inspect
                     && (typ.contains("tool")
                         || typ.ends_with("_call")
@@ -814,30 +838,104 @@ pub fn parse_shared_activity_bounded(
         blocked,
     ))
 }
+fn is_claude_non_activity_metadata(kind: &str, record: &Value) -> bool {
+    if [
+        "system",
+        "summary",
+        "progress",
+        "file-history-snapshot",
+        "file-history-delta",
+        "queue-operation",
+        "last-prompt",
+        "custom-title",
+        "ai-title",
+        "agent-name",
+        "attachment",
+        "atis-latch",
+        "api-request",
+        "api-request-blob",
+        "api-request-shape",
+        "api-request-route",
+        "data-flow-records",
+        "data-flow-incomplete",
+        "relocated",
+        "mode",
+        "permission-mode",
+        "pr-link",
+        "frame-link",
+        "bridge-session",
+        "tools-used",
+        "cost-state",
+        "artifact-autoreact-ledger",
+        "artifact-comment-monitor",
+        "derived-from",
+        "session-owner",
+        "denial-counts",
+    ]
+    .contains(&kind)
+    {
+        return true;
+    }
+    // Skip future Claude Code session-metadata envelopes that carry a
+    // `sessionId` and no message/tool payload, while staying fail-loud on
+    // unrecognized records without a session or with activity/tool structure.
+    let Some(obj) = record.as_object() else {
+        return false;
+    };
+    if kind.is_empty()
+        || kind.len() > 128
+        || !kind
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return false;
+    }
+    let has_session_id = obj
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    if !has_session_id {
+        return false;
+    }
+    if [
+        "message",
+        "tool_use",
+        "tool_result",
+        "toolUseResult",
+        "content",
+    ]
+    .iter()
+    .any(|field| obj.contains_key(*field))
+    {
+        return false;
+    }
+    let lower = kind.to_ascii_lowercase();
+    ![
+        "tool",
+        "message",
+        "assistant",
+        "user",
+        "turn",
+        "call",
+        "exec",
+        "activity",
+        "prompt",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
+}
+
 fn claude_activity_record(
     record: &Value,
     context: &mut ActivityContext,
     surface: &str,
 ) -> Result<Vec<BrokerActivityEventV2>, String> {
     let kind = record["type"].as_str().ok_or("activity_unknown_schema")?;
-    if ![
-        "assistant",
-        "user",
-        "system",
-        "summary",
-        "progress",
-        "file-history-snapshot",
-        "queue-operation",
-        "last-prompt",
-        "custom-title",
-        "agent-name",
-    ]
-    .contains(&kind)
-    {
-        return Err("activity_unknown_schema".into());
-    }
     if !["assistant", "user"].contains(&kind) {
-        return Ok(vec![]);
+        if is_claude_non_activity_metadata(kind, record) {
+            return Ok(vec![]);
+        }
+        return Err("activity_unknown_schema".into());
     }
     // Session and cwd are historical metadata on the record, never inferred from
     // today's branch or a document reopened after a crash.
@@ -905,28 +1003,30 @@ fn claude_activity_record(
         let operation = record["message"]["id"]
             .as_str()
             .ok_or("activity_message_identity_missing")?;
-        let mut event = make(
-            context,
-            ActivityKind::MessageComplete,
-            operation,
-            at,
-            None,
-            true,
-            None,
-            (None, 0),
-        )
-        .ok_or("activity_invalid_metadata")?;
-        event.revision = 0;
-        events.push(
-            BrokerActivityEventV3 {
-                schema_version: 3,
-                adapter_id: "claude-code".into(),
-                execution_surface: surface.into(),
-                provider_schema_version: "claude-transcript-v1".into(),
-                activity: event,
-            }
-            .normalized()?,
-        );
+        if context.remember_message(operation) {
+            let mut event = make(
+                context,
+                ActivityKind::MessageComplete,
+                operation,
+                at,
+                None,
+                true,
+                None,
+                (None, 0),
+            )
+            .ok_or("activity_invalid_metadata")?;
+            event.revision = 0;
+            events.push(
+                BrokerActivityEventV3 {
+                    schema_version: 3,
+                    adapter_id: "claude-code".into(),
+                    execution_surface: surface.into(),
+                    provider_schema_version: "claude-transcript-v1".into(),
+                    activity: event,
+                }
+                .normalized()?,
+            );
+        }
     }
     Ok(events)
 }
@@ -1927,6 +2027,12 @@ mod tests {
             native("2026-10-06T18:00:01Z", "reasoning", 0, 0, "Reasoning"),
             native("2026-10-06T18:00:02Z", "plan", 0, 0, "Plan"),
             native("2026-10-06T18:00:03Z", "compact", 0, 0, "ContextCompaction"),
+            native("2026-10-06T18:00:04Z", "subagent", 0, 0, "SubAgentActivity"),
+            record(
+                "2026-10-06T18:00:05Z",
+                "response_item",
+                json!({"type":"additional_tools","id":"tools-1","role":"developer","tools":[]}),
+            ),
             native("2026-10-06T18:01:00Z", "later", 0, 0, "FutureTool"),
         ];
         let path = file(&rows);
@@ -1958,5 +2064,141 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn claude_activity_skips_known_metadata_records_and_rejects_unknown_schema() {
+        let mut ctx = ActivityContext::default();
+        for kind in [
+            "attachment",
+            "atis-latch",
+            "api-request",
+            "api-request-blob",
+            "api-request-shape",
+            "api-request-route",
+            "data-flow-records",
+            "data-flow-incomplete",
+            "relocated",
+            "mode",
+            "permission-mode",
+            "pr-link",
+            "frame-link",
+            "bridge-session",
+            "file-history-delta",
+            "ai-title",
+            "tools-used",
+            "cost-state",
+            "artifact-autoreact-ledger",
+            "artifact-comment-monitor",
+            "derived-from",
+            "session-owner",
+            "denial-counts",
+        ] {
+            let events =
+                claude_activity_record(&json!({"type": kind, "sessionId": "s1"}), &mut ctx, "cli")
+                    .unwrap();
+            assert!(events.is_empty(), "expected no activity for {kind}");
+        }
+        let assistant = claude_activity_record(
+            &json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "cwd": "/repo",
+                "timestamp": "2026-12-08T10:00:00Z",
+                "message": {
+                    "id": "msg-1",
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read"}]
+                }
+            }),
+            &mut ctx,
+            "cli",
+        )
+        .unwrap();
+        assert_eq!(assistant.len(), 2);
+        // Future benign Claude session-metadata records skip cleanly...
+        let future_meta = claude_activity_record(
+            &json!({"type": "rate-limit-state", "provider": "customEndpoint", "sessionId": "s1"}),
+            &mut ctx,
+            "cli",
+        )
+        .unwrap();
+        assert!(future_meta.is_empty());
+        // ...while unrecognized schemas without sessionId, with activity fields,
+        // or with tool/message/activity type names still fail loud.
+        for bad in [
+            json!({"type": "future-unknown-record"}),
+            json!({"type": "future-tool-call", "sessionId": "s1"}),
+            json!({"type": "future-turn-event", "sessionId": "s1"}),
+            json!({"type": "future-envelope", "sessionId": "s1", "message": {"role": "assistant"}}),
+            json!({"type": "future-envelope", "sessionId": "s1", "content": [{"type": "tool_use"}]}),
+        ] {
+            let err = claude_activity_record(&bad, &mut ctx, "cli").unwrap_err();
+            assert_eq!(err, "activity_unknown_schema", "expected failure for {bad}");
+        }
+    }
+
+    #[test]
+    fn duplicate_message_complete_chunks_commit_once_without_revision_conflict() {
+        // Claude Code 2.1.x can emit two consecutive `end_turn` lines for the
+        // same message.id with timestamps milliseconds apart.
+        let mut ctx = ActivityContext::default();
+        let first = claude_activity_record(
+            &json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "cwd": "/repo",
+                "timestamp": "2026-12-07T10:05:25.677Z",
+                "message": {"id": "msg-dup", "stop_reason": "end_turn", "content": [{"type": "thinking"}]}
+            }),
+            &mut ctx,
+            "cli",
+        )
+        .unwrap();
+        let second = claude_activity_record(
+            &json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "cwd": "/repo",
+                "timestamp": "2026-12-07T10:05:25.727Z",
+                "message": {"id": "msg-dup", "stop_reason": "end_turn", "content": [{"type": "thinking"}]}
+            }),
+            &mut ctx,
+            "cli",
+        )
+        .unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(second.is_empty());
+
+        // Codex can emit repeated `AgentMessage` item_completed records with the
+        // same item.id and different timestamps; across batches too.
+        let path = file(&[
+            meta(),
+            native(
+                "2026-10-06T18:00:01Z",
+                "agent-msg-1",
+                0,
+                1791309601000,
+                "AgentMessage",
+            ),
+            native(
+                "2026-10-06T18:00:15Z",
+                "agent-msg-1",
+                0,
+                1791309615000,
+                "AgentMessage",
+            ),
+        ]);
+        let db = path.with_extension("db");
+        let store = ActivityStore::open(&db).unwrap();
+        let b1 = parse_activity_bounded(&path, &ActivityCursor::default(), Utc::now(), 2).unwrap();
+        assert_eq!(b1.events.len(), 1);
+        store.commit("scope", "source", &b1).unwrap();
+        let b2 = parse_activity_bounded(&path, &b1.cursor, Utc::now(), 2).unwrap();
+        assert!(b2.events.is_empty());
+        store.commit("scope", "source", &b2).unwrap();
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(db).unwrap();
     }
 }
