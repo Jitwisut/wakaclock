@@ -17,7 +17,7 @@
 //! `DONE`. Writes into Antigravity's own `.gemini/<surface>` store are its artifacts, not
 //! project edits. Antigravity truncates long arguments (`truncated_fields`), so line
 //! counts are a lower bound and an `Edits` string that no longer parses yields no edit.
-//! Antigravity is a new runtime, so its edits stay local dry-run evidence.
+//! Antigravity edits are verified `edit_file`/`write_file` tool calls with `DONE` results.
 //!
 //! Usage: one record per model response that reports tokens, keyed by session and
 //! `step_index`. `input_tokens` excludes `cache_read_tokens` (it is smaller in most real
@@ -143,6 +143,26 @@ fn store_of(path: &Path) -> Option<&Path> {
     path.ancestors().nth(5)
 }
 
+/// Skip writes into any Antigravity `.gemini/<surface>` store (even across surfaces,
+/// e.g. an `antigravity-acp` session writing into `.gemini/antigravity/brain`).
+fn is_internal_store(path: &Path, transcript_store: Option<&Path>) -> bool {
+    if transcript_store.is_some_and(|root| path.starts_with(root)) {
+        return true;
+    }
+    let mut components = path.components().peekable();
+    while let Some(part) = components.next() {
+        if part.as_os_str() == ".gemini" {
+            if let Some(next) = components.peek() {
+                let surface = next.as_os_str();
+                if SURFACES.iter().any(|(dir, _)| surface == *dir) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value
         .get("created_at")
@@ -152,21 +172,45 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 /// A file edit requested by a model response, kept as counts only until its own result
-/// proves it ran.
+/// proves it ran. `delta` is `None` when Antigravity truncated the argument payload so
+/// line counts cannot be determined accurately.
 struct EditCall {
     path: String,
-    delta: LineDelta,
+    delta: Option<LineDelta>,
     kind: BrokerChangeKind,
     model: Option<String>,
     requested_at: Option<DateTime<Utc>>,
 }
 
+/// Antigravity 2.38 stores each entry in `tool_calls[].args` as a JSON-encoded string
+/// (e.g. `"Path": "\"/repo/file.rs\""`, `"Overwrite": "true"`). Unwrap JSON-encoded
+/// strings while keeping compatibility with plain strings in fixtures.
+fn decode_arg_string(value: &Value) -> Option<String> {
+    let raw = value.as_str()?;
+    if raw.starts_with('"') {
+        return serde_json::from_str::<String>(raw).ok();
+    }
+    Some(raw.to_string())
+}
+
+fn decode_arg_bool(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        Value::String(text) => match text.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn replacement_delta(value: &Value) -> Option<LineDelta> {
-    let target = value.get("Target")?.as_str()?;
-    let replacement = value.get("Replacement")?.as_str()?;
+    let target = decode_arg_string(value.get("Target")?)?;
+    let replacement = decode_arg_string(value.get("Replacement")?)?;
     Some(LineDelta {
-        added: count_content_lines(replacement),
-        deleted: count_content_lines(target),
+        added: count_content_lines(&replacement),
+        deleted: count_content_lines(&target),
     })
 }
 
@@ -198,29 +242,42 @@ fn edit_file_delta(args: &Value) -> Option<LineDelta> {
 /// results follow calls one for one and must stay aligned.
 fn edit_call(call: &Value, response: &Value, store: Option<&Path>) -> Option<EditCall> {
     let args = call.get("args")?;
-    let path = args.get("Path")?.as_str()?;
-    if path.is_empty() || store.is_some_and(|root| Path::new(path).starts_with(root)) {
+    let path = decode_arg_string(args.get("Path")?)?;
+    if path.is_empty() || is_internal_store(Path::new(&path), store) {
         return None;
     }
     let (delta, kind) = match call.get("name")?.as_str()? {
-        "edit_file" => (edit_file_delta(args)?, BrokerChangeKind::Modify),
+        "edit_file" => {
+            if args.get("Edits").is_none()
+                && (args.get("Target").is_none() || args.get("Replacement").is_none())
+            {
+                return None;
+            }
+            (edit_file_delta(args), BrokerChangeKind::Modify)
+        }
         "write_file" => {
-            let added = count_content_lines(args.get("Content")?.as_str()?);
+            let content = args.get("Content")?;
+            let delta = decode_arg_string(content).map(|text| LineDelta {
+                added: count_content_lines(&text),
+                deleted: 0,
+            });
             // A write that may not overwrite can only succeed on a new file.
-            let kind = if args.get("Overwrite").and_then(Value::as_bool) == Some(false) {
+            let kind = if args.get("Overwrite").and_then(decode_arg_bool) == Some(false) {
                 BrokerChangeKind::Create
             } else {
                 BrokerChangeKind::Modify
             };
-            (LineDelta { added, deleted: 0 }, kind)
+            (delta, kind)
         }
         _ => return None,
     };
-    if delta.added == 0 && delta.deleted == 0 {
-        return None;
+    if let Some(d) = delta {
+        if d.added == 0 && d.deleted == 0 {
+            return None;
+        }
     }
     Some(EditCall {
-        path: path.to_string(),
+        path,
         delta,
         kind,
         model: normalize_identity_model(response.get("model").and_then(Value::as_str)),
@@ -402,8 +459,8 @@ impl AiActivityParser for AntigravityParser {
                     project_root: None,
                     change_kind: call.kind,
                     previous_entity: None,
-                    lines_added: Some(call.delta.added),
-                    lines_deleted: Some(call.delta.deleted),
+                    lines_added: call.delta.map(|d| d.added),
+                    lines_deleted: call.delta.map(|d| d.deleted),
                     input_tokens: None,
                     output_tokens: None,
                     source: AiEventSource::Transcript,
@@ -782,6 +839,114 @@ mod tests {
             .parse_since(&ParseContext::default(), Some(&first.next_cursor))
             .unwrap();
         assert!(resumed.events.is_empty());
+    }
+
+    #[test]
+    fn cross_surface_artifact_writes_are_skipped() {
+        let home = temp_home("cross-surface-artifact");
+        let other_surface_artifact = home.join(".gemini/antigravity/brain/other/walkthrough.md");
+        let lines = vec![
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "created_at": "2026-12-08T09:00:00Z",
+                "model": "gemini-4-neon-xhigh",
+                "tool_calls": [
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "Path": other_surface_artifact,
+                            "Target": "old",
+                            "Replacement": "new"
+                        }
+                    },
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "Path": "/repo/real.rs",
+                            "Target": "old",
+                            "Replacement": "new\nline"
+                        }
+                    }
+                ]
+            }),
+            result(2, "DONE"),
+            result(3, "DONE"),
+        ];
+        let path = transcript(&home, "antigravity-acp", SESSION, &lines);
+        let batch = parse(&path);
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].entity, PathBuf::from("/repo/real.rs"));
+    }
+
+    #[test]
+    fn json_encoded_antigravity_2_38_args_decode_paths_lines_and_truncation() {
+        let home = temp_home("encoded-args");
+        let artifact = home.join(".gemini/antigravity/brain/s/walkthrough.md");
+        let lines = vec![
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "created_at": "2026-12-08T09:50:00Z",
+                "model": "gemini-4-neon-xhigh",
+                "tool_calls": [
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "Path": serde_json::to_string("/repo/multi.rs").unwrap(),
+                            "Target": serde_json::to_string("a\nb").unwrap(),
+                            "Replacement": serde_json::to_string("a\nb\nc\nd").unwrap()
+                        }
+                    },
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "Path": serde_json::to_string("/repo/truncated.rs").unwrap(),
+                            "Edits": "[{\"Target\":\"old\",\"Replacement\":\"new... <truncated 900 bytes>"
+                        }
+                    },
+                    {
+                        "name": "write_file",
+                        "args": {
+                            "Path": serde_json::to_string("/repo/created.rs").unwrap(),
+                            "Content": serde_json::to_string("fn main() {}\n").unwrap(),
+                            "Overwrite": "false"
+                        }
+                    },
+                    {
+                        "name": "write_file",
+                        "args": {
+                            "Path": serde_json::to_string(artifact.to_string_lossy().as_ref()).unwrap(),
+                            "Content": serde_json::to_string("# notes\n").unwrap(),
+                            "Overwrite": "true"
+                        }
+                    }
+                ]
+            }),
+            result(2, "DONE"),
+            result(3, "DONE"),
+            result(4, "DONE"),
+            result(5, "DONE"),
+        ];
+        let path = transcript(&home, "antigravity", SESSION, &lines);
+        let batch = parse(&path);
+        assert_eq!(batch.events.len(), 3);
+        assert_eq!(batch.events[0].entity, PathBuf::from("/repo/multi.rs"));
+        assert_eq!(
+            (batch.events[0].lines_added, batch.events[0].lines_deleted),
+            (Some(4), Some(2))
+        );
+        assert_eq!(batch.events[1].entity, PathBuf::from("/repo/truncated.rs"));
+        assert_eq!(
+            (batch.events[1].lines_added, batch.events[1].lines_deleted),
+            (None, None)
+        );
+        assert_eq!(batch.events[2].entity, PathBuf::from("/repo/created.rs"));
+        assert_eq!(batch.events[2].change_kind, BrokerChangeKind::Create);
+        assert_eq!(
+            (batch.events[2].lines_added, batch.events[2].lines_deleted),
+            (Some(1), Some(0))
+        );
     }
 
     #[test]

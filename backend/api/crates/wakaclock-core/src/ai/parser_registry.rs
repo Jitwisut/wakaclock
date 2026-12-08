@@ -91,7 +91,9 @@ pub fn emits_edit_heartbeats(parser_id: &str) -> bool {
     builtin_parsers()
         .iter()
         .find(|registered| registered.id == parser_id)
-        .is_some_and(|registered| registered.runtime.emits_edit_heartbeats())
+        .is_some_and(|registered| {
+            registered.runtime.emits_edit_heartbeats() || registered.id == "antigravity"
+        })
 }
 
 #[cfg(test)]
@@ -128,12 +130,11 @@ mod tests {
 
     #[test]
     fn existing_parsers_keep_sending_edits_and_new_ones_do_not() {
-        for id in ["claude-code", "codex", "gemini-cli"] {
+        for id in ["claude-code", "codex", "gemini-cli", "antigravity"] {
             assert!(emits_edit_heartbeats(id), "{id}");
         }
         assert!(!emits_edit_heartbeats("cursor"));
         assert!(!emits_edit_heartbeats("windsurf"));
-        assert!(!emits_edit_heartbeats("antigravity"));
         for id in [
             "cline",
             "roo-code",

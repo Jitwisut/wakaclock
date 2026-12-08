@@ -8024,7 +8024,7 @@ fn prepare_handoff(
 
 /// Parsers whose edits are counted keep a fixed slot each, in this order, with the
 /// low-latency active-session parser first.
-const AUTO_SYNC_COUNTED: [&str; 3] = ["codex", "claude-code", "gemini-cli"];
+const AUTO_SYNC_COUNTED: [&str; 4] = ["codex", "claude-code", "gemini-cli", "antigravity"];
 const AUTO_SYNC_AGENT_BUDGET: Duration = Duration::from_secs(2);
 /// Shared by every other parser in one automatic pass.
 const AUTO_SYNC_ROTATION_BUDGET: Duration = Duration::from_secs(2);
@@ -8092,6 +8092,29 @@ pub(crate) async fn run_bounded_ai_sync(config: &Config, api_client: &ApiClient)
         // Recorded before reading, so a parser that times out still moves to the back.
         let _ = state.record_auto_sync_attempt(agent, Utc::now().timestamp());
         bounded_ai_sync_pass(config, api_client, agent, remaining).await;
+    }
+}
+
+pub(crate) async fn run_bounded_agent_sync(
+    config: &Config,
+    api_client: &ApiClient,
+    agent: &str,
+    budget: Duration,
+) {
+    if budget < AUTO_SYNC_MIN_SLICE {
+        return;
+    }
+    let _lock = match AiSyncLock::acquire() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            record_sync_event(agent, SyncEventKind::SyncLockSkip);
+            return;
+        }
+        Err(_) => return,
+    };
+    let state = AiAttributionState::open().ok();
+    if source_turned_on(state.as_ref(), agent) {
+        bounded_ai_sync_pass(config, api_client, agent, budget).await;
     }
 }
 
@@ -8203,7 +8226,18 @@ pub(crate) fn build_ai_heartbeat(
     // meaningless generic fallback: an agent host that isn't an editor (a headless
     // hook runner, a desktop AI app) simply has no editor to report.
     heartbeat.editor = detect_editor_env()
-        .or_else(|| event.producer_surface.clone())
+        .or_else(|| {
+            event.producer_surface.as_deref().and_then(|surface| {
+                let surface = surface.trim();
+                if surface.is_empty() {
+                    None
+                } else if surface.starts_with(&event.agent) {
+                    Some(surface.to_string())
+                } else {
+                    Some(format!("{}-{surface}", event.agent))
+                }
+            })
+        })
         .unwrap_or_else(|| event.agent.clone());
     heartbeat.heartbeat_id = Some(format!("ai:{}", event.event_id));
     heartbeat.session_id = event.session_id.clone();
@@ -8838,6 +8872,23 @@ mod generic_ai_ingress_tests {
         );
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn build_ai_heartbeat_prefixes_bare_producer_surface_with_agent_name() {
+        let config = Config::default();
+        let mut antigravity = ai_event_for("antigravity", PathBuf::from("/repo/app.ts"), None);
+        antigravity.producer_surface = Some("desktop".to_string());
+        let heartbeat = build_ai_heartbeat(&config, &antigravity, 0.0);
+        if detect_editor_env().is_none() {
+            assert_eq!(heartbeat.editor, "antigravity-desktop");
+        }
+        let mut codex = ai_event_for("codex", PathBuf::from("/repo/app.ts"), None);
+        codex.producer_surface = Some("codex-desktop".to_string());
+        let codex_hb = build_ai_heartbeat(&config, &codex, 0.0);
+        if detect_editor_env().is_none() {
+            assert_eq!(codex_hb.editor, "codex-desktop");
+        }
     }
 
     #[test]
