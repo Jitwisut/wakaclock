@@ -82,11 +82,11 @@
     "plugins/atoaxis-heartbeat/scripts/git-sweep-after.sh": "91265bfe1bed68b01d6fb8897262d3b89485dbda76eb4fc3f7f5291b421d453a",
     "plugins/atoaxis-heartbeat/scripts/git-sweep-before.sh": "3dd4dd044c15de40da1018f6df5a0f39af3f0054f6daea38c36c0a541c68e4a7",
     "plugins/atoaxis-heartbeat/scripts/heartbeat-sweep.sh": "ecff4d0d982500eb36218176f17bcb1ee676f075ab2a51c49ab2a2267e9c1248",
-    "plugins/atoaxis-heartbeat/scripts/heartbeat.sh": "0a4af4996e07681e77d1fb79aae6f21e7e86616ca81ec1e44591a4205a1edae8",
+    "plugins/atoaxis-heartbeat/scripts/heartbeat.sh": "bab7063489cc95b552f0811053aa159f7deab9913f56a166bcc880d9d1847ece",
     "plugins/atoaxis-heartbeat/scripts/session-end.sh": "f6193f78757217442b7ecf818c581869d8edea831f6bf47b657837f98a8d747b",
     "plugins/atoaxis-heartbeat/scripts/session-start.sh": "8af2443b68675798e9054277a6a19f652097653e3586e5672eee6b0a60d4e8fb",
     "plugins/atoaxis-heartbeat/scripts/tool-abort.sh": "daca9bf4176c727367311ed0ad891bcc7b3131b47e767dc6ccb8f27118f747dd",
-    "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "04bb3b771c4135645b884ebbaf7d700de8b4637ae07d161992aa490cbb599f1d"
+    "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "40aa515f747ee8a6dc8fffd17c545ef32cd2aa1caf6350e5e0d498f58f3dfa30"
   },
-  "digest": "db33fd15821eb042121d4989e00161142d96e8e8dac524b2e408e0fb3195966e"
+  "digest": "de2ec97702f53a598e0270a33792a95655f4f9ba1237361e610eb33222cc7942"
 }
