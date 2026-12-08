@@ -1,5 +1,7 @@
 'use client';
 
+import { useEffect, useState } from 'react';
+
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -11,6 +13,7 @@ import { RangePicker } from '@/components/wakaclock/range-picker';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { useWakaclockRange } from '@/hooks/use-wakaclock-range';
 import { getProjectAnalytics } from '@/lib/wakaclock/endpoints';
+import { getAgentLive } from '@/lib/wakaclock/endpoints-v2';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 import { getWorkSessions, sessionKeys } from '@/lib/wakaclock/work-sessions';
@@ -31,6 +34,24 @@ export function MissionControl() {
   const router = useRouter();
   const pathname = usePathname();
   const project = params.get('project') ?? '';
+  const digest = /^[\da-f]{64}$/;
+  const whyReceipt = params.get('receipt') ?? '';
+  const whyEvent = params.get('event') ?? '';
+  const whyEvidence = params.get('evidence') ?? '';
+  const whyRevision = params.get('revision') ?? '';
+  const linkedChange =
+    digest.test(whyReceipt) &&
+    digest.test(whyEvent) &&
+    digest.test(whyEvidence) &&
+    /^(?:0|[1-9]\d{0,9})$/.test(whyRevision) &&
+    Number(whyRevision) <= 4_294_967_295
+      ? {
+          receipt: whyReceipt,
+          event: whyEvent,
+          evidence: whyEvidence,
+          revision: Number(whyRevision),
+        }
+      : undefined;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const filters = { start, end, timezone, project_id: project || undefined };
 
@@ -84,7 +105,7 @@ export function MissionControl() {
               className="rounded-md border px-2 py-1.5"
               onChange={(event) => {
                 const next = new URLSearchParams(params.toString());
-                const value = event.target.value;
+                const { value } = event.target;
                 if (value) next.set('project', value);
                 else next.delete('project');
                 router.replace(`${pathname}?${next.toString()}`, { scroll: false });
@@ -106,8 +127,8 @@ export function MissionControl() {
         </CardHeader>
         <CardContent className="space-y-4">
           <QueryState
-            emptyTitle="No received sessions"
             emptyDescription="Choose another project or date range."
+            emptyTitle="No received sessions"
             error={sessions.error}
             isEmpty={!sessions.data?.items.length}
             isLoading={sessions.isLoading}
@@ -160,18 +181,29 @@ export function MissionControl() {
       </Card>
       {postgresEnabled && featureAvailability?.time_machine && (
         <DevelopmentPulse
-          key={userId}
           activitySeconds={projects.isError ? undefined : scopedActivity?.total_seconds}
           end={end}
+          key={userId}
           project={project || undefined}
+          receiptHref={listHref}
+          receipts={sessions.isError ? [] : (sessions.data?.items ?? [])}
           start={start}
           timezone={timezone}
           userId={userId}
         />
       )}
+      {featureAvailability?.agent_universe && (
+        <RecentAgents key={userId} project={project} userId={userId} />
+      )}
+      {linkedChange && !project && (
+        <p className="lg:col-span-2" role="status">
+          Choose the project for this receipt to view its recorded explanation.
+        </p>
+      )}
       {project && postgresEnabled && (
         <ProjectMemory
-          key={`${userId}:${project}`}
+          key={`${userId}:${project}:${linkedChange?.receipt ?? ''}`}
+          linkedChange={linkedChange}
           project={project}
           receiptHref={listHref}
           receipts={sessions.isError ? [] : (sessions.data?.items ?? [])}
@@ -180,6 +212,7 @@ export function MissionControl() {
       )}
       {Boolean(!sessions.isError && sessions.data?.items.length) && (
         <EfficiencyLab
+          annotationProject={postgresEnabled ? project : ''}
           key={`${userId}:${project}:${start}:${end}`}
           receiptHref={listHref}
           receipts={sessions.data?.items ?? []}
@@ -187,5 +220,78 @@ export function MissionControl() {
         />
       )}
     </div>
+  );
+}
+
+function RecentAgents({ project, userId }: { project: string; userId: string }) {
+  const [now, setNow] = useState(0);
+  const live = useQuery({
+    queryKey: wakaclockKeys.agentLive(userId),
+    queryFn: getAgentLive,
+    staleTime: 20_000,
+    refetchInterval: 20_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    refresh();
+    const timer = setInterval(refresh, 20_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+  const fresh = live.data && !live.isError && now > 0 && now - live.dataUpdatedAt < 60_000;
+  const items = (fresh ? (live.data?.activity ?? []) : [])
+    .filter((activity) => !project || activity.project_key === project)
+    .slice(0, 5);
+  let message: string | undefined;
+  if (live.isLoading) {
+    message = 'Loading live evidence…';
+  } else if (!fresh) {
+    message = live.isError
+      ? 'Live evidence could not be refreshed.'
+      : 'Live evidence is stale or unavailable.';
+  } else if (items.length === 0) {
+    message = 'No verified activity was received for this selection in the live window.';
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Recent verified agents</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {message && <p role="status">{message}</p>}
+        {items.length > 0 && (
+          <ul className="space-y-2">
+            {items.map((item) => (
+              <li
+                className="flex flex-wrap justify-between gap-2"
+                key={`${item.agent}:${item.project_key}`}
+              >
+                <span>
+                  {item.agent} · {item.project_name}
+                </span>
+                <time dateTime={new Date(item.last_seen_at * 1000).toISOString()}>
+                  {new Date(item.last_seen_at * 1000).toLocaleTimeString()}
+                </time>
+              </li>
+            ))}
+          </ul>
+        )}
+        {fresh && (
+          <p className="text-muted-foreground">
+            Based on received events. Delayed or unverified activity may be missing.
+          </p>
+        )}
+        <Link className="underline" href="/dashboard/wakaclock/agents">
+          Open Agent Universe history
+        </Link>
+      </CardContent>
+    </Card>
   );
 }

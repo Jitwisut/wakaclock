@@ -13,6 +13,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import time
 import uuid
 sys.dont_write_bytecode = True
 from datetime import datetime, timezone
@@ -183,6 +184,64 @@ def freeze_numstat(snapshot):
     return counters
 
 
+def absence_inventory(snapshot, observation_id, capture_started_ns):
+    """Commit complete immediate directory listings, including ignored and nonregular names."""
+    # Hash path names with the observation UUID so unrelated ignored names never
+    # enter storage in plaintext. Incomplete or unstable listings certify nothing.
+    if not os.supports_dir_fd or os.scandir not in os.supports_fd:
+        return None
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root = Path(snapshot["workspace_root"])
+    parents = {""}
+    for name in snapshot["files"]:
+        if "/" in name and len(parents) < 64:
+            parents.add(name.rsplit("/", 1)[0])
+    def digest(path):
+        return hashlib.sha256((observation_id + "\0" + path).encode("ascii")).hexdigest()
+    deadline = time.monotonic() + 0.15
+    remaining = 1024
+    directories, occupied = [], []
+    for parent in sorted(parents):
+        if remaining <= 0 or time.monotonic() >= deadline:
+            break
+        if not parent.isascii() and parent:
+            continue
+        fd = None
+        try:
+            fd = os.open(root, flags)
+            if os.fstat(fd).st_ctime_ns >= capture_started_ns:
+                continue
+            for component in parent.split("/") if parent else ():
+                child = os.open(component, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                if os.fstat(fd).st_ctime_ns >= capture_started_ns:
+                    raise ValueError("replay_directory_changed")
+            prior = os.fstat(fd)
+            entries = []
+            with os.scandir(fd) as names:
+                for item in names:
+                    remaining -= 1
+                    if remaining < 0 or time.monotonic() >= deadline or not item.name.isascii():
+                        break
+                    entries.append(digest((parent + "/" + item.name if parent else item.name).lower()))
+                else:
+                    final = os.fstat(fd)
+                    current = (root / parent).lstat()
+                    def identity(st):
+                        return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+                    if (prior.st_ctime_ns < capture_started_ns
+                            and identity(prior) == identity(final) == identity(current)):
+                        directories.append(digest(parent))
+                        occupied.extend(entries)
+        except (OSError, ValueError):
+            continue
+        finally:
+            if fd is not None:
+                os.close(fd)
+    return {"version": 1, "directories": sorted(set(directories)), "occupied": sorted(set(occupied))}
+
+
 def retain(phase, input, surface, home, activity_id=None):
     if phase not in ("before", "after", "abort") or not isinstance(input, dict) or set(input) - FIELDS:
         raise ValueError("tool_boundary_contract_invalid")
@@ -223,6 +282,7 @@ def retain(phase, input, surface, home, activity_id=None):
             raise ValueError("tool_boundary_cached_evidence_conflict")
         previous = stored["metadata"].get("snapshot")
     observed = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    capture_started_ns = time.time_ns()
     snapshot, counters, error = None, {}, None
     try:
         if phase != "abort":
@@ -258,12 +318,18 @@ def retain(phase, input, surface, home, activity_id=None):
         # record becomes visible. Existing CLI versions still see the same v1
         # boundary and can acknowledge it without understanding replay.
         try:
-            replay_dir = common.safe_path(base / "replay-boundary-bindings" / scope)
+            proof = absence_inventory(snapshot, record["observation_id"], capture_started_ns)
+            # Legacy CLI readers discard unrecognized JSON in the original inbox.
+            # A separate inbox parks the new contract safely during rollback.
+            inbox = "replay-boundary-bindings-v2" if proof is not None else "replay-boundary-bindings"
+            replay_dir = common.safe_path(base / inbox / scope)
             replay_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             common.sync_dir(replay_dir.parent)
             common.sync_dir(base)
             reference = {key: record[key] for key in ("scope_id", "observation_id", "payload_hash")}
             reference["activity_id"] = activity_id
+            if proof is not None:
+                reference["absence"] = proof
             staged_ref = replay_dir / (record["observation_id"] + ".stage")
             try:
                 common.durable_file(staged_ref, json.dumps(reference, separators=(",", ":")).encode())

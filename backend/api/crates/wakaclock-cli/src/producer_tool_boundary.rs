@@ -163,6 +163,57 @@ struct ReplayBinding {
     observation_id: uuid::Uuid,
     payload_hash: String,
     activity_id: String,
+    #[serde(default)]
+    absence: Option<AbsenceInventory>,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AbsenceInventory {
+    version: u8,
+    directories: std::collections::BTreeSet<String>,
+    occupied: std::collections::BTreeSet<String>,
+}
+
+impl AbsenceInventory {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.directories.len() <= 64
+            && self.occupied.len() <= 1024
+            && self
+                .directories
+                .iter()
+                .chain(&self.occupied)
+                .all(|digest| hex_digest(digest))
+    }
+
+    fn proves(&self, observation: &str, path: &str) -> bool {
+        if !valid_relative(path) || !path.is_ascii() {
+            return false;
+        }
+        let digest = |value: &str| {
+            format!(
+                "{:x}",
+                Sha256::digest(format!("{observation}\0{value}").as_bytes())
+            )
+        };
+        let mut parent = "";
+        for (end, _) in path
+            .match_indices('/')
+            .chain(std::iter::once((path.len(), "")))
+        {
+            let prefix = &path[..end];
+            if self.directories.contains(&digest(parent))
+                && !self
+                    .occupied
+                    .contains(&digest(&prefix.to_ascii_lowercase()))
+            {
+                return true;
+            }
+            parent = prefix;
+        }
+        false
+    }
 }
 
 #[derive(Deserialize)]
@@ -201,6 +252,7 @@ fn bind_replay(
     scope: &str,
     observation: Observation,
     activity_id: &str,
+    absence: Option<&AbsenceInventory>,
 ) -> Result<(), AppError> {
     let boundary = validate(&observation).map_err(replay_error)?;
     let agent = observation.adapter_id.as_str();
@@ -228,6 +280,11 @@ fn bind_replay(
             .observed_at
             .timestamp()
             .saturating_add(30 * 86_400),
+        absence
+            .filter(|p| p.valid())
+            .map(serde_json::to_string)
+            .transpose()?
+            .as_deref(),
     )
 }
 
@@ -235,21 +292,30 @@ pub(crate) fn drain_replay_bindings(api: &ApiClient, deadline: Instant) {
     let scope = wakaclock_core::editor_health::scope_id(&api.queue_scope());
     let Some(home) = dirs::home_dir() else { return };
     let root = home.join(".wakaclock");
-    let inbox = root.join("replay-boundary-bindings");
-    let directory = inbox.join(&scope);
-    if [&root, &inbox, &directory]
-        .iter()
-        .any(|path| path.is_symlink())
-    {
+    if root.is_symlink() {
         return;
     }
-    let Ok(entries) = fs::read_dir(directory) else {
+    let inboxes = ["replay-boundary-bindings-v2", "replay-boundary-bindings"]
+        .into_iter()
+        .filter_map(|name| {
+            let inbox = root.join(name);
+            let directory = inbox.join(&scope);
+            if inbox.is_symlink() || directory.is_symlink() {
+                return None;
+            }
+            fs::read_dir(directory).ok()
+        })
+        .collect::<Vec<_>>();
+    if inboxes.is_empty() {
         return;
-    };
+    }
     let Ok(store) = BrokerStore::open() else {
         return;
     };
-    for entry in entries.flatten().take(64) {
+    let entries = inboxes
+        .into_iter()
+        .flat_map(|inbox| inbox.flatten().take(32));
+    for entry in entries {
         if Instant::now() >= deadline {
             return;
         }
@@ -270,11 +336,11 @@ pub(crate) fn drain_replay_bindings(api: &ApiClient, deadline: Instant) {
                 .modified()?
                 .elapsed()
                 .is_ok_and(|age| age >= Duration::from_secs(30 * 86_400));
-            if expired || metadata.len() > 1024 || !metadata.is_file() {
+            if expired || metadata.len() > 80 * 1024 || !metadata.is_file() {
                 return Ok(false);
             }
             let mut bytes = Vec::new();
-            file.take(1025).read_to_end(&mut bytes)?;
+            file.take(80 * 1024 + 1).read_to_end(&mut bytes)?;
             let Ok(reference) = serde_json::from_slice::<ReplayBinding>(&bytes) else {
                 return Ok(false);
             };
@@ -298,6 +364,7 @@ pub(crate) fn drain_replay_bindings(api: &ApiClient, deadline: Instant) {
                 &scope,
                 serde_json::from_str(&json)?,
                 &reference.activity_id,
+                reference.absence.as_ref(),
             ) {
                 Ok(()) | Err(AppError::Validation(_)) => Ok(false),
                 Err(error) => Err(error),
@@ -405,20 +472,28 @@ pub(crate) async fn replay_diff(
     let reference = replay_reference(config, &request).await?;
     let scope = wakaclock_core::editor_health::scope_id(&api.queue_scope());
     let pairs = BrokerStore::replay_boundary_pairs(&scope, &reference)?;
-    let [(before_json, after_json)] = pairs.as_slice() else {
+    let [pair] = pairs.as_slice() else {
         return Err(replay_error(if pairs.is_empty() {
             "replay_boundary_unavailable"
         } else {
             "replay_boundary_ambiguous"
         }));
     };
-    let before: Observation = serde_json::from_str(before_json)?;
-    let after: Observation = serde_json::from_str(after_json)?;
+    let before: Observation = serde_json::from_str(&pair.before)?;
+    let after: Observation = serde_json::from_str(&pair.after)?;
     if before.observed_at < Utc::now() - chrono::Duration::days(30)
         || after.observed_at < before.observed_at
     {
         return Err(replay_error("replay_boundary_expired"));
     }
+    let decode = |json: Option<&str>| {
+        json.and_then(|s| serde_json::from_str::<AbsenceInventory>(s).ok())
+            .filter(|p| p.valid())
+    };
+    let old_proof = decode(pair.before_absence.as_deref());
+    let new_proof = decode(pair.after_absence.as_deref());
+    let old_id = before.observation_id.clone();
+    let new_id = after.observation_id.clone();
     let before = validate(&before).map_err(replay_error)?;
     let after = validate(&after).map_err(replay_error)?;
     let (Some(old), Some(new)) = (&before.snapshot, &after.snapshot) else {
@@ -427,10 +502,31 @@ pub(crate) async fn replay_diff(
     if !old.git_backed || !new.git_backed {
         return Err(replay_error("replay_boundary_unavailable"));
     }
-    let changes = crate::tool_snapshot::diff_frozen(old, new, &after.numstat)
+    let files = exact_replay_files(
+        old,
+        new,
+        &after.numstat,
+        (&old_id, old_proof.as_ref()),
+        (&new_id, new_proof.as_ref()),
+    )?;
+    Ok(serde_json::json!({
+        "schema_version": 1,
+        "scope_id": scope,
+        "repository": old.workspace_root,
+        "files": files
+    }))
+}
+
+fn exact_replay_files(
+    old: &ToolSnapshot,
+    new: &ToolSnapshot,
+    numstat: &BTreeMap<String, FrozenNumstat>,
+    (old_id, old_proof): (&str, Option<&AbsenceInventory>),
+    (new_id, new_proof): (&str, Option<&AbsenceInventory>),
+) -> Result<Vec<serde_json::Value>, AppError> {
+    let changes = crate::tool_snapshot::diff_frozen(old, new, numstat)
         .map_err(|_| replay_error("replay_boundary_unavailable"))?;
-    // A missing fingerprint does not prove absence. For example, symlinks are
-    // excluded from the retained map. Include only positive pairs for one path.
+    use crate::tool_snapshot::WorkspaceChangeKind;
     let files = changes
         .iter()
         .filter_map(|change| {
@@ -439,25 +535,41 @@ pub(crate) async fn replay_diff(
                 .strip_prefix(&old.workspace_root)
                 .ok()?
                 .to_str()?;
-            let before = old.files.get(path)?;
-            let after = new.files.get(path)?;
-            (before.content_hash != after.content_hash).then(|| {
-                serde_json::json!({
-                    "before": {"path": path, "id": before.content_hash},
-                    "after": {"path": path, "id": after.content_hash}
-                })
-            })
+            let old_path = change
+                .previous_entity
+                .as_deref()
+                .unwrap_or(&change.entity)
+                .strip_prefix(&old.workspace_root)
+                .ok()?
+                .to_str()?;
+            let before = old.files.get(old_path);
+            let after = new.files.get(path);
+            let was_absent = || old_proof.is_some_and(|proof| proof.proves(old_id, path));
+            let now_absent = || new_proof.is_some_and(|proof| proof.proves(new_id, old_path));
+            let proven = match change.kind {
+                WorkspaceChangeKind::Modified => before
+                    .zip(after)
+                    .is_some_and(|(a, b)| a.content_hash != b.content_hash),
+                WorkspaceChangeKind::Created => before.is_none() && after.is_some() && was_absent(),
+                WorkspaceChangeKind::Deleted => before.is_some() && after.is_none() && now_absent(),
+                WorkspaceChangeKind::Renamed => {
+                    before
+                        .zip(after)
+                        .is_some_and(|(a, b)| a.content_hash == b.content_hash)
+                        && was_absent()
+                        && now_absent()
+                }
+            };
+            proven.then(|| serde_json::json!({
+            "before": before.map(|f| serde_json::json!({"path":old_path,"id":f.content_hash})),
+            "after": after.map(|f| serde_json::json!({"path":path,"id":f.content_hash})),
+        }))
         })
         .collect::<Vec<_>>();
     if files.is_empty() || files.len() > 100 {
         return Err(replay_error("replay_boundary_unavailable"));
     }
-    Ok(serde_json::json!({
-        "schema_version": 1,
-        "scope_id": scope,
-        "repository": old.workspace_root,
-        "files": files
-    }))
+    Ok(files)
 }
 
 pub(crate) fn accept(o: &Observation) -> Result<&'static str, (&'static str, bool)> {
@@ -722,6 +834,52 @@ mod tests {
     use crate::tool_snapshot::FileFingerprint;
     use chrono::{DateTime, Utc};
     use serde_json::json;
+
+    #[test]
+    fn exact_replay_requires_two_sided_absence_for_a_move() {
+        let old = validate(&boundary("before", 1)).unwrap().snapshot.unwrap();
+        let mut new = old.clone();
+        let fp = new.files.remove("src/file-0000.rs").unwrap();
+        new.files.insert("src/new.rs".into(), fp.clone());
+        let inventory = |id: &str, name: &str| {
+            let digest =
+                |path: &str| format!("{:x}", Sha256::digest(format!("{id}\0{path}").as_bytes()));
+            AbsenceInventory {
+                version: 1,
+                directories: [digest("src")].into(),
+                occupied: [digest(name)].into(),
+            }
+        };
+        let before = inventory("before", "src/file-0000.rs");
+        let after = inventory("after", "src/new.rs");
+        fn files(
+            a: Option<&AbsenceInventory>,
+            b: Option<&AbsenceInventory>,
+            old: &ToolSnapshot,
+            new: &ToolSnapshot,
+        ) -> Result<Vec<serde_json::Value>, AppError> {
+            exact_replay_files(old, new, &BTreeMap::new(), ("before", a), ("after", b))
+        }
+        assert!(files(None, None, &old, &new).is_err());
+        assert!(files(Some(&before), None, &old, &new).is_err());
+        let moved = files(Some(&before), Some(&after), &old, &new).unwrap();
+        assert_eq!(moved[0]["before"]["path"], "src/file-0000.rs");
+        assert_eq!(moved[0]["after"]["path"], "src/new.rs");
+        let mut empty = old.clone();
+        empty.files.clear();
+        let added = files(Some(&before), None, &empty, &new).unwrap();
+        assert!(added[0]["before"].is_null());
+        let deleted = files(None, Some(&after), &old, &empty).unwrap();
+        assert!(deleted[0]["after"].is_null());
+        // An unrepresented symlink/ignored name is still present in the listing.
+        let blocked = inventory("before", "src/new.rs");
+        assert!(files(Some(&blocked), None, &empty, &new).is_err());
+        new.files.insert("src/copy.rs".into(), fp);
+        let ambiguous = files(Some(&before), Some(&after), &old, &new).unwrap();
+        assert!(ambiguous
+            .iter()
+            .all(|file| file["before"].is_null() || file["after"].is_null()));
+    }
 
     fn boundary(phase: &str, count: usize) -> Observation {
         let occurred =

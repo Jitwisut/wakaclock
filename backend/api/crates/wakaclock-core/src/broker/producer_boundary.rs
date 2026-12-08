@@ -46,7 +46,24 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AppError> {
         CREATE INDEX IF NOT EXISTS broker_replay_ref_expiry
             ON broker_replay_boundary_refs(expires_at);",
     )?;
+    if !has_absence_column(conn)? {
+        let migration = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        if !has_absence_column(&migration)? {
+            migration.execute(
+                "ALTER TABLE broker_replay_boundary_refs ADD COLUMN absence_json TEXT",
+                [],
+            )?;
+        }
+        migration.commit()?;
+    }
     Ok(())
+}
+
+fn has_absence_column(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('broker_replay_boundary_refs') WHERE name='absence_json')",
+        [], |row| row.get(0),
+    )
 }
 
 pub struct BoundaryReceipt<'a> {
@@ -59,6 +76,13 @@ pub struct BoundaryReceipt<'a> {
     pub semantic_hash: &'a str,
     pub observation_json: &'a str,
     pub unavailable: bool,
+}
+
+pub struct ReplayBoundaryPair {
+    pub before: String,
+    pub after: String,
+    pub before_absence: Option<String>,
+    pub after_absence: Option<String>,
 }
 
 pub struct StoredToolPair {
@@ -100,6 +124,7 @@ impl BrokerStore {
         observation: &str,
         receipt_ref: &str,
         expires_at: i64,
+        absence_json: Option<&str>,
     ) -> Result<(), AppError> {
         let now = chrono::Utc::now().timestamp();
         self.conn.execute(
@@ -110,11 +135,11 @@ impl BrokerStore {
             return Ok(());
         }
         self.conn.execute(
-            "INSERT INTO broker_replay_boundary_refs(scope_id,observation_id,receipt_ref,expires_at)
-             VALUES(?1,?2,?3,?4)
+            "INSERT INTO broker_replay_boundary_refs(scope_id,observation_id,receipt_ref,expires_at,absence_json)
+             VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(scope_id,observation_id) DO UPDATE SET receipt_ref='conflict'
-             WHERE receipt_ref<>excluded.receipt_ref",
-            params![scope, observation, receipt_ref, expires_at],
+             WHERE receipt_ref<>excluded.receipt_ref OR absence_json IS NOT excluded.absence_json",
+            params![scope, observation, receipt_ref, expires_at, absence_json],
         )?;
         Ok(())
     }
@@ -122,7 +147,7 @@ impl BrokerStore {
     pub fn replay_boundary_pairs(
         scope: &str,
         receipt_ref: &str,
-    ) -> Result<Vec<(String, String)>, AppError> {
+    ) -> Result<Vec<ReplayBoundaryPair>, AppError> {
         let mut conn = Connection::open_with_flags(
             super::broker_db_path(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -139,8 +164,13 @@ impl BrokerStore {
         if candidate_count > 1 {
             return Err(AppError::Conflict("replay_boundary_ambiguous".into()));
         }
-        let mut query = tx.prepare(
-            "SELECT b.observation_json,a.observation_json
+        let projections = if has_absence_column(&tx)? {
+            "rb.absence_json,ra.absence_json"
+        } else {
+            "NULL,NULL"
+        };
+        let sql = format!(
+            "SELECT b.observation_json,a.observation_json,{projections}
              FROM broker_replay_boundary_refs rb
              JOIN broker_tool_boundaries b USING(scope_id,observation_id)
              JOIN broker_tool_pairs p ON p.scope_id=b.scope_id AND p.pair_id=b.pair_id
@@ -149,10 +179,16 @@ impl BrokerStore {
              WHERE rb.scope_id=?1 AND rb.receipt_ref=?2 AND b.phase='before'
                AND ra.receipt_ref=rb.receipt_ref AND p.status='materialized'
                AND rb.expires_at>?3 AND ra.expires_at>?3
-             LIMIT 2",
-        )?;
+             LIMIT 2"
+        );
+        let mut query = tx.prepare(&sql)?;
         let rows = query.query_map(params![scope, receipt_ref, now], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok(ReplayBoundaryPair {
+                before: row.get(0)?,
+                after: row.get(1)?,
+                before_absence: row.get(2)?,
+                after_absence: row.get(3)?,
+            })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

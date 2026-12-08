@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -13,6 +13,7 @@ import { QueryState } from '@/components/wakaclock/query-state';
 import { ReplaySnapshotList } from '@/components/wakaclock/replay-snapshot';
 import {
   getProjectReplay,
+  getProjectReplayOperations,
   listProjectDecisions,
   listReplayShares,
   projectIntelligenceKeys,
@@ -21,7 +22,6 @@ import {
   saveProjectDecision,
   withdrawProjectDecision,
 } from '@/lib/wakaclock/project-intelligence';
-
 import type {
   ProjectDecision,
   ProjectReplay,
@@ -29,20 +29,32 @@ import type {
 } from '@/lib/wakaclock/project-intelligence';
 import type { SessionSummary } from '@/lib/wakaclock/work-sessions';
 
+import { ReceiptAssessmentEditor, ReceiptRetentionEditor, StoryNote } from './receipt-annotations';
+
+interface LinkedChange {
+  event: string;
+  evidence: string;
+  receipt: string;
+  revision: number;
+}
+
 export function ProjectMemory({
+  linkedChange,
   project,
   receipts,
   receiptHref,
   userId,
 }: {
+  linkedChange?: LinkedChange;
   project: string;
-  receipts: SessionSummary[];
   receiptHref: (id: string) => string;
+  receipts: SessionSummary[];
   userId: string;
 }) {
   const client = useQueryClient();
+  const formId = useId();
   const [search, setSearch] = useState('');
-  const [receipt, setReceipt] = useState('');
+  const [receipt, setReceipt] = useState(linkedChange?.receipt ?? '');
   const [editing, setEditing] = useState<ProjectDecision>();
   const [withdrawal, setWithdrawal] = useState<ProjectDecision>();
   const [citation, setCitation] = useState<ReceiptCitation>();
@@ -195,13 +207,25 @@ export function ProjectMemory({
             <h2 className="text-sm font-medium">
               {editing ? 'Edit decision' : 'Record a decision'}
             </h2>
-            <label className="block space-y-1 text-sm">
+            <label className="block space-y-1 text-sm" htmlFor={`${formId}-title`}>
               <span>Title</span>
-              <Input defaultValue={editing?.title} maxLength={180} name="title" required />
+              <Input
+                defaultValue={editing?.title}
+                id={`${formId}-title`}
+                maxLength={180}
+                name="title"
+                required
+              />
             </label>
-            <label className="block space-y-1 text-sm">
+            <label className="block space-y-1 text-sm" htmlFor={`${formId}-reason`}>
               <span>Reason</span>
-              <Textarea defaultValue={editing?.reason} maxLength={2000} name="reason" required />
+              <Textarea
+                defaultValue={editing?.reason}
+                id={`${formId}-reason`}
+                maxLength={2000}
+                name="reason"
+                required
+              />
             </label>
             <label className="flex gap-2 text-sm">
               <input
@@ -267,7 +291,8 @@ export function ProjectMemory({
               {replay.data && (
                 <ReceiptStory
                   href={receiptHref(receipt)}
-                  key={replay.data.citation.evidence_revision}
+                  key={`${receipt}:${replay.data.citation.evidence_revision}`}
+                  linkedChange={receipt === linkedChange?.receipt ? linkedChange : undefined}
                   project={project}
                   replay={replay.data}
                   userId={userId}
@@ -283,17 +308,35 @@ export function ProjectMemory({
 
 function ReceiptStory({
   href,
+  linkedChange,
   project,
   replay,
   userId,
 }: {
   href: string;
+  linkedChange?: LinkedChange;
   project: string;
   replay: ProjectReplay;
   userId: string;
 }) {
   const client = useQueryClient();
   const key = projectIntelligenceKeys.shares(userId, project);
+  const operations = useQuery({
+    queryKey: projectIntelligenceKeys.replayOperations(userId, project, replay.citation),
+    queryFn: ({ signal }) => getProjectReplayOperations(replay.citation, signal),
+    retry: false,
+  });
+  const selected =
+    linkedChange?.evidence === replay.citation.evidence_revision && !operations.isError
+      ? operations.data?.find(
+          (operation) =>
+            operation.event_id === linkedChange.event &&
+            operation.revision === linkedChange.revision
+        )
+      : undefined;
+  const scopedDecisions =
+    operations.isSuccess && (!linkedChange || selected) ? replay.decisions : [];
+  const annotationScope = { citation: replay.citation, project, userId };
   const shares = useQuery({
     enabled: replay.sharing_available,
     queryKey: key,
@@ -315,8 +358,20 @@ function ReceiptStory({
     <>
       <div className="space-y-2">
         <h2 className="font-medium">Why Did This Change?</h2>
-        {replay.decisions.length ? (
-          replay.decisions.map((record) => (
+        {linkedChange &&
+          (selected ? (
+            <p className="text-muted-foreground text-sm">
+              Selected operation · {new Date(selected.occurred_at * 1000).toLocaleString()}
+            </p>
+          ) : (
+            <p className="text-muted-foreground text-sm" role="status">
+              {operations.isFetching
+                ? 'Verifying the linked operation…'
+                : 'The linked operation is unavailable at this revision.'}
+            </p>
+          ))}
+        {scopedDecisions.length > 0 ? (
+          scopedDecisions.map((record) => (
             <div key={record.id}>
               <p className="text-sm font-medium">{record.title}</p>
               <p className="text-sm break-words whitespace-pre-wrap">{record.reason}</p>
@@ -333,15 +388,54 @@ function ReceiptStory({
       </div>
       <div className="space-y-2">
         <h2 className="font-medium">AI Story Mode</h2>
-        <p className="text-muted-foreground text-sm">Observed operations in chronological order.</p>
-        <div className="max-h-64 overflow-auto rounded-md border px-3">
-          <ReplaySnapshotList snapshot={replay.snapshot} />
-        </div>
+        <QueryState
+          error={operations.error}
+          isEmpty={!operations.data?.length}
+          isLoading={operations.isLoading}
+        >
+          <ol
+            aria-label="Observed operations"
+            className="max-h-64 divide-y overflow-auto rounded-md border px-3"
+          >
+            {operations.data?.map((operation) => (
+              <li
+                className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
+                key={operation.event_id}
+              >
+                <span>
+                  {operation.actor === 'ai_verified'
+                    ? 'Verified agent operation'
+                    : 'Observed operation'}
+                  {' · '}
+                  {new Date(operation.occurred_at * 1000).toLocaleString()}
+                </span>
+                <Link className="underline" href={href}>
+                  Receipt evidence
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </QueryState>
+        {operations.isSuccess && replay.annotation_features?.story_notes && (
+          <StoryNote {...annotationScope} />
+        )}
+      </div>
+      {operations.isSuccess && replay.annotation_features?.efficiency && (
+        <>
+          <ReceiptAssessmentEditor {...annotationScope} />
+          <ReceiptRetentionEditor {...annotationScope} />
+        </>
+      )}
+      <div className="space-y-2">
         {replay.sharing_available && (
           <div className="space-y-2">
+            <h2 className="font-medium">Shareable Replay preview</h2>
+            <div className="max-h-64 overflow-auto rounded-md border px-3">
+              <ReplaySnapshotList snapshot={replay.snapshot} />
+            </div>
             <p className="text-muted-foreground text-sm">
-              The list above is the public preview. A link is valid for 24 hours and can be revoked.
-              Recipients can keep a downloaded copy.
+              A link is valid for 24 hours and can be revoked. Recipients can keep a downloaded
+              copy.
             </p>
             <Button
               disabled={publish.isPending || replay.snapshot.events.length === 0}

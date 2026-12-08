@@ -1,3 +1,4 @@
+import { applySourcePatch, readSelectedPatch } from "./gitPatch";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import * as vscode from "vscode";
@@ -6,7 +7,10 @@ import type { BlobRef, CodeRevisionPair, FileChange, TextPreview } from "./gitRe
 import { buildCodeMap, codeExtensions, dependencyPaths } from "./codeMap";
 import type { DependencySnapshot } from "./codeMap";
 import { parseReplayDiffEvidence, parseReplayDiffRequest, replayDiffPath } from "./replayDiff";
-import type { ReplayDiffRequest, ReplayDiffTransport } from "./replayDiff";
+import type { ReplayDiffEvidence, ReplayDiffRequest, ReplayDiffTransport } from "./replayDiff";
+import { enrollRetainedChanges, recentTrackedChanges, recordRetainedChanges, retentionSummary } from "./retention";
+import type { TrackedChange } from "./retention";
+import { baselineChangeWindows, concentrationSignal, newUnresolvedImports } from "./riskSignals";
 
 const viewId = "wakaclock.projectIntelligence";
 const scheme = "atoaxis-revision";
@@ -16,6 +20,8 @@ const selectCommand = "wakaclock.projectIntelligence.selectRevisions";
 const diffCommand = "wakaclock.projectIntelligence.openDiff";
 const mapCommand = "wakaclock.projectIntelligence.openCodeMap";
 const impactCommand = "wakaclock.projectIntelligence.openChangeImpact";
+const retentionCommand = "wakaclock.projectIntelligence.reviewRetention";
+const retentionKey = "wakaclock.projectIntelligence.retention";
 const cityCodeMapPath = "/project-intelligence/city/code-map";
 const impactPath = "/project-intelligence/impact";
 
@@ -105,7 +111,7 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
   private readonly disposables: vscode.Disposable[];
   private readonly view: vscode.TreeView<vscode.TreeItem>;
 
-  constructor(private readonly replay?: ReplayDiffTransport) {
+  constructor(private readonly replay?: ReplayDiffTransport, private readonly storage?: vscode.Memento) {
     this.view = vscode.window.createTreeView(viewId, { treeDataProvider: this, showCollapseAll: false });
     this.disposables = [
       this.view,
@@ -412,6 +418,124 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
       }
       signal.throwIfAborted();
       await this.renderDiff(file, ...texts, "Recorded operation");
+      void this.offerRetention(reader, evidence, request);
+    });
+  }
+
+  private trackedChanges(now = new Date()): TrackedChange[] {
+    return recentTrackedChanges(this.storage?.get<TrackedChange[]>(retentionKey) ?? [], now);
+  }
+
+  private async saveTrackedChange(change: TrackedChange) {
+    const others = this.trackedChanges().filter(current => current.scope !== change.scope ||
+      current.request.receipt_id !== change.request.receipt_id);
+    await this.storage?.update(retentionKey, recentTrackedChanges([change, ...others], new Date()));
+  }
+
+  private async offerRetention(reader: LocalGitReader, evidence: ReplayDiffEvidence, request: ReplayDiffRequest) {
+    const track = "Track retained changes";
+    const explain = "Open Why in Mission Control";
+    const action = await vscode.window.showInformationMessage("Recorded operation", track, explain);
+    if (!this.supported() || !this.enabled()) return;
+    if (action === explain) {
+      await vscode.env.openExternal(vscode.Uri.parse("https://www.atoaxis.com/dashboard/wakaclock/project-intelligence"));
+      return;
+    }
+    if (action !== track || !this.storage) return;
+    await this.run(async (signal, token) => {
+      if (await this.replay?.currentScope() !== evidence.scope) {
+        throw new GitReadError("unavailable", "The active AtoAxis account changed.");
+      }
+      const existing = this.trackedChanges().find(current =>
+        current.scope === evidence.scope && current.request.receipt_id === request.receipt_id
+      );
+      if (existing?.request.evidence_revision === request.evidence_revision) {
+        void vscode.window.showInformationMessage("This receipt already has a baseline. Use AtoAxis: Review Retained Changes.");
+        return;
+      }
+      const current = parseReplayDiffEvidence(await this.replay!.lookup(request));
+      if (current.scope !== evidence.scope || current.repository !== reader.root ||
+          JSON.stringify(current.files) !== JSON.stringify(evidence.files)) {
+        throw new GitReadError("unavailable", "The recorded operation changed. Reopen the receipt.");
+      }
+      const branch = await reader.currentBranch(signal);
+      const baseline = await reader.resolve(branch, signal);
+      const choice = await vscode.window.showQuickPick([{
+        label: branch.slice("refs/heads/".length),
+        description: short(baseline)
+      }], { title: "Confirm the branch and commit to track" }, token);
+      if (!choice) return;
+      const files = await enrollRetainedChanges(reader, branch, baseline, current.files, signal);
+      if (!files.length) {
+        throw new GitReadError("unavailable", "The chosen commit has no eligible blobs matching this operation.");
+      }
+      if (await this.replay?.currentScope() !== evidence.scope) {
+        throw new GitReadError("unavailable", "The active AtoAxis account changed.");
+      }
+      signal.throwIfAborted();
+      await this.saveTrackedChange({
+        request, scope: evidence.scope, repository: reader.root, branch, baseline,
+        enrolledAt: new Date().toISOString(), files, observations: { day_7: null, day_30: null }
+      });
+      void vscode.window.showInformationMessage("Baseline saved on this machine. Review it on UTC day 7 or 30.");
+    });
+  }
+
+  async reviewRetention(): Promise<void> {
+    if (!this.supported() || !this.enabled() || !this.replay || !this.storage) {
+      void vscode.window.showInformationMessage("Enable Project Intelligence in a trusted local workspace.");
+      return;
+    }
+    await this.run(async (signal, token) => {
+      const scope = await this.replay?.currentScope();
+      const eligible = this.trackedChanges().filter(change => change.scope === scope);
+      if (!eligible.length) {
+        void vscode.window.showInformationMessage("No local retention baselines for this AtoAxis account.");
+        return;
+      }
+      const item = await vscode.window.showQuickPick(eligible.map(change => ({
+        label: pickerLabel(change.branch.slice("refs/heads/".length)),
+        description: short(change.baseline) + " · " + change.enrolledAt.slice(0, 10),
+        change
+      })), { title: "Choose a local retention baseline" }, token);
+      if (!item) return;
+      const { change } = item;
+      const observe = "Check the current branch revision";
+      const copy = "Copy observation summary";
+      const forget = "Forget this local baseline";
+      const action = await vscode.window.showQuickPick([
+        observe,
+        ...(change.observations.day_7 || change.observations.day_30 ? [copy] : []),
+        forget,
+      ], { title: "Review retained changes" }, token);
+      if (!action) return;
+      if (await this.replay?.currentScope() !== scope) throw new GitReadError("unavailable", "The active AtoAxis account changed.");
+      signal.throwIfAborted();
+      if (action === forget) {
+        await this.storage?.update(retentionKey, this.trackedChanges().filter(current =>
+          current.scope !== scope || current.request.receipt_id !== change.request.receipt_id
+        ));
+        return;
+      }
+      if (action === copy) {
+        await vscode.env.clipboard.writeText(retentionSummary(change));
+        void vscode.window.showInformationMessage("Observation summary copied. Confirm it in the same receipt in Mission Control.");
+        return;
+      }
+      const folder = await this.chooseFolder(true, signal, token);
+      if (!folder) return;
+      const reader = await LocalGitReader.open(folder.uri.fsPath, signal);
+      if (reader.root !== change.repository) throw new GitReadError("unavailable", "Choose the repository where the baseline was captured.");
+      const observation = await recordRetainedChanges(reader, change, new Date(), signal);
+      if (!observation) {
+        void vscode.window.showInformationMessage("Observations can be recorded on UTC day 7 or day 30 after enrollment.");
+        return;
+      }
+      if (await this.replay?.currentScope() !== scope) throw new GitReadError("unavailable", "The active AtoAxis account changed.");
+      signal.throwIfAborted();
+      const field = observation.horizon_days === 7 ? "day_7" : "day_30";
+      await this.saveTrackedChange({ ...change, observations: { ...change.observations, [field]: observation } });
+      void vscode.window.showInformationMessage("Day " + observation.horizon_days + " observation saved. Use Review Retained Changes to copy its summary.");
     });
   }
 
@@ -486,8 +610,9 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
     await this.run(async (signal, token) => {
       const [before, after] = await Promise.all([
         this.loadCodeMap(reader, base, signal),
-        this.loadCodeMap(reader, head, signal)
+        this.loadCodeMap(reader, head, signal).catch(() => undefined)
       ]);
+      signal.throwIfAborted();
       const changed = comparison.changes.flatMap(change => {
         const basePath = sourcePath(change.before);
         const headPath = sourcePath(change.after);
@@ -495,7 +620,7 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
         return path ? [{ label: pickerLabel(path), basePath, headPath }] : [];
       });
       const directories = new Set<string>();
-      for (const file of [...before.files.keys(), ...after.files.keys()]) {
+      for (const file of [...before.files.keys(), ...(after?.files.keys() ?? [])]) {
         directories.add(posix.dirname(file));
       }
       const modules = [...directories].sort().map(directory => ({
@@ -504,18 +629,39 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
         directory
       }));
       const choices = [
-        ...(changed.length ? [{ label: "All changed source files", description: revisionLabel(comparison.pair) }] : []),
-        ...modules
+        { label: "Preview a local .patch file", description: "Apply in memory to base " + base.slice(0, 12), patch: true },
+        ...(after && changed.length ? [{ label: "All changed source files", description: revisionLabel(comparison.pair) }] : []),
+        ...(after ? [...modules, { label: "Review local Risk Radar", description: "Git and dependency evidence", risk: true }] : [])
       ];
-      if (!choices.length) {
-        void vscode.window.showInformationMessage("No eligible source files were found. " + scanStatus(before) + " / " + scanStatus(after));
-        return;
-      }
       const selected = await vscode.window.showQuickPick(
-        choices, { title: "Choose a module or change set", matchOnDescription: true }, token
+        choices, {
+          title: "Choose a module or change set",
+          placeHolder: after ? undefined : "The head graph is unavailable. The selected base can still be used with a patch.",
+          matchOnDescription: true
+        }, token
       );
       signal.throwIfAborted();
       if (!selected) return;
+      if ("patch" in selected) {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false, filters: { "Unified text patch": ["patch"] },
+          title: "Choose a patch for base " + base.slice(0, 12)
+        });
+        signal.throwIfAborted();
+        if (!picked) return;
+        if (picked[0]?.scheme !== "file") throw new GitReadError("unavailable", "Choose a local .patch file.");
+        const patch = await readSelectedPatch(picked[0].fsPath);
+        const sources = await reader.readSources(base, codeExtensions, signal, true);
+        const overlay = applySourcePatch(sources, patch);
+        const patched = await buildCodeMap(base + " + local patch", overlay.sources, signal);
+        await this.showChangeImpact(before, patched, "Local patch on " + base.slice(0, 12), overlay.changed, token);
+        return;
+      }
+      if (!after) return;
+      if ("risk" in selected) {
+        await this.reviewLocalRisk(reader, before, after, comparison.changes, signal, token);
+        return;
+      }
       if (!("directory" in selected)) {
         await this.showChangeImpact(before, after, selected.label, changed, token);
         return;
@@ -528,6 +674,44 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
         }));
       await this.showChangeImpact(before, after, selected.label, seeds, token);
     });
+  }
+
+  private async reviewLocalRisk(
+    reader: LocalGitReader,
+    before: DependencySnapshot,
+    after: DependencySnapshot,
+    changes: FileChange[],
+    signal: AbortSignal,
+    token: vscode.CancellationToken
+  ) {
+    const changePaths = (file: FileChange) => {
+      const path = sourcePath(file.after) ?? sourcePath(file.before);
+      return path ? [path] : [];
+    };
+    const weeks = await baselineChangeWindows(reader, before.revision, changePaths, signal)
+      .catch(() => []);
+    signal.throwIfAborted();
+    const concentration = concentrationSignal(changes.flatMap(changePaths), weeks);
+    const unresolved = newUnresolvedImports(before, after);
+    const percent = (value: number) => Math.round(value * 100) + "%";
+    await vscode.window.showQuickPick([
+      {
+        label: "Change concentration · v1",
+        description: concentration
+          ? (concentration.elevated ? "Higher than baseline" : "Within baseline")
+          : "Insufficient comparable observations",
+        detail: concentration
+          ? pickerLabel(concentration.module) + " · " + percent(concentration.share) +
+            " of changed source files · 28-day baseline peak " + percent(concentration.peak) +
+            " · " + concentration.weeks + " comparable weeks"
+          : "Needs at least two comparable weeks and five changed source files per comparison."
+      },
+      {
+        label: "New unresolved imports · v1",
+        description: unresolved ? unresolved.length + " affected files" : "Incomplete scan",
+        detail: unresolved ? unresolved.slice(0, 8).map(pickerLabel).join(" · ") : "Files were outside the scan limits."
+      }
+    ], { title: "Local Risk Radar · " + short(before.revision) + " → " + short(after.revision) }, token);
   }
 
   private async showChangeImpact(
@@ -567,7 +751,7 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
 }
 
 export function registerProjectIntelligence(context: vscode.ExtensionContext, replay?: ReplayDiffTransport): void {
-  const view = new EvolutionView(replay);
+  const view = new EvolutionView(replay, context.workspaceState);
   context.subscriptions.push(
     view,
     vscode.window.registerUriHandler({
@@ -584,6 +768,7 @@ export function registerProjectIntelligence(context: vscode.ExtensionContext, re
     vscode.commands.registerCommand(openCommand, () => view.open()),
     vscode.commands.registerCommand(mapCommand, () => view.codeMap()),
     vscode.commands.registerCommand(impactCommand, () => view.pickChangeImpact()),
+    vscode.commands.registerCommand(retentionCommand, () => view.reviewRetention()),
     vscode.commands.registerCommand(selectCommand, () => view.select()),
     vscode.commands.registerCommand(diffCommand, (key?: string, index?: number) => {
       if (key === undefined && index === undefined) return view.pickDiff();

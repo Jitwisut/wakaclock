@@ -67,3 +67,99 @@ pub fn sanitized_replay<'a>(
         events,
     })
 }
+
+pub fn annotation_available(kind: crate::model::project_intelligence::AnnotationKind) -> bool {
+    use crate::model::project_intelligence::AnnotationKind;
+    let name = match kind {
+        AnnotationKind::Story => "ATOAXIS_PROJECT_INTELLIGENCE_STORY_NOTES_ENABLED",
+        AnnotationKind::Assessment | AnnotationKind::Retention => {
+            "ATOAXIS_PROJECT_INTELLIGENCE_EFFICIENCY_ENABLED"
+        }
+    };
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => true,
+        Ok(value) => matches!(value.as_str(), "true" | "1"),
+        Err(_) => false,
+    }
+}
+
+pub fn annotation_value(
+    kind: crate::model::project_intelligence::AnnotationKind,
+    value: serde_json::Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<serde_json::Value> {
+    use crate::model::project_intelligence::{AnnotationKind, ReceiptAssessment, RetentionReport};
+    match kind {
+        AnnotationKind::Story => {
+            let note = value.as_str()?.trim();
+            let characters = note.chars().count();
+            (characters > 0 && characters <= 8_000 && !note.contains('\0'))
+                .then(|| serde_json::Value::String(note.to_owned()))
+        }
+        AnnotationKind::Assessment => {
+            let assessment = serde_json::from_value::<ReceiptAssessment>(value).ok()?;
+            if assessment.intervened.is_none() && assessment.reworked.is_none() {
+                return None;
+            }
+            serde_json::to_value(assessment).ok()
+        }
+        AnnotationKind::Retention => {
+            let report = serde_json::from_value::<RetentionReport>(value).ok()?;
+            if report.day_7.is_none() && report.day_30.is_none() {
+                return None;
+            }
+            for (horizon, observation) in [(7, &report.day_7), (30, &report.day_30)] {
+                let Some(item) = observation else { continue };
+                let day = item
+                    .observed_at
+                    .date_naive()
+                    .signed_duration_since(item.enrolled_at.date_naive())
+                    .num_days();
+                let total =
+                    u64::from(item.retained) + u64::from(item.changed) + u64::from(item.unknown);
+                if item.horizon_days != horizon
+                    || day != i64::from(horizon)
+                    || item.observed_at > now + chrono::TimeDelta::minutes(2)
+                    || total == 0
+                    || total > 100
+                {
+                    return None;
+                }
+            }
+            if let (Some(early), Some(late)) = (&report.day_7, &report.day_30) {
+                let total = |item: &crate::model::project_intelligence::RetentionObservation| {
+                    item.retained + item.changed + item.unknown
+                };
+                if early.enrolled_at != late.enrolled_at || total(early) != total(late) {
+                    return None;
+                }
+            }
+            serde_json::to_value(report).ok()
+        }
+    }
+}
+
+pub async fn maintain_replay_shares(
+    store: std::sync::Arc<crate::infrastructure::postgres::PostgresClient>,
+) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(3_600));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let mut removed = 0;
+        for _ in 0..20 {
+            match crate::repository::project_intelligence::purge_expired_replay_batch(&store).await
+            {
+                Ok(0) => break,
+                Ok(count) => removed += count,
+                Err(_) => {
+                    tracing::warn!("Project Intelligence replay retention batch failed");
+                    break;
+                }
+            }
+        }
+        if removed > 0 {
+            tracing::info!(removed, "Expired Project Intelligence shares removed");
+        }
+    }
+}

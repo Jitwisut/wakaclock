@@ -449,6 +449,10 @@ impl PostgresClient {
                 "Project Intelligence decisions and replay shares",
                 include_str!("../../migrations/postgres/066_project_intelligence.sql"),
             ),
+            (
+                "Project Intelligence receipt annotations and share retention",
+                include_str!("../../migrations/postgres/067_project_intelligence_annotations.sql"),
+            ),
         ] {
             client
                 .batch_execute(sql)
