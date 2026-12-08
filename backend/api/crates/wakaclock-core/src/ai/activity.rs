@@ -838,15 +838,8 @@ pub fn parse_shared_activity_bounded(
         blocked,
     ))
 }
-fn claude_activity_record(
-    record: &Value,
-    context: &mut ActivityContext,
-    surface: &str,
-) -> Result<Vec<BrokerActivityEventV2>, String> {
-    let kind = record["type"].as_str().ok_or("activity_unknown_schema")?;
-    if ![
-        "assistant",
-        "user",
+fn is_claude_non_activity_metadata(kind: &str, record: &Value) -> bool {
+    if [
         "system",
         "summary",
         "progress",
@@ -862,6 +855,7 @@ fn claude_activity_record(
         "api-request",
         "api-request-blob",
         "api-request-shape",
+        "api-request-route",
         "data-flow-records",
         "data-flow-incomplete",
         "relocated",
@@ -880,10 +874,68 @@ fn claude_activity_record(
     ]
     .contains(&kind)
     {
-        return Err("activity_unknown_schema".into());
+        return true;
     }
+    // Skip future Claude Code session-metadata envelopes that carry a
+    // `sessionId` and no message/tool payload, while staying fail-loud on
+    // unrecognized records without a session or with activity/tool structure.
+    let Some(obj) = record.as_object() else {
+        return false;
+    };
+    if kind.is_empty()
+        || kind.len() > 128
+        || !kind
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return false;
+    }
+    let has_session_id = obj
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    if !has_session_id {
+        return false;
+    }
+    if [
+        "message",
+        "tool_use",
+        "tool_result",
+        "toolUseResult",
+        "content",
+    ]
+    .iter()
+    .any(|field| obj.contains_key(*field))
+    {
+        return false;
+    }
+    let lower = kind.to_ascii_lowercase();
+    ![
+        "tool",
+        "message",
+        "assistant",
+        "user",
+        "turn",
+        "call",
+        "exec",
+        "activity",
+        "prompt",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
+}
+
+fn claude_activity_record(
+    record: &Value,
+    context: &mut ActivityContext,
+    surface: &str,
+) -> Result<Vec<BrokerActivityEventV2>, String> {
+    let kind = record["type"].as_str().ok_or("activity_unknown_schema")?;
     if !["assistant", "user"].contains(&kind) {
-        return Ok(vec![]);
+        if is_claude_non_activity_metadata(kind, record) {
+            return Ok(vec![]);
+        }
+        return Err("activity_unknown_schema".into());
     }
     // Session and cwd are historical metadata on the record, never inferred from
     // today's branch or a document reopened after a crash.
@@ -2023,6 +2075,7 @@ mod tests {
             "api-request",
             "api-request-blob",
             "api-request-shape",
+            "api-request-route",
             "data-flow-records",
             "data-flow-incomplete",
             "relocated",
@@ -2063,13 +2116,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(assistant.len(), 2);
-        let err = claude_activity_record(
-            &json!({"type": "future-unknown-record", "sessionId": "s1"}),
+        // Future benign Claude session-metadata records skip cleanly...
+        let future_meta = claude_activity_record(
+            &json!({"type": "rate-limit-state", "provider": "customEndpoint", "sessionId": "s1"}),
             &mut ctx,
             "cli",
         )
-        .unwrap_err();
-        assert_eq!(err, "activity_unknown_schema");
+        .unwrap();
+        assert!(future_meta.is_empty());
+        // ...while unrecognized schemas without sessionId, with activity fields,
+        // or with tool/message/activity type names still fail loud.
+        for bad in [
+            json!({"type": "future-unknown-record"}),
+            json!({"type": "future-tool-call", "sessionId": "s1"}),
+            json!({"type": "future-turn-event", "sessionId": "s1"}),
+            json!({"type": "future-envelope", "sessionId": "s1", "message": {"role": "assistant"}}),
+            json!({"type": "future-envelope", "sessionId": "s1", "content": [{"type": "tool_use"}]}),
+        ] {
+            let err = claude_activity_record(&bad, &mut ctx, "cli").unwrap_err();
+            assert_eq!(err, "activity_unknown_schema", "expected failure for {bad}");
+        }
     }
 
     #[test]
