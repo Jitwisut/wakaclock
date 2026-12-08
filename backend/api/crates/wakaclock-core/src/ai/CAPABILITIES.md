@@ -109,12 +109,12 @@ workspace-relative paths to a workspace root.
 
 | | |
 | --- | --- |
-| Source | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/<session>/.system_generated/logs/transcript.jsonl` |
-| Surface | `producer_surface` = `desktop`, `ide` or `cli` from the directory |
-| Verified locally | nothing — Antigravity is not installed on the development machine; record shape assumed to match Gemini CLI |
-| Edits | same successful-tool-result rule as Gemini CLI (`gemini::edit_from_record`, shared with an identity parameter) |
-| Usage | none: the SQLite stores hold protobuf payloads and are not decoded (owner decision Q4) |
-| Sending | edits kept as local dry-run evidence until certified (catalog runtime `None`) |
+| Source | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli,antigravity-acp}/brain/<session>/.system_generated/logs/transcript.jsonl` |
+| Surface | `producer_surface` = `desktop`, `ide`, `cli` or `acp` from the directory |
+| Verified locally | 2026-12-08: record structure read from 34 real Antigravity 2.38 transcripts (structure only, no content kept); the 2026-10-26 Gemini CLI shape assumption was wrong and yielded nothing |
+| Edits | `edit_file` (`Path` + `Target`/`Replacement`, or `Edits` JSON string) and `write_file` (`Path` + `Content`) entries in a response's `tool_calls`, only when that call's own `GENERIC` result is `DONE`; writes into Antigravity's own `.gemini/<surface>` store are skipped; truncated arguments make line counts a lower bound |
+| Usage | each `PLANNER_RESPONSE` with tokens: `input_tokens`, `output_tokens`, `cache_read_tokens` as reported, model from the record, provider unset; ID = session + `step_index`; prompts counted from `USER_INPUT`/`USER_EXPLICIT`, prompt length unknown (wrapped in tool markup); read from the cursor onward |
+| Sending | usage only; edits kept as local dry-run evidence until certified (catalog runtime `None`), so Antigravity adds no time |
 
 ## Cline extension family (`ui_messages.rs`, added 2026-10-26)
 

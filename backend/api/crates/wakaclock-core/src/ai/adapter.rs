@@ -839,6 +839,7 @@ fn rollout_scaffold_manifests() -> Vec<AdapterManifest> {
                 ".gemini/antigravity/brain".to_string(),
                 ".gemini/antigravity-ide/brain".to_string(),
                 ".gemini/antigravity-cli/brain".to_string(),
+                ".gemini/antigravity-acp/brain".to_string(),
             ],
             payload_schema_versions: vec![],
             supported_change_kinds: file_kinds.clone(),
