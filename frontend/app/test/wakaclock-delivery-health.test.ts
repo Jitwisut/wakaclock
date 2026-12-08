@@ -297,6 +297,40 @@ it('reports stale editor journal and producer spool observations', () => {
   expect(deliveryHealth(spool, false, now).state).toBe('stale');
 });
 
+it('treats a cleanly stopped editor with zero pending as complete even with background capture enabled', () => {
+  const stopped = report();
+  Object.assign(stopped.devices[0].capture!.editor_journal!, {
+    status: 'stopped',
+    pending: 0,
+    dead_letter: 0,
+    last_observed_at: new Date(now - 3_600_000).toISOString(),
+  });
+  expect(deliveryHealth(stopped, false, now)).toMatchObject({
+    state: 'complete',
+    incomplete: false,
+  });
+  expect(syncSummary(deliveryHealth(stopped, false, now), stopped.devices)).toMatchObject({
+    tone: 'ok',
+    title: 'All activity synced',
+  });
+
+  const stoppedWithPending = report();
+  Object.assign(stoppedWithPending.devices[0].capture!.editor_journal!, {
+    status: 'stopped',
+    pending: 2,
+    dead_letter: 0,
+  });
+  expect(deliveryHealth(stoppedWithPending, false, now).state).toBe('unavailable');
+
+  const stoppedWithDeadLetter = report();
+  Object.assign(stoppedWithDeadLetter.devices[0].capture!.editor_journal!, {
+    status: 'stopped',
+    pending: 0,
+    dead_letter: 1,
+  });
+  expect(deliveryHealth(stoppedWithDeadLetter, false, now).state).toBe('critical');
+});
+
 it('treats an unreported dead-letter count as zero', () => {
   expect(deliveryHealth(report({ dead_letter: null }), false, now).deadLetter).toBe(0);
 });

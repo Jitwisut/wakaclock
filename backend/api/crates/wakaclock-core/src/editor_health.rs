@@ -102,6 +102,7 @@ pub fn read(directory: &Path, scope: &QueueScope, now: DateTime<Utc>) -> EditorJ
         return result;
     };
     let mut count = 0;
+    let mut stopped_clean = 0;
     let mut pending = 0u32;
     let mut status = "ready";
     let mut known = true;
@@ -154,7 +155,8 @@ pub fn read(directory: &Path, scope: &QueueScope, now: DateTime<Utc>) -> EditorJ
             continue;
         }
         let health = observation.health;
-        if health.status == "stopped" && health.pending == Some(0) {
+        if health.status == "stopped" && health.pending == Some(0) && health.dead_letter == 0 {
+            stopped_clean += 1;
             continue;
         }
         count += 1;
@@ -188,9 +190,15 @@ pub fn read(directory: &Path, scope: &QueueScope, now: DateTime<Utc>) -> EditorJ
             }
         }
     }
-    result.status = if count == 0 { "unavailable" } else { status }.into();
-    if count > 0 && known {
-        result.pending = Some(pending);
+    if count == 0 && stopped_clean > 0 && known {
+        result.status = "stopped".into();
+        result.pending = Some(0);
+        result.last_observed_at = now;
+    } else {
+        result.status = if count == 0 { "unavailable" } else { status }.into();
+        if count > 0 && known {
+            result.pending = Some(pending);
+        }
     }
     result
 }
@@ -236,6 +244,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read(&directory, &scope, now).status, "write_failure");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cleanly_stopped_collectors_report_stopped_zero_without_hiding_failures() {
+        let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let scope = QueueScope {
+            destination: "https://server.test".into(),
+            owner: "fixture-stopped".into(),
+        };
+        let now = Utc::now();
+        let stopped = JournalObservation {
+            schema_version: 1,
+            scope_id: scope_id(&scope),
+            collector_id: uuid::Uuid::new_v4().to_string(),
+            health: EditorJournalHealth {
+                status: "stopped".into(),
+                pending: Some(0),
+                dead_letter: 0,
+                last_observed_at: now,
+            },
+        };
+        save(&directory, &scope, &stopped).unwrap();
+        let later = now + chrono::Duration::hours(2);
+        let health = read(&directory, &scope, later);
+        assert_eq!(health.status, "stopped");
+        assert_eq!(health.pending, Some(0));
+        assert_eq!(health.dead_letter, 0);
+        assert_eq!(health.last_observed_at, later);
+
+        // A stopped collector that still holds dead letters must never be treated as clean.
+        let dirty_stopped = JournalObservation {
+            schema_version: 1,
+            scope_id: scope_id(&scope),
+            collector_id: uuid::Uuid::new_v4().to_string(),
+            health: EditorJournalHealth {
+                status: "stopped".into(),
+                pending: Some(0),
+                dead_letter: 1,
+                last_observed_at: now,
+            },
+        };
+        save(&directory, &scope, &dirty_stopped).unwrap();
+        let dirty = read(&directory, &scope, later);
+        assert_eq!(dirty.dead_letter, 1);
+        assert_eq!(dirty.status, "stale");
         fs::remove_dir_all(directory).unwrap();
     }
 }

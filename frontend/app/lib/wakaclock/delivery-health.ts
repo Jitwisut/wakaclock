@@ -23,6 +23,10 @@ const isOnDemand = (device: DeliveryDevice) => !device.capture || device.capture
 const isIdleOnDemand = (device: DeliveryDevice) =>
   isOnDemand(device) && !device.pending && !device.dead_letter;
 
+const isCleanlyStoppedEditor = (
+  journal: NonNullable<DeliveryDevice['capture']>['editor_journal']
+) => Boolean(journal && journal.status === 'stopped' && !journal.dead_letter && journal.pending === 0);
+
 /** On an on-demand device a closed or idle editor (or one that exited before its final
  * report) leaves a journal that is stopped, unavailable, stale or an aged-out ready with
  * nothing pending: the editor is not running, which is not missing data. */
@@ -134,7 +138,10 @@ export function deliveryHealth(
       'Editor capture needs attention. Durable journal or handoff failed; queued data is retained.';
   } else if (state === 'complete') {
     const open = devices
-      .filter((device) => !isClosedEditor(device))
+      .filter(
+        (device) =>
+          !isClosedEditor(device) && !isCleanlyStoppedEditor(device.capture?.editor_journal)
+      )
       .map((device) => device.capture?.editor_journal);
     if (open.some((journal) => !journal || journal.pending == null)) {
       state = 'unknown';

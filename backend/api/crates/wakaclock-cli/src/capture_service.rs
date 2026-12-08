@@ -839,32 +839,42 @@ async fn run_inner(
             env!("CARGO_PKG_VERSION"),
             env!("WAKACLOCK_GIT_SHA")
         );
-        let stage = |name: &str, value: &Value, status: &str| json!({"adapter_id":"all","execution_surface":"unknown","stage":name,"status":status,"pending":value["pending"],"failure_count":value["failure_count"].as_u64().unwrap_or(0),"last_observed_at":value["last_observed_at"],"oldest_pending_at":value["oldest_pending_at"],"error_code":value["error_code"],"version":build_version});
-        let mut pipeline = vec![
-            stage(
+        let context_unconfigured = context_is_unconfigured(&context);
+        let stage = |name: &str, value: &Value, status: &str| {
+            json!({
+                "adapter_id": "all",
+                "execution_surface": "unknown",
+                "stage": name,
+                "status": status,
+                "pending": value["pending"],
+                "failure_count": value["failure_count"].as_u64().unwrap_or(0),
+                "last_observed_at": value["last_observed_at"],
+                "oldest_pending_at": value["oldest_pending_at"],
+                "error_code": value["error_code"],
+                "version": build_version,
+            })
+        };
+        let mut pipeline = Vec::new();
+        if !context_unconfigured {
+            pipeline.push(stage(
                 "context",
                 &context,
                 context["status"].as_str().unwrap_or("unconfirmed"),
-            ),
-            stage(
+            ));
+            pipeline.push(stage(
                 "context_delivery",
-                &json!({"last_observed_at":context["last_observed_at"],"pending":context["delivery"]["pending"],"oldest_pending_at":context["delivery"]["oldest_pending_at"],"error_code":context["delivery"]["error_code"]}),
+                &json!({
+                    "last_observed_at": context["last_observed_at"],
+                    "pending": context["delivery"]["pending"],
+                    "oldest_pending_at": context["delivery"]["oldest_pending_at"],
+                    "error_code": context["delivery"]["error_code"],
+                }),
                 context["delivery"]["status"]
                     .as_str()
                     .unwrap_or("unconfirmed"),
-            ),
-            stage(
-                "tool_boundaries",
-                &tool_boundaries,
-                if tool_boundaries["unavailable"].as_u64().unwrap_or(0) > 0 {
-                    "capture_failure"
-                } else if tool_boundaries["pending"].as_u64().unwrap_or(0) > 0 {
-                    "pending"
-                } else {
-                    "unconfirmed"
-                },
-            ),
-        ];
+            ));
+        }
+        pipeline.push(tool_boundaries_stage(&tool_boundaries, now, &build_version));
         pipeline.push(stage("spool", &json!({"pending":producer_spool["pending"],"failure_count":producer_spool["failure_count"],"last_observed_at":producer_spool["last_scan_success_at"],"error_code":producer_spool["error_code"]}), producer_spool["status"].as_str().unwrap_or("unconfirmed")));
         pipeline.push(stage("parser", &json!({"pending":pending,"failure_count":errors,"last_observed_at":if errors==0&&scanned>0{json!(now)}else{Value::Null}}), if errors>0{"capture_failure"}else if scanned>0{"observed"}else{"unconfirmed"}));
         pipeline.push(stage(
@@ -902,10 +912,37 @@ async fn run_inner(
         if let Some(stages) = producer_spool["stages"].as_array() {
             pipeline.extend(stages.iter().cloned());
         }
-        if let Some(stages) = context["stages"].as_array() {
-            pipeline.extend(stages.iter().cloned());
+        if !context_unconfigured {
+            if let Some(stages) = context["stages"].as_array() {
+                pipeline.extend(stages.iter().cloned());
+            }
         }
-        let state = json!({"schema_version":2,"checked_at":now,"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if scanned==0{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&scanned>0{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":context["status"]!="observed"||context["delivery"]["status"]!="observed"||context["delivery"]["pending"].as_u64().is_some_and(|n|n>0)||errors>0||pending>0||scanned==0||tool_boundaries["status"]=="unavailable"||["pending","unavailable","clock_unconfirmed"].iter().any(|field|tool_boundaries[*field].as_u64().is_some_and(|n|n>0))||producer_spool["pending"].as_u64().is_some_and(|n|n>0)||producer_spool["status"]=="unavailable"||producer_spool["status"]=="capture_failure"||producer_spool["pending"].is_null()||broker_handoff["status"]=="unavailable"||broker_handoff["pending"].as_u64().is_some_and(|n|n>0)||broker_handoff["retained_dead_letters"].as_u64().is_some_and(|n|n>0)||broker_handoff["owner_unconfirmed"].as_u64().is_some_and(|n|n>0)||broker_handoff["dead_lettered"].as_u64().is_some_and(|n|n>0),"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
+        let incomplete = (!context_unconfigured
+            && (context["status"] != "observed"
+                || context["delivery"]["status"] != "observed"
+                || context["delivery"]["pending"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0)))
+            || errors > 0
+            || pending > 0
+            || scanned == 0
+            || tool_boundaries_incomplete(&tool_boundaries)
+            || producer_spool["pending"].as_u64().is_some_and(|n| n > 0)
+            || producer_spool["status"] == "unavailable"
+            || producer_spool["status"] == "capture_failure"
+            || producer_spool["pending"].is_null()
+            || broker_handoff["status"] == "unavailable"
+            || broker_handoff["pending"].as_u64().is_some_and(|n| n > 0)
+            || broker_handoff["retained_dead_letters"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+            || broker_handoff["owner_unconfirmed"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+            || broker_handoff["dead_lettered"]
+                .as_u64()
+                .is_some_and(|n| n > 0);
+        let state = json!({"schema_version":2,"checked_at":now,"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if scanned==0{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&scanned>0{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":incomplete,"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
         if !dry_run {
             save(&dir.join("capture-state.json"), &state)?;
         }
@@ -980,6 +1017,55 @@ pub fn install() -> Result<Value, Box<dyn std::error::Error>> {
     fs::write(&path, plist)?;
     crate::delivery_service::bootstrap_launch_agent(&uid, label, &path)?;
     Ok(json!({"installed":true}))
+}
+
+fn context_is_unconfigured(context: &Value) -> bool {
+    context["error_code"].as_str() == Some("context_configuration_missing")
+}
+
+fn tool_boundaries_incomplete(tool_boundaries: &Value) -> bool {
+    let actionable = tool_boundaries["ready"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(tool_boundaries["retry_pending"].as_u64().unwrap_or(0));
+    tool_boundaries["status"] == "unavailable"
+        || tool_boundaries["unavailable"].as_u64().unwrap_or(0) > 0
+        || tool_boundaries["clock_unconfirmed"].as_u64().unwrap_or(0) > 0
+        || actionable > 0
+}
+
+fn tool_boundaries_stage(
+    tool_boundaries: &Value,
+    now: chrono::DateTime<Utc>,
+    build_version: &str,
+) -> Value {
+    let actionable = tool_boundaries["ready"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(tool_boundaries["retry_pending"].as_u64().unwrap_or(0));
+    let unavailable = tool_boundaries["unavailable"].as_u64().unwrap_or(0);
+    let clock_unconfirmed = tool_boundaries["clock_unconfirmed"].as_u64().unwrap_or(0);
+    let failures = unavailable.saturating_add(clock_unconfirmed);
+    let status =
+        if tool_boundaries["status"] == "unavailable" || unavailable > 0 || clock_unconfirmed > 0 {
+            "capture_failure"
+        } else if actionable > 0 {
+            "pending"
+        } else {
+            "observed"
+        };
+    json!({
+        "adapter_id": "all",
+        "execution_surface": "unknown",
+        "stage": "tool_boundaries",
+        "status": status,
+        "pending": actionable,
+        "failure_count": failures,
+        "last_observed_at": now,
+        "oldest_pending_at": Value::Null,
+        "error_code": tool_boundaries["error_code"],
+        "version": build_version,
+    })
 }
 
 #[cfg(test)]
@@ -1083,5 +1169,62 @@ mod tests {
         );
         assert_eq!(failure["incomplete"], true);
         assert_eq!(assess_status(json!(null), now)["incomplete"], true);
+    }
+
+    #[test]
+    fn unconfigured_team_context_and_unpaired_tool_boundaries_do_not_escalate_pipeline() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T16:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let unconfigured = json!({
+            "status": "unresolved",
+            "error_code": "context_configuration_missing",
+            "pending": 14500
+        });
+        assert!(context_is_unconfigured(&unconfigured));
+        let configured_error = json!({
+            "status": "unresolved",
+            "error_code": "context_identity_unconfirmed",
+            "pending": 3
+        });
+        assert!(!context_is_unconfigured(&configured_error));
+
+        let unpaired_only = json!({
+            "pending": 2422,
+            "ready": 0,
+            "retry_pending": 0,
+            "unavailable": 0,
+            "clock_unconfirmed": 0
+        });
+        assert!(!tool_boundaries_incomplete(&unpaired_only));
+        let stage = tool_boundaries_stage(&unpaired_only, now, "0.2.0-test");
+        assert_eq!(stage["status"], "observed");
+        assert_eq!(stage["pending"], 0);
+        assert_eq!(stage["failure_count"], 0);
+        assert_eq!(stage["last_observed_at"], json!(now));
+
+        let actionable = json!({
+            "pending": 10,
+            "ready": 2,
+            "retry_pending": 1,
+            "unavailable": 0,
+            "clock_unconfirmed": 0
+        });
+        assert!(tool_boundaries_incomplete(&actionable));
+        let stage = tool_boundaries_stage(&actionable, now, "0.2.0-test");
+        assert_eq!(stage["status"], "pending");
+        assert_eq!(stage["pending"], 3);
+
+        let broken = json!({
+            "pending": 0,
+            "ready": 0,
+            "retry_pending": 0,
+            "unavailable": 1,
+            "clock_unconfirmed": 0
+        });
+        assert!(tool_boundaries_incomplete(&broken));
+        let stage = tool_boundaries_stage(&broken, now, "0.2.0-test");
+        assert_eq!(stage["status"], "capture_failure");
+        assert_eq!(stage["failure_count"], 1);
     }
 }
