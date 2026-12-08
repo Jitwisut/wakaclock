@@ -128,6 +128,8 @@ export const wakaclockKeys = {
   projectMerges: (userId: string) => [...wakaclockKeys.all, 'project-merges', userId] as const,
   projectAnalytics: (userId: string, start: string, end: string, timezone?: string) =>
     [...wakaclockKeys.all, 'project-analytics', userId, start, end, timezone] as const,
+  projectIntelligenceProjects: (userId: string, start: string, end: string, timezone: string, limit: number) =>
+    [...wakaclockKeys.projectAnalytics(userId, start, end, timezone), 'project-intelligence', limit] as const,
   topProjects: (userId: string, start: string, end: string, limit: number, timezone?: string) =>
     [...wakaclockKeys.all, 'top-projects', userId, start, end, limit, timezone] as const,
   analyticsExplorer: (

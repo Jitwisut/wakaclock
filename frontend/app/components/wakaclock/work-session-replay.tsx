@@ -9,10 +9,18 @@ import { WakaclockError } from '@/lib/wakaclock/client';
 import { getSessionEvidence, sessionKeys } from '@/lib/wakaclock/work-sessions';
 
 const FIRST_EVENT = { index: 0, playing: false };
+const replayDigest = /^[a-f0-9]{64}$/;
 type EvidenceRevisionStatus = 'changed' | 'same' | 'unavailable';
 
 function cursorNeedsReload(error: unknown) {
   return error instanceof WakaclockError && (error.status === 400 || error.status === 409);
+}
+
+function replayDiffHref(receipt: string, event: string, evidence: string, revision: number) {
+  if (![receipt, event, evidence].every((value) => replayDigest.test(value))) return;
+  if (!Number.isInteger(revision) || revision < 0 || revision > 0xffffffff) return;
+  const params = new URLSearchParams({ receipt, event, evidence, revision: String(revision) });
+  return `vscode://atoaxis.atoaxis-vscode/project-intelligence/replay/diff?${params.toString()}`;
 }
 
 export function WorkSessionReplay({
@@ -53,6 +61,9 @@ export function WorkSessionReplay({
   const operations = data?.pages.flatMap((page) => page.operations) ?? [];
   const { index, playing } = playback;
   const operation = operations[index];
+  const localDiff = (operation?.agent === 'codex' || operation?.agent === 'claude-code') && operation.actor === 'ai_verified'
+    ? replayDiffHref(id, operation.event_id, revision, operation.revision)
+    : undefined;
   const hasNextLoaded = index + 1 < operations.length;
   const canAdvance = hasNextLoaded || hasNextPage;
   const nextPageFailed = !hasNextLoaded && isFetchNextPageError;
@@ -186,6 +197,11 @@ export function WorkSessionReplay({
               {operation.identity_reason ?? 'No identity reason reported'} · Revision{' '}
               {operation.revision}
             </p>
+            {localDiff && (
+              <Button asChild size="sm" variant="outline">
+                <a href={localDiff}>Check local diff in VS Code</a>
+              </Button>
+            )}
           </div>
           <div aria-label="Replay controls" className="flex flex-wrap gap-2" role="group">
             <Button

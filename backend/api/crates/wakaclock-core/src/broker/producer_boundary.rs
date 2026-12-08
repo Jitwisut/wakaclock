@@ -35,6 +35,17 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AppError> {
             [],
         )?;
     }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS broker_replay_boundary_refs (
+            scope_id TEXT NOT NULL, observation_id TEXT NOT NULL, receipt_ref TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            PRIMARY KEY(scope_id,observation_id)
+        );
+        CREATE INDEX IF NOT EXISTS broker_replay_ref_lookup
+            ON broker_replay_boundary_refs(scope_id,receipt_ref);
+        CREATE INDEX IF NOT EXISTS broker_replay_ref_expiry
+            ON broker_replay_boundary_refs(expires_at);",
+    )?;
     Ok(())
 }
 
@@ -57,6 +68,95 @@ pub struct StoredToolPair {
 }
 
 impl BrokerStore {
+    pub fn replay_collector_id() -> Result<String, AppError> {
+        let conn = Connection::open_with_flags(
+            crate::queue::Queue::db_path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        Ok(conn.query_row(
+            "SELECT device_id FROM delivery_device_state WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn replay_boundary_observation(
+        &self,
+        scope: &str,
+        observation: &str,
+        payload_hash: &str,
+    ) -> Result<Option<String>, AppError> {
+        Ok(self.conn.query_row(
+            "SELECT observation_json FROM broker_tool_boundaries
+             WHERE scope_id=?1 AND observation_id=?2 AND payload_hash=?3 AND phase IN ('before','after')",
+            params![scope, observation, payload_hash],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
+    pub fn bind_replay_boundary_ref(
+        &self,
+        scope: &str,
+        observation: &str,
+        receipt_ref: &str,
+        expires_at: i64,
+    ) -> Result<(), AppError> {
+        let now = chrono::Utc::now().timestamp();
+        self.conn.execute(
+            "DELETE FROM broker_replay_boundary_refs WHERE expires_at <= ?1",
+            [now],
+        )?;
+        if expires_at <= now {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO broker_replay_boundary_refs(scope_id,observation_id,receipt_ref,expires_at)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(scope_id,observation_id) DO UPDATE SET receipt_ref='conflict'
+             WHERE receipt_ref<>excluded.receipt_ref",
+            params![scope, observation, receipt_ref, expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn replay_boundary_pairs(
+        scope: &str,
+        receipt_ref: &str,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let mut conn = Connection::open_with_flags(
+            super::broker_db_path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let tx = conn.transaction()?;
+        let now = chrono::Utc::now().timestamp();
+        let candidate_count: u32 = tx.query_row(
+            "SELECT COUNT(DISTINCT b.pair_id) FROM broker_replay_boundary_refs r
+             JOIN broker_tool_boundaries b USING(scope_id,observation_id)
+             WHERE r.scope_id=?1 AND r.receipt_ref=?2 AND r.expires_at>?3",
+            params![scope, receipt_ref, now],
+            |row| row.get(0),
+        )?;
+        if candidate_count > 1 {
+            return Err(AppError::Conflict("replay_boundary_ambiguous".into()));
+        }
+        let mut query = tx.prepare(
+            "SELECT b.observation_json,a.observation_json
+             FROM broker_replay_boundary_refs rb
+             JOIN broker_tool_boundaries b USING(scope_id,observation_id)
+             JOIN broker_tool_pairs p ON p.scope_id=b.scope_id AND p.pair_id=b.pair_id
+             JOIN broker_tool_boundaries a ON a.scope_id=b.scope_id AND a.pair_id=b.pair_id AND a.phase='after'
+             JOIN broker_replay_boundary_refs ra ON ra.scope_id=a.scope_id AND ra.observation_id=a.observation_id
+             WHERE rb.scope_id=?1 AND rb.receipt_ref=?2 AND b.phase='before'
+               AND ra.receipt_ref=rb.receipt_ref AND p.status='materialized'
+               AND rb.expires_at>?3 AND ra.expires_at>?3
+             LIMIT 2",
+        )?;
+        let rows = query.query_map(params![scope, receipt_ref, now], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// ACK boundary evidence only after this immediate FULL-synchronous transaction
     /// commits. A reused phase/ID cannot replace the original measurement.
     pub fn accept_tool_boundary(

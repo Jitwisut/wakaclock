@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import * as vscode from "vscode";
 import { commitPageSize, GitReadError, isSourcePath, LocalGitReader } from "./gitReader";
 import type { BlobRef, CodeRevisionPair, FileChange, TextPreview } from "./gitReader";
 import { buildCodeMap, codeExtensions, dependencyPaths } from "./codeMap";
 import type { DependencySnapshot } from "./codeMap";
+import { parseReplayDiffEvidence, parseReplayDiffRequest, replayDiffPath } from "./replayDiff";
+import type { ReplayDiffRequest, ReplayDiffTransport } from "./replayDiff";
 
 const viewId = "wakaclock.projectIntelligence";
 const scheme = "atoaxis-revision";
@@ -12,6 +15,9 @@ const openCommand = "wakaclock.openProjectIntelligence";
 const selectCommand = "wakaclock.projectIntelligence.selectRevisions";
 const diffCommand = "wakaclock.projectIntelligence.openDiff";
 const mapCommand = "wakaclock.projectIntelligence.openCodeMap";
+const impactCommand = "wakaclock.projectIntelligence.openChangeImpact";
+const cityCodeMapPath = "/project-intelligence/city/code-map";
+const impactPath = "/project-intelligence/impact";
 
 const previewLabels: Record<Exclude<TextPreview["kind"], "text">, string> = {
   binary: "Binary or non-UTF-8 content",
@@ -99,7 +105,7 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
   private readonly disposables: vscode.Disposable[];
   private readonly view: vscode.TreeView<vscode.TreeItem>;
 
-  constructor() {
+  constructor(private readonly replay?: ReplayDiffTransport) {
     this.view = vscode.window.createTreeView(viewId, { treeDataProvider: this, showCollapseAll: false });
     this.disposables = [
       this.view,
@@ -171,10 +177,13 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
       return item;
     });
     if (files.length === 0) files.push(new vscode.TreeItem("No files changed"));
-    return [compare, range, ...files];
+    if (current.pair.base === null) return [compare, range, ...files];
+    const impact = new vscode.TreeItem("Preview Change Impact");
+    impact.command = { command: impactCommand, title: "Preview Change Impact" };
+    return [compare, range, impact, ...files];
   }
 
-  async open(): Promise<void> {
+  async open(destination: "viewer" | "code-map" | "impact" = "viewer"): Promise<void> {
     if (!this.supported()) {
       void vscode.window.showInformationMessage("Project Intelligence requires a trusted local workspace in VS Code on macOS.");
       return;
@@ -187,7 +196,11 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
       await vscode.workspace.getConfiguration("wakaclock").update(setting, true, vscode.ConfigurationTarget.Global);
     }
     await vscode.commands.executeCommand(viewId + ".focus");
-    await this.select();
+    const previousKey = this.comparison?.key;
+    await this.select(destination !== "viewer");
+    if (!this.comparison || this.comparison.key === previousKey) return;
+    if (destination === "code-map") await this.codeMap();
+    if (destination === "impact") await this.pickChangeImpact();
   }
 
   private async run(work: (signal: AbortSignal, token: vscode.CancellationToken) => Promise<void>): Promise<void> {
@@ -246,15 +259,20 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
     }
   }
 
-  async select(): Promise<void> {
+  private async chooseFolder(forceSelection: boolean, signal: AbortSignal, token: vscode.CancellationToken) {
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === "file");
+    if (!folders.length) throw new GitReadError("unavailable", "Open a trusted local Git repository as a workspace folder.");
+    const folder = folders.length === 1 && !forceSelection ? folders[0] : (await vscode.window.showQuickPick(
+      folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, folder })),
+      { placeHolder: "Choose a Git workspace folder" }, token
+    ))?.folder;
+    signal.throwIfAborted();
+    return folder;
+  }
+
+  async select(chooseFolder = false): Promise<void> {
     await this.run(async (signal, token) => {
-      const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === "file");
-      if (!folders.length) throw new GitReadError("unavailable", "Open a trusted local Git repository as a workspace folder.");
-      const folder = folders.length === 1 ? folders[0] : (await vscode.window.showQuickPick(
-        folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, folder })),
-        { placeHolder: "Choose a Git workspace folder" }, token
-      ))?.folder;
-      signal.throwIfAborted();
+      const folder = await this.chooseFolder(chooseFolder, signal, token);
       if (!folder) return;
       const reader = await LocalGitReader.open(folder.uri.fsPath, signal);
       const tip = await reader.resolve("HEAD", signal);
@@ -311,25 +329,89 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
         reader.preview(file.before, signal), reader.preview(file.after, signal)
       ]);
       signal.throwIfAborted();
-      if (before.kind !== "text" || after.kind !== "text") {
-        const reasons = [before, after].flatMap(side => side.kind === "text" ? [] : [previewLabels[side.kind]]);
-        void vscode.window.showInformationMessage([...new Set(reasons)].join(" · "));
-        return;
-      }
-      if (this.documents.size >= 64) {
-        void vscode.window.showInformationMessage("Close a revision diff before opening another.");
-        return;
-      }
-      const left = this.document(file, "before", before.text);
-      const right = this.document(file, "after", after.text);
-      const path = file.after?.path ?? file.before?.path ?? "File";
+      await this.renderDiff(file, before, after, revisionLabel(comparison.pair));
+    });
+  }
+
+  private async renderDiff(file: FileChange, before: TextPreview, after: TextPreview, context: string) {
+    if (before.kind !== "text" || after.kind !== "text") {
+      const reasons = [before, after].flatMap(side => side.kind === "text" ? [] : [previewLabels[side.kind]]);
+      void vscode.window.showInformationMessage([...new Set(reasons)].join(" · "));
+      return;
+    }
+    if (this.documents.size >= 64) {
+      void vscode.window.showInformationMessage("Close a revision diff before opening another.");
+      return;
+    }
+    const left = this.document(file, "before", before.text);
+    const right = this.document(file, "after", after.text);
+    const path = pickerLabel(file.after?.path ?? file.before?.path ?? "File");
+    try {
+      await vscode.commands.executeCommand("vscode.diff", left, right, path + " · " + context, { preview: true });
+    } catch (error) {
+      this.documents.delete(left.toString());
+      this.documents.delete(right.toString());
+      throw error;
+    }
+  }
+
+  async replayDiff(request: ReplayDiffRequest): Promise<void> {
+    const replay = this.replay;
+    if (!this.supported() || !this.enabled() || !replay) {
+      void vscode.window.showInformationMessage("Enable Project Intelligence in a trusted local workspace to check replay evidence.");
+      return;
+    }
+    await this.run(async (signal, token) => {
+      const folder = await this.chooseFolder(true, signal, token);
+      if (!folder) return;
+      const reader = await LocalGitReader.open(folder.uri.fsPath, signal);
+      let evidence;
       try {
-        await vscode.commands.executeCommand("vscode.diff", left, right, path + " · " + revisionLabel(comparison.pair), { preview: true });
+        evidence = parseReplayDiffEvidence(await replay.lookup(request));
       } catch (error) {
-        this.documents.delete(left.toString());
-        this.documents.delete(right.toString());
-        throw error;
+        const code = error instanceof Error ? error.message : "";
+        let reason = "No verified edit is available for this operation.";
+        if (code.includes("replay_revision_changed")) reason = "The receipt changed. Reload it before opening the diff.";
+        else if (code.includes("replay_boundary_expired")) reason = "The retained evidence has expired.";
+        else if (code.includes("replay_boundary_ambiguous")) reason = "More than one recorded edit matches this operation.";
+        throw new GitReadError("unavailable", reason + " You can compare revisions from Project Intelligence.");
       }
+      signal.throwIfAborted();
+      if (await replay.currentScope() !== evidence.scope) {
+        throw new GitReadError("unavailable", "The active AtoAxis account changed. Open the receipt again.");
+      }
+      signal.throwIfAborted();
+      if (reader.root !== evidence.repository) {
+        throw new GitReadError("unavailable", "Choose the repository where the operation was captured.");
+      }
+      const pick = await vscode.window.showQuickPick(evidence.files.map(file => ({
+        label: pickerLabel(file.after?.path ?? file.before?.path ?? "File"),
+        description: file.kind,
+        file
+      })), { title: "File changes observed during this operation" }, token);
+      signal.throwIfAborted();
+      if (!pick) return;
+      const { file } = pick;
+      let texts: [TextPreview, TextPreview];
+      try {
+        texts = await Promise.all([
+          reader.previewReplayBlob(file.before, signal), reader.previewReplayBlob(file.after, signal)
+        ]);
+      } catch {
+        throw new GitReadError("unavailable", "A recorded Git object is unavailable. You can compare revisions from Project Intelligence.");
+      }
+      try {
+        const current = parseReplayDiffEvidence(await replay.lookup(request));
+        if (current.scope !== evidence.scope || current.repository !== evidence.repository ||
+            !current.files.some(candidate => JSON.stringify(candidate) === JSON.stringify(file)) ||
+            await replay.currentScope() !== evidence.scope) {
+          throw new Error("replay_evidence_changed");
+        }
+      } catch {
+        throw new GitReadError("unavailable", "The receipt or active account changed. Open the receipt again.");
+      }
+      signal.throwIfAborted();
+      await this.renderDiff(file, ...texts, "Recorded operation");
     });
   }
 
@@ -340,9 +422,7 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
     const { reader, comparison } = this;
     if (!reader || !comparison) return;
     await this.run(async (signal, token) => {
-      const load = async (revision: string) => buildCodeMap(
-        revision, await reader.readSources(revision, codeExtensions, signal), signal
-      );
+      const load = (revision: string) => this.loadCodeMap(reader, revision, signal);
       const head = await load(comparison.pair.head);
       const files = codeMapSelections(head, comparison);
       if (!files.length) {
@@ -386,44 +466,124 @@ class EvolutionView implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
       signal.throwIfAborted();
       if (!detail?.impact || !baseRevision) return;
       base ??= await load(baseRevision);
-      await this.showChangeImpact(base, head, selected, token);
+      await this.showChangeImpact(base, head, selected.label, [selected], token);
+    });
+  }
+
+  private async loadCodeMap(reader: LocalGitReader, revision: string, signal: AbortSignal) {
+    return buildCodeMap(revision, await reader.readSources(revision, codeExtensions, signal), signal);
+  }
+
+  async pickChangeImpact(): Promise<void> {
+    if (!this.comparison) await this.open();
+    const { reader, comparison } = this;
+    if (!reader || !comparison) return;
+    const { base, head } = comparison.pair;
+    if (!base) {
+      void vscode.window.showInformationMessage("Choose a comparison with a base revision to preview change impact.");
+      return;
+    }
+    await this.run(async (signal, token) => {
+      const [before, after] = await Promise.all([
+        this.loadCodeMap(reader, base, signal),
+        this.loadCodeMap(reader, head, signal)
+      ]);
+      const changed = comparison.changes.flatMap(change => {
+        const basePath = sourcePath(change.before);
+        const headPath = sourcePath(change.after);
+        const path = headPath ?? basePath;
+        return path ? [{ label: pickerLabel(path), basePath, headPath }] : [];
+      });
+      const directories = new Set<string>();
+      for (const file of [...before.files.keys(), ...after.files.keys()]) {
+        directories.add(posix.dirname(file));
+      }
+      const modules = [...directories].sort().map(directory => ({
+        label: directory === "." ? "Repository root" : pickerLabel(directory),
+        description: "Module directory",
+        directory
+      }));
+      const choices = [
+        ...(changed.length ? [{ label: "All changed source files", description: revisionLabel(comparison.pair) }] : []),
+        ...modules
+      ];
+      if (!choices.length) {
+        void vscode.window.showInformationMessage("No eligible source files were found. " + scanStatus(before) + " / " + scanStatus(after));
+        return;
+      }
+      const selected = await vscode.window.showQuickPick(
+        choices, { title: "Choose a module or change set", matchOnDescription: true }, token
+      );
+      signal.throwIfAborted();
+      if (!selected) return;
+      if (!("directory" in selected)) {
+        await this.showChangeImpact(before, after, selected.label, changed, token);
+        return;
+      }
+      const seeds = [...new Set([...before.files.keys(), ...after.files.keys()])]
+        .filter(path => posix.dirname(path) === selected.directory)
+        .map(path => ({
+          basePath: before.files.has(path) ? path : undefined,
+          headPath: after.files.has(path) ? path : undefined
+        }));
+      await this.showChangeImpact(before, after, selected.label, seeds, token);
     });
   }
 
   private async showChangeImpact(
-    base: DependencySnapshot, head: DependencySnapshot, file: SourceSelection, token: vscode.CancellationToken
+    base: DependencySnapshot, head: DependencySnapshot, label: string,
+    files: readonly Pick<SourceSelection, "basePath" | "headPath">[], token: vscode.CancellationToken
   ) {
-    const before = file.basePath ? dependencyPaths(base, file.basePath) : new Map();
-    const after = file.headPath ? dependencyPaths(head, file.headPath) : new Map();
+    const before = dependencyPaths(base, files.flatMap(file => file.basePath ? [file.basePath] : []));
+    const after = dependencyPaths(head, files.flatMap(file => file.headPath ? [file.headPath] : []));
     const candidates = [...new Set([...before.keys(), ...after.keys()])].sort();
-    const countBoundaries = (snapshot: DependencySnapshot) => [...snapshot.files.values()]
-      .flat().filter(dependency => !dependency.target || !snapshot.files.has(dependency.target)).length;
+    const scanSignals = (snapshot: DependencySnapshot, paths: ReadonlyMap<string, unknown>) => {
+      const files = [...paths.keys()].filter(path => (snapshot.files.get(path) ?? [])
+        .some(dependency => !dependency.target || !snapshot.files.has(dependency.target)));
+      return files.length;
+    };
+    const baseline = scanSignals(base, before);
+    const current = scanSignals(head, after);
     await vscode.window.showQuickPick(candidates.map(file => ({
       label: pickerLabel(file),
       description: before.has(file) ? (after.has(file) ? "Both revisions" : "Base revision only") : "Head revision only",
       detail: [
         ...(before.has(file) ? ["Base: " + formatDependencyPath(before, file)] : []),
-        ...(after.has(file) ? ["Head: " + formatDependencyPath(after, file)] : [])
+        ...(after.has(file) ? ["Head: " + formatDependencyPath(after, file)] : []),
+        ...(/(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[^/]+$/.test(file)
+          ? ["Test candidate identified by its static dependency path"] : [])
       ].join(" · ")
     })).concat(candidates.length ? [] : [{
       label: "No dependent files found in the scanned graph", description: "", detail: ""
     }]), {
-      title: "Change Impact Preview · " + file.label,
+      title: "Change Impact Preview · " + label,
       placeHolder: (base.skipped || head.skipped ? "Incomplete scan" : "Static imports") +
         " · Base/head skipped " + base.skipped + "/" + head.skipped +
-        " · Unresolved boundaries " + countBoundaries(base) + "/" + countBoundaries(head),
+        " · Affected files with unresolved imports " + baseline + "/" + current,
       matchOnDescription: true,
       matchOnDetail: true
     }, token);
   }
 }
 
-export function registerProjectIntelligence(context: vscode.ExtensionContext): void {
-  const view = new EvolutionView();
+export function registerProjectIntelligence(context: vscode.ExtensionContext, replay?: ReplayDiffTransport): void {
+  const view = new EvolutionView(replay);
   context.subscriptions.push(
     view,
+    vscode.window.registerUriHandler({
+      handleUri(uri) {
+        if (uri.scheme !== vscode.env.uriScheme || uri.authority !== context.extension.id || uri.fragment) return;
+        if (uri.path === cityCodeMapPath && !uri.query) return view.open("code-map");
+        if (uri.path === impactPath && !uri.query) return view.open("impact");
+        if (uri.path === replayDiffPath) {
+          const request = parseReplayDiffRequest(uri.query);
+          if (request) return view.replayDiff(request);
+        }
+      }
+    }),
     vscode.commands.registerCommand(openCommand, () => view.open()),
     vscode.commands.registerCommand(mapCommand, () => view.codeMap()),
+    vscode.commands.registerCommand(impactCommand, () => view.pickChangeImpact()),
     vscode.commands.registerCommand(selectCommand, () => view.select()),
     vscode.commands.registerCommand(diffCommand, (key?: string, index?: number) => {
       if (key === undefined && index === undefined) return view.pickDiff();

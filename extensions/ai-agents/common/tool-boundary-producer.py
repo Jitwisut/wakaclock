@@ -183,7 +183,7 @@ def freeze_numstat(snapshot):
     return counters
 
 
-def retain(phase, input, surface, home):
+def retain(phase, input, surface, home, activity_id=None):
     if phase not in ("before", "after", "abort") or not isinstance(input, dict) or set(input) - FIELDS:
         raise ValueError("tool_boundary_contract_invalid")
     if any(v is not None and (not isinstance(v, str) or len(v) > 4096 or v.startswith(("{", "[")) or any(ord(c) < 32 for c in v)) for v in input.values()):
@@ -253,6 +253,26 @@ def retain(phase, input, surface, home):
     context_spec = importlib.util.spec_from_file_location('context_producer', Path(__file__).with_name('context-producer.py'))
     context = importlib.util.module_from_spec(context_spec); context_spec.loader.exec_module(context)
     context.retain(record, input, home, common)
+    if activity_id and scope != "unconfirmed" and snapshot and snapshot.get("git_backed"):
+        # This independent local pointer is published before the primary inbox
+        # record becomes visible. Existing CLI versions still see the same v1
+        # boundary and can acknowledge it without understanding replay.
+        try:
+            replay_dir = common.safe_path(base / "replay-boundary-bindings" / scope)
+            replay_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            common.sync_dir(replay_dir.parent)
+            common.sync_dir(base)
+            reference = {key: record[key] for key in ("scope_id", "observation_id", "payload_hash")}
+            reference["activity_id"] = activity_id
+            staged_ref = replay_dir / (record["observation_id"] + ".stage")
+            try:
+                common.durable_file(staged_ref, json.dumps(reference, separators=(",", ":")).encode())
+                os.replace(staged_ref, staged_ref.with_suffix(".json"))
+                common.sync_dir(replay_dir)
+            finally:
+                staged_ref.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
     stage = directory / (record["observation_id"] + ".boundary-stage")
     common.durable_file(stage, json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode())
     os.replace(stage, file)
@@ -279,8 +299,27 @@ def retain(phase, input, surface, home):
     return file, record
 
 
+def replay_activity_id(input, call_id):
+    session = input.get("session_id")
+    agent = input.get("agent")
+    if agent not in ("codex", "claude-code") or not all(
+        isinstance(value, str) and 0 < len(value) <= 256
+        and value.isascii() and value.isprintable() and not any(c.isspace() or c == "|" for c in value)
+        for value in (session, call_id)
+    ) or call_id == input.get("tool"):
+        return None
+    if agent == "claude-code":
+        operation = hashlib.sha256(f"{session}\0{call_id}".encode()).hexdigest()
+        material = f"activity-v3\0claude-code\0{session}\0{operation}\0ToolEnd"
+    else:
+        material = f"codex-activity-v2\0{session}\0ToolEnd\0{call_id}"
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
 def run(phase, input, cli, surface, home):
-    retained = retain(phase, input, surface, home)
+    call_id = input.pop("_replay_call_id", None) if isinstance(input, dict) else None
+    activity_id = replay_activity_id(input, call_id) if isinstance(input, dict) and phase in ("before", "after") else None
+    retained = retain(phase, input, surface, home, activity_id)
     if retained is None:
         return "paused_by_user"
     _, record = retained

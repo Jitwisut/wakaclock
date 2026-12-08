@@ -11,6 +11,7 @@ import {
   type TimeSceneQuality,
 } from '@/components/marketing/time/time-quality';
 import { Button } from '@/components/ui/button';
+import { ProjectCityCodeMapLink } from '@/components/wakaclock/project-city-code-map-link';
 import { QueryState } from '@/components/wakaclock/query-state';
 import type {
   ProjectCityModule,
@@ -519,6 +520,7 @@ export function TimeMachineCity({
           </select>
         </label>
       )}
+      {city.data?.modules.length ? <ProjectCityCodeMapLink /> : null}
       <QueryState
         emptyDescription={
           projectId ? emptyCityNote(city.data) : 'Track a project to start building its city.'

@@ -19,6 +19,7 @@ use crate::infrastructure::app::AppState;
 pub fn router(app_state: Arc<AppState>) -> Router {
     Router::new()
         .route("/share/:token", axum::routing::get(share))
+        .route("/project-intelligence/replay", axum::routing::post(super::v2::project_intelligence::public_replay))
         .route("/embed/:token/badge.json", axum::routing::get(embed_json))
         .route("/embed/:token/badge.svg", axum::routing::get(embed_svg))
         .with_state(app_state)

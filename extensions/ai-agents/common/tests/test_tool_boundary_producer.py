@@ -67,6 +67,35 @@ class BoundaryTests(unittest.TestCase):
             file.write_text("later unrelated data\n")
             self.assertEqual(json.dumps(end), frozen)
 
+    def test_replay_pointer_survives_missing_cli_without_changing_v1_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            root = home / "repo"
+            root.mkdir()
+            self.bind(home)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "a.ts").write_text("before\n")
+            for phase in ("before", "after"):
+                data = self.input(root)
+                data["_replay_call_id"] = "native-fixture-call"
+                self.assertEqual(producer.run(phase, data, "/missing/cli", "cli", home), "handoff_pending")
+            records = [json.loads(p.read_text()) for p in primary_files(
+                (home / ".wakaclock/native-producer-spool").rglob("*.json")
+            )]
+            refs = {json.loads(p.read_text())["observation_id"]: json.loads(p.read_text())
+                    for p in (home / ".wakaclock/replay-boundary-bindings").rglob("*.json")}
+            self.assertEqual(len(refs), 2)
+            expected = producer.replay_activity_id(self.input(root), "native-fixture-call")
+            for record in records:
+                self.assertNotIn("_replay_call_id", record["metadata"]["input"])
+                self.assertEqual(record["metadata"]["boundary_version"], 1)
+                self.assertEqual(refs[record["observation_id"]], {
+                    "scope_id": record["scope_id"],
+                    "observation_id": record["observation_id"],
+                    "payload_hash": record["payload_hash"],
+                    "activity_id": expected,
+                })
+
     def test_cli_cannot_be_invoked_before_durable_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp); root = home / "repo"; root.mkdir(); self.bind(home)

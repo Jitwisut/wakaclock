@@ -1,4 +1,5 @@
 import type { AuthorshipRequest } from "./matchedAuthorship";
+import type { ReplayDiffRequest } from "../project-intelligence/replayDiff";
 import { spawn } from "node:child_process";
 import { AiSourcesUnsupportedError, parseAiSources } from "./aiSources";
 import type { AiSourceSummary } from "./aiSources";
@@ -131,6 +132,11 @@ export class WakaclockCliService {
         const response = JSON.parse(result.stdout);
         if (response.schema_version !== 1 || typeof response.scope_id !== "string" || !/^[a-f0-9]{64}$/.test(response.scope_id) || !response.capabilities?.includes("editor_durable_ack_v1") || (response.recoverable_scope_ids !== undefined && (!Array.isArray(response.recoverable_scope_ids) || response.recoverable_scope_ids.some((id: unknown) => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))))) throw new Error("cli_update_required");
         return response;
+    }
+
+    public async replayDiffEvidence(request: ReplayDiffRequest): Promise<unknown> {
+        const result = await this.runCli(["replay-diff"], JSON.stringify(request));
+        return JSON.parse(result.stdout) as unknown;
     }
 
     public async journalEvidence(scopeId:string,records:{heartbeat_id:string;revision:number}[]):Promise<{heartbeat_id:string;revision:number;server_ack:string;canonical_readback:string}[]> {
