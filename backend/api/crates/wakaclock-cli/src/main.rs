@@ -17,6 +17,7 @@ use std::{
 };
 use uuid::Uuid;
 mod agent_service;
+mod ai_anchor;
 mod ai_setup;
 mod broker;
 mod capture_service;
@@ -627,6 +628,10 @@ enum AiSourcesAction {
 
 #[derive(Subcommand)]
 enum AiAction {
+    /// Queue one metadata-only conversation anchor (a user prompt or a file read)
+    /// from an agent hook: a zero-length, non-write AI heartbeat on the project
+    /// root. It carries no duration of its own and never the prompt or file path.
+    Anchor,
     /// Commit metadata records before returning per-ID/hash durable acknowledgements.
     ProducerBatch {
         #[arg(long, default_value_t = true)]
@@ -1325,6 +1330,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Commands::Heartbeat { .. }
             | Commands::Ai {
                 action: AiAction::ActivityHook { .. }
+                    | AiAction::Anchor
                     | AiAction::Emit { .. }
                     | AiAction::ToolBefore { .. }
                     | AiAction::ToolAfter { .. }
@@ -2701,6 +2707,16 @@ async fn run_command(
                         config.api_key.is_some(),
                         contract.as_deref()
                     )?
+                );
+            }
+            AiAction::Anchor => {
+                let mut bytes = Vec::new();
+                io::stdin()
+                    .take(ai_anchor::MAX_ANCHOR_INPUT_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                println!(
+                    "{}",
+                    ai_anchor::run(&config, &api_client, &bytes).map_err(io::Error::other)?
                 );
             }
             AiAction::ProducerBatch { json: _ } => {
