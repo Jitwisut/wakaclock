@@ -147,6 +147,7 @@ from verified repository state.
 | Naming, style, error handling, or "what is the convention here" | [.context/conventions.md](.context/conventions.md) — never present a Recommended Convention as an existing rule |
 | The VS Code / browser / desktop / AI-agent clients | [.context/extensions/overview.md](.context/extensions/overview.md) |
 | AI hooks or transcript sync (ChatGPT/Codex, Claude Code, Antigravity) | [.context/extensions/ai-hooks-safety.md](.context/extensions/ai-hooks-safety.md) + [.context/heartbeat-safety.md](.context/heartbeat-safety.md) |
+| Sync status alerts, capture/delivery build/install, or daemon error recovery | [.context/workflows/capture-sync-runbook.md](.context/workflows/capture-sync-runbook.md) + [.context/heartbeat-safety.md](.context/heartbeat-safety.md) |
 | A bug, failure, or "why is this not working" | [.context/workflows/debugging.md](.context/workflows/debugging.md) |
 | Heartbeat producers, timing, duration, activity timeline, ingest or queues | [.context/heartbeat-safety.md](.context/heartbeat-safety.md) |
 | Explaining the system, or a change spanning ≥2 layers | [.context/architecture.md](.context/architecture.md) |
