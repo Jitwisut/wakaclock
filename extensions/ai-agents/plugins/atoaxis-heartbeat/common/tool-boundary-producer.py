@@ -5,6 +5,7 @@ This projection mirrors tool_snapshot.rs; replay only consumes these fingerprint
 and numstat counters, never current source, Git state, command text or output.
 """
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,8 @@ import uuid
 sys.dont_write_bytecode = True
 from datetime import datetime, timezone
 
+STARTED = time.monotonic()
+
 # Installed helpers are immutable, installer-owned artifacts. Runtime bytecode
 # would invalidate their ownership inventory and block safe upgrades/uninstall.
 sys.dont_write_bytecode = True
@@ -28,15 +31,52 @@ MAX_FILES = 20_000
 MAX_METADATA = 8 * 1024 * 1024
 EXCLUDED = {".git", ".hg", ".svn", "node_modules", "target", ".next", "dist", "build", "coverage", "vendor", ".cache", ".turbo"}
 FIELDS = {"tool_event_id", "agent", "provider", "model", "session_id", "tool", "transport", "workspace_root", "cwd"}
+# Claude Code and Gemini CLI kill a tool hook after 10 s. For those hosts the
+# measurement must end early enough for the durable spool write; a workspace that
+# cannot be measured in time is recorded as an explicit measurement error, never
+# killed silently. Hosts with longer hook timeouts (Codex, Kimi, Cursor) keep the
+# original unbounded measurement.
+BUDGET_SECONDS = 7.0
+TEN_SECOND_HOOK_AGENTS = {"claude-code", "gemini-cli"}
+# Git's racy-index rule: a file modified this close to the scan is never served
+# from the stat cache and is re-read after hashing, as the original scan did.
+RACY_NS = 2_000_000_000
+STAT_CACHE_VERSION = 1
+MAX_STAT_CACHE = 16 * 1024 * 1024
+HASH_BATCH_FILES = 256
+HASH_BATCH_BYTES = 64 * 1024 * 1024
 
 
-def git(root, *args, optional=False):
+class BudgetExceeded(ValueError):
+    def __init__(self):
+        super().__init__("tool_boundary_budget_exceeded")
+
+
+def hook_deadline(input):
+    agent = input.get("agent") if isinstance(input, dict) else None
+    return STARTED + BUDGET_SECONDS if agent in TEN_SECOND_HOOK_AGENTS else None
+
+
+def remaining(deadline, cap=15):
+    if deadline is None:
+        return cap
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise BudgetExceeded()
+    return min(cap, left)
+
+
+def git(root, *args, optional=False, deadline=None, stdin=None):
+    timeout = remaining(deadline)
     try:
-        result = subprocess.run(["git", "-C", str(root), *args], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=15, check=False)
+        result = subprocess.run(["git", "-C", str(root), *args], input=stdin, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=timeout, check=False)
         if result.returncode == 0:
             return result.stdout
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        if timeout < 15:
+            raise BudgetExceeded()
+    except OSError:
         pass
     if optional:
         return None
@@ -50,33 +90,195 @@ def relative(raw):
     return value
 
 
-def fingerprint(path):
+def fingerprint(path, racy_after=None, stats=None):
     # O_NOFOLLOW closes the final-component race; ancestors must also be safe.
+    # With racy_after set, Git supplies the content hash: only a file modified
+    # after that instant (which is read again after hashing) keeps the SHA-256
+    # comparison, and any other file stops reading at its first NUL byte.
     common.safe_path(path)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
         first = os.fstat(fd)
         if not stat.S_ISREG(first.st_mode):
             raise ValueError("tool_boundary_file_invalid")
-        digest, newlines, last, binary = hashlib.sha256(), 0, b"", False
+        if stats is not None:
+            stats.append(first)
+        digest = racy_after is None or first.st_mtime_ns > racy_after
+        sha, newlines, last, binary = hashlib.sha256() if digest else None, 0, b"", False
         with os.fdopen(fd, "rb", closefd=False) as stream:
             while chunk := stream.read(65536):
-                digest.update(chunk)
+                if sha is not None:
+                    sha.update(chunk)
                 newlines = min(4294967295, newlines + chunk.count(b"\n"))
                 binary |= b"\0" in chunk
                 last = chunk[-1:]
+                if binary and sha is None:
+                    break
         final = os.fstat(fd)
         if (first.st_size, first.st_mtime_ns, first.st_ino) != (final.st_size, final.st_mtime_ns, final.st_ino):
             raise ValueError("tool_boundary_file_changed_during_scan")
         return {"size": first.st_size, "modified_ns": max(0, first.st_mtime_ns),
-                "content_hash": digest.hexdigest(),
+                "content_hash": sha.hexdigest() if sha is not None else None,
                 "line_count": None if binary else min(4294967295, newlines + int(bool(last) and last != b"\n")),
                 "tracked": False, "dirty_before": False}
     finally:
         os.close(fd)
 
 
-def capture(input, observed, previous=None):
+def stat_key(info):
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_dev, info.st_mode]
+
+
+def attributes_context(root):
+    # Git's content hash depends on clean/EOL filters chosen by attributes; a
+    # change to the workspace-level attribute files drops every cached hash.
+    context = []
+    for path in (root / ".gitattributes", root / ".git" / "info" / "attributes"):
+        try:
+            info = os.stat(path)
+            context.append([info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino])
+        except OSError:
+            context.append(None)
+    return context
+
+
+class StatCache:
+    """Per-workspace content hashes keyed by the full stat identity of a file.
+
+    Only files whose modification time is at least RACY_NS older than the scan
+    are stored, so a later write always changes the key. Any unreadable or
+    foreign cache is ignored; the cache can never fail a measurement.
+    """
+
+    def __init__(self, directory, mode, root, context):
+        self.path, self.entries, self.fresh = None, {}, {}
+        self.header = {"version": STAT_CACHE_VERSION, "mode": mode, "root": str(root), "context": context}
+        if directory is None:
+            return
+        try:
+            name = hashlib.sha256(json.dumps([mode, str(root)], ensure_ascii=False).encode()).hexdigest()
+            self.path = common.safe_path(directory / (name + ".json"))
+            if self.path.is_file() and self.path.stat().st_size <= MAX_STAT_CACHE:
+                stored = json.loads(self.path.read_text())
+                if isinstance(stored, dict) and all(stored.get(k) == v for k, v in self.header.items()) and isinstance(stored.get("entries"), dict):
+                    self.entries = stored["entries"]
+        except (OSError, ValueError, UnicodeError):
+            self.entries = {}
+
+    def get(self, name, key):
+        entry = self.entries.get(name)
+        if not (isinstance(entry, list) and len(entry) == 3 and entry[0] == key):
+            return None
+        content_hash, line_count = entry[1], entry[2]
+        if not (isinstance(content_hash, str) and 40 <= len(content_hash) <= 64 and all(c in "0123456789abcdef" for c in content_hash)):
+            return None
+        if line_count is not None and not (isinstance(line_count, int) and not isinstance(line_count, bool) and 0 <= line_count <= 4294967295):
+            return None
+        self.fresh[name] = entry
+        return content_hash, line_count
+
+    def put(self, name, key, content_hash, line_count, scan_ns):
+        if key[1] <= scan_ns - RACY_NS:
+            self.fresh[name] = [key, content_hash, line_count]
+
+    def save(self, complete=True):
+        # A complete scan keeps only the files it saw; a stopped scan keeps the
+        # older entries it did not reach (stale keys never match anyway).
+        entries = self.fresh if complete else {**self.entries, **self.fresh}
+        if self.path is None or entries == self.entries:
+            return
+        stage = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            common.safe_path(self.path)
+            stage = self.path.with_name(self.path.name + "." + uuid.uuid4().hex + ".stage")
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as output:
+                json.dump({**self.header, "entries": entries}, output, separators=(",", ":"), ensure_ascii=False)
+            os.replace(stage, self.path)
+            stage = None
+        except (OSError, ValueError, UnicodeError):
+            pass
+        finally:
+            if stage is not None:
+                try:
+                    stage.unlink()
+                except OSError:
+                    pass
+
+
+def git_hashes(root, names, deadline):
+    # One Git process per batch replaces one per file. --stdin-paths applies the
+    # same path-based attributes/filters as `git hash-object -- <path>`; names it
+    # cannot carry on one line keep the original per-path call.
+    hashes, batch = {}, []
+    for name in names:
+        if "\n" in name or "\r" in name or name.startswith('"'):
+            out = git(root, "hash-object", "--", name, deadline=deadline).decode("ascii").splitlines()
+            if len(out) != 1:
+                raise ValueError("tool_boundary_git_hash_invalid")
+            hashes[name] = out[0]
+        else:
+            batch.append(name)
+    if batch:
+        raw = git(root, "hash-object", "--stdin-paths", deadline=deadline,
+                  stdin=("\n".join(batch) + "\n").encode("utf-8"))
+        out = raw.decode("ascii").splitlines()
+        if len(out) != len(batch):
+            raise ValueError("tool_boundary_git_hash_invalid")
+        hashes.update(zip(batch, out))
+    return hashes
+
+
+def lstat_or_none(path):
+    # pathlib's is_symlink()/is_file() treat these as "not there"; keep that.
+    try:
+        return os.lstat(path)
+    except OSError as error:
+        if isinstance(error, (FileNotFoundError, NotADirectoryError)) or error.errno in (errno.ELOOP, errno.EBADF):
+            return None
+        raise
+
+
+def safe_ancestors(path, verified):
+    # common.safe_path(path) for a path whose last component is not a symlink,
+    # sharing the directory checks between files: `verified` starts with the
+    # workspace root, which (with its own ancestors) the caller already checked.
+    unchecked, parent = [], path.parent
+    while parent not in verified and parent != parent.parent:
+        unchecked.append(parent)
+        parent = parent.parent
+    for directory in unchecked:
+        if directory.is_symlink():
+            raise ValueError("producer_symlink_refused")
+    verified.update(unchecked)
+
+
+def measure_batch(root, batch, files, cache, scan_ns, deadline):
+    remaining(deadline)
+    measured = []
+    for name, tracked, changed in batch:
+        stats = []
+        value = fingerprint(root / name, racy_after=scan_ns - RACY_NS, stats=stats)
+        measured.append((name, tracked, changed, value, stats[0]))
+    hashes = git_hashes(root, [row[0] for row in measured], deadline)
+    for name, tracked, changed, value, first in measured:
+        # Reject a file changing between byte counting and Git hashing. A racy
+        # file is re-read byte for byte; any other write changes its stat.
+        if value["content_hash"] is not None:
+            if fingerprint(root / name) != value:
+                raise ValueError("tool_boundary_file_changed_during_scan")
+        else:
+            now = lstat_or_none(root / name)
+            if now is None or stat_key(now) != stat_key(first):
+                raise ValueError("tool_boundary_file_changed_during_scan")
+        value["content_hash"] = hashes[name]
+        value["tracked"], value["dirty_before"] = tracked, changed
+        files[name] = value
+        cache.put(name, stat_key(first), value["content_hash"], value["line_count"], scan_ns)
+
+
+def capture(input, observed, previous=None, deadline=None, cache_dir=None):
     observed_root = input.get("workspace_root") or input.get("cwd")
     if not observed_root:
         raise ValueError("tool_boundary_workspace_missing")
@@ -90,16 +292,16 @@ def capture(input, observed, previous=None):
         root = Path(previous["workspace_root"])
         discovered = b"existing-git" if previous["git_backed"] else None
     else:
-        discovered = git(requested, "rev-parse", "--show-toplevel", optional=True)
+        discovered = git(requested, "rev-parse", "--show-toplevel", optional=True, deadline=deadline)
         root = Path(discovered.decode().strip()) if discovered else requested
     common.safe_path(root)
     index, dirty = {}, set()
     if discovered:
-        for record in git(root, "ls-files", "-s", "-z").split(b"\0"):
+        for record in git(root, "ls-files", "-s", "-z", deadline=deadline).split(b"\0"):
             if record:
                 header, name = record.split(b"\t", 1)
                 index[relative(name)] = header.split()[1].decode("ascii")
-        records = [r for r in git(root, "status", "--porcelain=v1", "-z", "--untracked-files=normal").split(b"\0") if r]
+        records = [r for r in git(root, "status", "--porcelain=v1", "-z", "--untracked-files=normal", deadline=deadline).split(b"\0") if r]
         i = 0
         while i < len(records):
             record = records[i]
@@ -110,10 +312,11 @@ def capture(input, observed, previous=None):
                     if i < len(records):
                         dirty.add(relative(records[i]))
             i += 1
-        candidates = sorted({relative(r) for r in git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0") if r})
+        candidates = sorted({relative(r) for r in git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", deadline=deadline).split(b"\0") if r})
     else:
         candidates = []
         for directory, dirs, files in os.walk(root, followlinks=False, onerror=lambda _: (_ for _ in ()).throw(ValueError("tool_boundary_scan_failed"))):
+            remaining(deadline)
             dirs[:] = [d for d in dirs if d not in EXCLUDED and not (Path(directory) / d).is_symlink()]
             for name in files:
                 path = Path(directory) / name
@@ -124,32 +327,55 @@ def capture(input, observed, previous=None):
         candidates.sort()
     if len(candidates) > MAX_FILES:
         raise ValueError("tool_boundary_file_limit")
-    files = {}
-    for name in candidates:
-        path = root / name
-        # Skip symlinks just as the legacy Rust projection does, but never read
-        # through a symlinked ancestor discovered in a tracked Git path.
-        if path.is_symlink():
-            continue
-        common.safe_path(path)
-        if not path.is_file():
-            continue
-        tracked, changed = name in index, name in dirty
-        if discovered and tracked and not changed:
-            value = {"size": 0, "modified_ns": 0, "content_hash": index[name], "line_count": None, "tracked": True, "dirty_before": False}
-        else:
-            value = fingerprint(path)
-            if discovered:
-                hashes = git(root, "hash-object", "--", name).decode("ascii").splitlines()
-                if len(hashes) != 1:
-                    raise ValueError("tool_boundary_git_hash_invalid")
-                # Reject a file changing between byte counting and Git hashing.
-                second = fingerprint(path)
-                if second != value:
-                    raise ValueError("tool_boundary_file_changed_during_scan")
-                value["content_hash"] = hashes[0]
-            value["tracked"], value["dirty_before"] = tracked, changed
-        files[name] = value
+    # The scan instant for the racy rule is taken before any file is examined.
+    scan_ns = time.time_ns()
+    cache = StatCache(cache_dir, "git" if discovered else "sha256", root,
+                      attributes_context(root) if discovered else None)
+    files, pending, verified, complete = {}, [], {root}, False
+    try:
+        for count, name in enumerate(candidates):
+            if count % 512 == 0:
+                remaining(deadline)
+            path = root / name
+            # Skip symlinks just as the legacy Rust projection does, but never read
+            # through a symlinked ancestor discovered in a tracked Git path.
+            info = lstat_or_none(path)
+            if info is not None and stat.S_ISLNK(info.st_mode):
+                continue
+            safe_ancestors(path, verified)
+            if info is None or not stat.S_ISREG(info.st_mode):
+                continue
+            tracked, changed = name in index, name in dirty
+            if discovered and tracked and not changed:
+                files[name] = {"size": 0, "modified_ns": 0, "content_hash": index[name], "line_count": None, "tracked": True, "dirty_before": False}
+                continue
+            hit = None if info.st_mtime_ns > scan_ns - RACY_NS else cache.get(name, stat_key(info))
+            if hit is not None:
+                files[name] = {"size": info.st_size, "modified_ns": max(0, info.st_mtime_ns),
+                               "content_hash": hit[0], "line_count": hit[1],
+                               "tracked": tracked, "dirty_before": changed}
+            elif discovered:
+                files[name] = None  # Filled by its hash batch; keeps the sorted order.
+                pending.append((name, tracked, changed, info.st_size))
+            else:
+                stats = []
+                value = fingerprint(path, stats=stats)
+                value["tracked"], value["dirty_before"] = tracked, changed
+                files[name] = value
+                cache.put(name, stat_key(stats[0]), value["content_hash"], value["line_count"], scan_ns)
+        batch, size = [], 0
+        for name, tracked, changed, length in pending:
+            batch.append((name, tracked, changed))
+            size += length
+            if len(batch) >= HASH_BATCH_FILES or size >= HASH_BATCH_BYTES:
+                measure_batch(root, batch, files, cache, scan_ns, deadline)
+                batch, size = [], 0
+        if batch:
+            measure_batch(root, batch, files, cache, scan_ns, deadline)
+        complete = True
+    finally:
+        # Hashes finished before a budget stop still speed up the next boundary.
+        cache.save(complete)
     return {"tool_event_id": input["tool_event_id"], "agent": input["agent"],
             "provider": input.get("provider"), "model": input.get("model"),
             "session_id": input.get("session_id"), "tool": input.get("tool"),
@@ -157,14 +383,14 @@ def capture(input, observed, previous=None):
             "started_at": observed, "files": files, "git_backed": bool(discovered)}
 
 
-def freeze_numstat(snapshot):
+def freeze_numstat(snapshot, deadline=None):
     if not snapshot["git_backed"]:
         return {}
     # Match the legacy per-path numstat semantics (including deleted/renamed
     # paths), but run only at the real after boundary. Invalid/failed counters
     # remain unavailable; no source/diff is ever stored.
     root = Path(snapshot["workspace_root"])
-    names = git(root, "diff", "--name-only", "-z", "HEAD", optional=True)
+    names = git(root, "diff", "--name-only", "-z", "HEAD", optional=True, deadline=deadline)
     if names is None:
         return {}
     paths = {relative(row) for row in names.split(b"\0") if row}
@@ -172,7 +398,7 @@ def freeze_numstat(snapshot):
         raise ValueError("tool_boundary_file_limit")
     counters = {}
     for name in sorted(paths):
-        raw = git(root, "diff", "--numstat", "HEAD", "--", name, optional=True)
+        raw = git(root, "diff", "--numstat", "HEAD", "--", name, optional=True, deadline=deadline)
         if not raw:
             continue
         parts = raw.splitlines()[0].split(b"\t")
@@ -242,7 +468,7 @@ def absence_inventory(snapshot, observation_id, capture_started_ns):
     return {"version": 1, "directories": sorted(set(directories)), "occupied": sorted(set(occupied))}
 
 
-def retain(phase, input, surface, home, activity_id=None):
+def retain(phase, input, surface, home, activity_id=None, deadline=None):
     if phase not in ("before", "after", "abort") or not isinstance(input, dict) or set(input) - FIELDS:
         raise ValueError("tool_boundary_contract_invalid")
     if any(v is not None and (not isinstance(v, str) or len(v) > 4096 or v.startswith(("{", "[")) or any(ord(c) < 32 for c in v)) for v in input.values()):
@@ -286,9 +512,11 @@ def retain(phase, input, surface, home, activity_id=None):
     snapshot, counters, error = None, {}, None
     try:
         if phase != "abort":
-            snapshot = capture(input, observed, previous)
+            snapshot = capture(input, observed, previous, deadline, cache_dir / "stat-cache")
             if phase == "after":
-                counters = freeze_numstat(snapshot)
+                counters = freeze_numstat(snapshot, deadline)
+    except BudgetExceeded:
+        snapshot, counters, error = None, {}, "tool_boundary_budget_exceeded"
     except (OSError, ValueError, UnicodeError):
         snapshot, counters, error = None, {}, "tool_boundary_measurement_unavailable"
     metadata = {"boundary_version": 1, "phase": phase, "input": input,
@@ -382,10 +610,10 @@ def replay_activity_id(input, call_id):
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def run(phase, input, cli, surface, home):
+def run(phase, input, cli, surface, home, deadline=None):
     call_id = input.pop("_replay_call_id", None) if isinstance(input, dict) else None
     activity_id = replay_activity_id(input, call_id) if isinstance(input, dict) and phase in ("before", "after") else None
-    retained = retain(phase, input, surface, home, activity_id)
+    retained = retain(phase, input, surface, home, activity_id, deadline)
     if retained is None:
         return "paused_by_user"
     _, record = retained
@@ -417,7 +645,9 @@ def main():
         raw = sys.stdin.buffer.read(65537)
         if len(raw) > 65536:
             raise ValueError("producer_payload_too_large")
-        status = run(args.phase, json.loads(raw), args.cli, args.surface, Path(os.environ.get("ATOAXIS_PRODUCER_HOME", str(Path.home()))))
+        input = json.loads(raw)
+        status = run(args.phase, input, args.cli, args.surface, Path(os.environ.get("ATOAXIS_PRODUCER_HOME", str(Path.home()))),
+                     hook_deadline(input))
         if status not in ("cli_durable_observed", "paused_by_user"):
             print("AtoAxis: " + status, file=sys.stderr)
     except Exception:

@@ -78,6 +78,7 @@ if grep -q 'secret command' "$CAPTURE"; then
   echo "privacy failure: failed Claude tool payload reached CLI" >&2
   exit 1
 fi
+
 check_session_hook() {
   local phase="$1"
   : >"$CAPTURE"

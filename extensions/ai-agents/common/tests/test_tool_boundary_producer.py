@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -227,6 +228,133 @@ class BoundaryTests(unittest.TestCase):
                 self.assertEqual(record["metadata"]["phase"], phase)
                 self.assertNotIn("PRIVATE_COMMAND_SENTINEL", text); self.assertNotIn("PRIVATE_RESPONSE_SENTINEL", text)
 
+
+
+class FastScanTests(unittest.TestCase):
+    """Batched hashing and the stat cache must reproduce the original scan exactly."""
+
+    def input(self, root):
+        return {"tool_event_id": "stable-call", "agent": "codex", "session_id": "session",
+                "tool": "shell", "cwd": str(root), "transport": "shell_hook"}
+
+    def repo(self, tmp):
+        root = Path(tmp) / "repo"; root.mkdir()
+        self.git(root, "init", "-q")
+        (root / "tracked.ts").write_text("one\n")
+        self.git(root, "add", "tracked.ts")
+        self.git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+        (root / "tracked.ts").write_text("one\ntwo\n")
+        (root / "untracked.txt").write_text("a\nb\nc")
+        (root / "blob.bin").write_bytes(b"\0" * 70000 + b"tail\n")
+        for name in ("tracked.ts", "untracked.txt", "blob.bin"):
+            self.age(root / name)
+        return root
+
+    def git(self, root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+    def age(self, path, seconds=60):
+        # Older than the racy window, so the stat cache may keep the file.
+        past = time.time() - seconds
+        os.utime(path, (past, past))
+
+    def capture(self, root, cache, deadline=None):
+        return producer.capture(self.input(root), "2026-12-08T00:00:00Z", None, deadline, cache)
+
+    def reference(self, root):
+        # The original per-file algorithm, kept inline as the oracle.
+        snapshot = self.capture(root, None)
+        for name, value in snapshot["files"].items():
+            if value["tracked"] and not value["dirty_before"]:
+                continue
+            expected = self.git(root, "hash-object", "--", name).decode().strip()
+            self.assertEqual(value["content_hash"], expected, name)
+        return snapshot
+
+    def test_cold_and_warm_cache_match_per_file_git_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = self.repo(tmp), Path(tmp) / "cache"
+            reference = self.reference(root)
+            self.assertEqual(reference["files"]["blob.bin"]["line_count"], None)
+            self.assertEqual(reference["files"]["untracked.txt"]["line_count"], 3)
+            self.assertEqual(self.capture(root, cache), reference)
+            with patch.object(producer, "fingerprint", side_effect=AssertionError("cache must serve unchanged files")):
+                self.assertEqual(self.capture(root, cache), reference)
+
+    def test_any_write_invalidates_the_cached_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = self.repo(tmp), Path(tmp) / "cache"
+            self.capture(root, cache)
+            file = root / "untracked.txt"
+            before = os.stat(file)
+            file.write_text("x\ny\nz")  # Same size, then the old mtime restored.
+            os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = self.capture(root, cache)["files"]["untracked.txt"]
+            self.assertEqual(after["content_hash"], self.git(root, "hash-object", "--", "untracked.txt").decode().strip())
+            self.assertEqual(after["modified_ns"], before.st_mtime_ns)
+
+    def test_recently_modified_files_are_never_cached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = self.repo(tmp), Path(tmp) / "cache"
+            (root / "fresh.txt").write_text("new\n")
+            self.capture(root, cache)
+            stored = json.loads(next(cache.glob("*.json")).read_text())["entries"]
+            self.assertNotIn("fresh.txt", stored)
+            self.assertIn("untracked.txt", stored)
+
+    def test_attribute_change_or_corrupt_cache_rehashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = self.repo(tmp), Path(tmp) / "cache"
+            reference = self.capture(root, cache)
+            (root / ".gitattributes").write_text("*.txt text\n")
+            self.age(root / ".gitattributes")
+            calls = []
+            real = producer.fingerprint
+            with patch.object(producer, "fingerprint", side_effect=lambda *a, **k: calls.append(a[0].name) or real(*a, **k)):
+                self.capture(root, cache)
+            self.assertIn("untracked.txt", calls)
+            (root / ".gitattributes").unlink()
+            next(cache.glob("*.json")).write_text("{not json")
+            self.assertEqual(self.capture(root, cache), reference)
+
+    def test_name_with_newline_uses_per_path_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cache = self.repo(tmp), Path(tmp) / "cache"
+            odd = root / "line\nbreak.txt"
+            odd.write_text("odd\n")
+            snapshot = self.capture(root, cache)
+            self.assertEqual(snapshot["files"]["line\nbreak.txt"]["content_hash"],
+                             self.git(root, "hash-object", "--", "line\nbreak.txt").decode().strip())
+
+    def test_budget_applies_only_to_ten_second_hook_hosts(self):
+        for agent in ("claude-code", "gemini-cli"):
+            self.assertEqual(producer.hook_deadline({"agent": agent}), producer.STARTED + producer.BUDGET_SECONDS)
+        for agent in ("codex", "cursor", "kimi-code-cli", None):
+            self.assertIsNone(producer.hook_deadline({"agent": agent}))
+        self.assertIsNone(producer.hook_deadline("not a dict"))
+
+    def test_budget_stop_is_explicit_and_keeps_finished_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, home = self.repo(tmp), Path(tmp)
+            _, record = producer.retain("before", self.input(root), "cli", home, deadline=time.monotonic() - 1)
+            self.assertIsNone(record["metadata"]["snapshot"])
+            self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_budget_exceeded")
+            cache = Path(tmp) / "cache"
+            real, calls = producer.git_hashes, []
+            def stop_second(root_, names, deadline):
+                calls.append(list(names))
+                if len(calls) == 2:
+                    raise producer.BudgetExceeded()
+                return real(root_, names, deadline)
+            with patch.object(producer, "HASH_BATCH_FILES", 1), patch.object(producer, "git_hashes", side_effect=stop_second):
+                with self.assertRaises(producer.BudgetExceeded):
+                    self.capture(root, cache, deadline=time.monotonic() + 60)
+            stored = json.loads(next(cache.glob("*.json")).read_text())["entries"]
+            self.assertEqual(list(stored), calls[0])
+            calls.clear()
+            with patch.object(producer, "git_hashes", side_effect=lambda r, n, d: calls.append(list(n)) or real(r, n, d)):
+                self.capture(root, cache)
+            self.assertEqual(len(calls[0]), 2)  # Only the files the stopped scan never hashed.
 
 if __name__ == "__main__":
     unittest.main()

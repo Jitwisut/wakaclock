@@ -27,8 +27,8 @@
     "common/tests/test_activity_producer.py": "e5f0657124e954690ac975d2f4ee38e57406b0e1d20479452d37cac501063a73",
     "common/tests/test_context_producer.py": "83e8db10b4eff66d290562d47f509eec22fab46cdf7f0da32cc30fa062156ab5",
     "common/tests/test_metadata_producer.py": "9607d42f878b7316a4d59667ca35284b8f77576254246952761dd359d136204a",
-    "common/tests/test_tool_boundary_producer.py": "0bb89bcf81519df72f7fa5f91f0188a967a7e7a11c9f24a6edcb261aa4e198b4",
-    "common/tool-boundary-producer.py": "5b41d64bd6f6d54d19bc71ddfd0f0023a57afa1203a97d93fb9813fc094f4299",
+    "common/tests/test_tool_boundary_producer.py": "dc009e5d4a839e7d0f966730dcb85247c8e0638096b8eeaef653e6cf3d3c247c",
+    "common/tool-boundary-producer.py": "ab5d10357a43be05e35dcdec1387fe7cde99ec83c05aadebe63bfe13bb6c46e6",
     "common/tool-event-id.sh": "c69572798dd6b29e0fa806c3bf4ecf9f297c1694b244bbd70a13e22241310d49",
     "cursor/README.md": "2ce90249474816752af0c168354f1d38f8b2f53dcf3157efaefe121e0baa15f2",
     "cursor/hooks/hooks.json": "a9bb1edba8e4b3440fa7e3166188f9f857607cf4259bddc172608083553b9e48",
@@ -68,15 +68,16 @@
     "kimi-code/tests/hooks.test.sh": "c09fc9cfc6a29223ac640391d46bbd8f4145ccca1a1b629297c859a1b8e23d6f",
     "opencode/src/plugin.ts": "78a2608f1154b918890c186cd8d6b4d16bba24e0a6c750ecd34ceb69dcb42c67",
     "opencode/test/plugin.test.ts": "3d3d8427ea0edf83aa98ae308e91ebfb5964ada6ad60a39ef6205e64a96f53e7",
-    "plugins/atoaxis-heartbeat/.claude-plugin/plugin.json": "ad2ae14214bae6d7fe063dc362309a0df3dec8b3a754f3b130ceefdbea73ac06",
+    "plugins/atoaxis-heartbeat/.claude-plugin/plugin.json": "5a5d44c6723bcd30670c2341bde846cc79374763881f8247ccc90a08c1abb00d",
     "plugins/atoaxis-heartbeat/common/activity-producer.py": "26db4cc32637f12a47491090beebf859a5204d961bf6abe0d3b7c8baef4175cb",
     "plugins/atoaxis-heartbeat/common/context-producer.py": "9b7008125105cd95c9530f5451cd9c3f5469a936c99770bd43306f7d29e65f82",
     "plugins/atoaxis-heartbeat/common/emit-event.sh": "966cdc164393b790ee51152f965c588ef60d4840a1101598836ae2a2dbfd7d86",
     "plugins/atoaxis-heartbeat/common/metadata-producer.py": "2263e1e52efe52e56a90839268d76ed4548443aae68935e1d6b8158c63b67228",
     "plugins/atoaxis-heartbeat/common/session-event.sh": "2517fda0fb6f4dae188109f88d316c4be430e3d3a4f728e6b5e04069e22ada4a",
-    "plugins/atoaxis-heartbeat/common/tool-boundary-producer.py": "5b41d64bd6f6d54d19bc71ddfd0f0023a57afa1203a97d93fb9813fc094f4299",
+    "plugins/atoaxis-heartbeat/common/tool-boundary-producer.py": "ab5d10357a43be05e35dcdec1387fe7cde99ec83c05aadebe63bfe13bb6c46e6",
     "plugins/atoaxis-heartbeat/common/tool-event-id.sh": "c69572798dd6b29e0fa806c3bf4ecf9f297c1694b244bbd70a13e22241310d49",
-    "plugins/atoaxis-heartbeat/hooks/hooks.json": "12de9b599df61ea049669cb0918e3d60549675a86ce428c1feb76c2012aa357f",
+    "plugins/atoaxis-heartbeat/hooks/hooks.json": "d65333292dbee5075c3903ba20db04bcbb24f79fdde64bf5e1919a93a94ad894",
+    "plugins/atoaxis-heartbeat/scripts/anchor.sh": "94935d1d376757aeff9c7e0e9bdac5c3441c443dc1c33b3c29fea05e2a495035",
     "plugins/atoaxis-heartbeat/scripts/authorship-fingerprint.py": "23d9459d8ce0dc5ae4b76737c84436ce9cdf503a7221b8cd09b65ab978d8318f",
     "plugins/atoaxis-heartbeat/scripts/git-sweep-after.sh": "91265bfe1bed68b01d6fb8897262d3b89485dbda76eb4fc3f7f5291b421d453a",
     "plugins/atoaxis-heartbeat/scripts/git-sweep-before.sh": "3dd4dd044c15de40da1018f6df5a0f39af3f0054f6daea38c36c0a541c68e4a7",
@@ -85,7 +86,7 @@
     "plugins/atoaxis-heartbeat/scripts/session-end.sh": "f6193f78757217442b7ecf818c581869d8edea831f6bf47b657837f98a8d747b",
     "plugins/atoaxis-heartbeat/scripts/session-start.sh": "8af2443b68675798e9054277a6a19f652097653e3586e5672eee6b0a60d4e8fb",
     "plugins/atoaxis-heartbeat/scripts/tool-abort.sh": "daca9bf4176c727367311ed0ad891bcc7b3131b47e767dc6ccb8f27118f747dd",
-    "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "0166698084412e0a2fc0fde8f0da5d25a4262249b32ed738c3b414b1de0afde6"
+    "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "40aa515f747ee8a6dc8fffd17c545ef32cd2aa1caf6350e5e0d498f58f3dfa30"
   },
-  "digest": "ea01e6df9a564add3739687497cf95d2541c56b7a7cfa8024b6fb1e8154ffa48"
+  "digest": "de2ec97702f53a598e0270a33792a95655f4f9ba1237361e610eb33222cc7942"
 }

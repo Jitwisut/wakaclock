@@ -24,3 +24,27 @@ creating a worktree, changing compiler flags or cleaning generated files.
 - Never remove a whole worktree without preserving its work and checking ownership.
 
 The full policy and the 441 GiB incident are recorded in the storage context.
+
+## AI hooks (ChatGPT/Codex, Claude Code, Antigravity) — owner rule recorded 2026-12-08
+
+Read [.context/extensions/ai-hooks-safety.md](.context/extensions/ai-hooks-safety.md)
+(together with [.context/heartbeat-safety.md](.context/heartbeat-safety.md)) before
+editing hooks, parsers, or transcript sync paths for AI agents.
+
+- **Non-regression across all 3 core agents:** hooks and detection for **ChatGPT/Codex
+  (`codex`)**, **Claude Code (`claude-code`)**, and **Antigravity (`antigravity`)** must
+  all keep working as before — editing one must never break, drop, or double-count
+  another.
+- Keep hooks working with each real host contract (for Antigravity: `~/.gemini/config/hooks.json`
+  under `"atoaxis-native-activity"`, grouped `PostToolUse` with `matcher`, flat
+  `PostInvocation`/`Stop`, no `PreToolUse`, `{}`-only stdout, macOS `/usr/bin/python3`
+  3.9+ compatibility, JSON-decoded `tool_calls[].args`, cross-surface `.gemini/`
+  artifact filtering, and bounded live sync in `capture_service.rs`).
+- If host behavior changes and the documented pattern stops working, inspect the real
+  local host contract/schema and implement a working alternative within the repo's
+  privacy and [.context/heartbeat-safety.md](.context/heartbeat-safety.md) approval rules —
+  never leave tracking silently broken.
+- Before closing any task that edits these hooks or AI tracking features, verify that
+  all 3 agents (`codex`, `claude-code`, `antigravity`) still detect properly end-to-end
+  (unit/conformance tests + clippy + live hook smoke test + live transcript sync +
+  ClickHouse/server readback) and report actual results.
