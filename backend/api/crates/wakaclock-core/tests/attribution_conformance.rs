@@ -131,11 +131,11 @@ fn shared_decision_fixture_matches_rust_resolver() {
 /// pins the current state so it cannot change as a side effect.
 #[test]
 fn batch_2c_agents_keep_their_edit_heartbeat_gate() {
-    for agent in ["claude-code", "codex"] {
+    for agent in ["claude-code", "codex", "antigravity"] {
         assert!(emits_edit_heartbeats(agent), "{agent} sends verified edits");
         assert!(is_known_agent_id(agent), "{agent}");
     }
-    for agent in ["copilot", "opencode", "antigravity"] {
+    for agent in ["copilot", "opencode"] {
         assert!(
             !emits_edit_heartbeats(agent),
             "{agent} stays usage-only / dry-run"

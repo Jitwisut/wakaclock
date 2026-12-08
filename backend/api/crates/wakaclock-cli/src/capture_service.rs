@@ -823,6 +823,10 @@ async fn run_inner(
             let deadline = (std::time::Instant::now() + Duration::from_millis(150))
                 .min(began + Duration::from_secs(10));
             crate::producer_tool_boundary::drain_replay_bindings(&api, deadline);
+            let sync_budget = Duration::from_secs(10)
+                .saturating_sub(began.elapsed())
+                .min(Duration::from_secs(2));
+            crate::run_bounded_agent_sync(&config, &api, "antigravity", sync_budget).await;
         }
         let pending = store
             .as_ref()
