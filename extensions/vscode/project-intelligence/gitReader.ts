@@ -49,6 +49,7 @@ export interface GitSources {
   readonly files: ReadonlyMap<string, string>;
   readonly paths: ReadonlySet<string>;
   readonly skipped: number;
+  readonly occupied?: ReadonlySet<string>;
 }
 
 export function isSourcePath(path: string, extensions: readonly string[]): boolean {
@@ -187,6 +188,60 @@ export class LocalGitReader {
     return checkedId(raw.toString("ascii").trim());
   }
 
+  async commitTime(commit: string, signal: AbortSignal): Promise<number> {
+    const raw = await localGit(this.root, ["show", "--no-patch", "--format=%ct", checkedId(commit)], signal, 64);
+    const time = Number(raw.toString("ascii").trim());
+    if (!Number.isSafeInteger(time) || time < 28 * 86_400 || time > Date.now() / 1000 + 86_400) {
+      throw new GitReadError("incomplete", "The base commit has no usable baseline date.");
+    }
+    return time;
+  }
+
+  async firstParentTipAt(commit: string, cutoff: number, signal: AbortSignal): Promise<string | undefined> {
+    const raw = await localGit(this.root, [
+      "rev-list", "--first-parent", "--max-count=1",
+      "--until=" + new Date(cutoff * 1000).toISOString(), checkedId(commit)
+    ], signal, 128);
+    const value = raw.toString("ascii").trim();
+    return value ? checkedId(value) : undefined;
+  }
+
+  async currentBranch(signal: AbortSignal): Promise<string> {
+    const ref = (await localGit(this.root, ["symbolic-ref", "--quiet", "HEAD"], signal, 1024))
+      .toString("utf8").trim();
+    if (!ref.startsWith("refs/heads/")) throw new GitReadError("unavailable", "Open a local branch.");
+    return ref;
+  }
+
+  async provesAncestor(base: string, head: string, signal: AbortSignal): Promise<boolean> {
+    try {
+      await localGit(this.root, ["merge-base", "--is-ancestor", checkedId(base), checkedId(head)], signal);
+      return true;
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+  }
+
+  async regularTreeBlob(revision: string, path: string, signal: AbortSignal): Promise<BlobRef | null> {
+    if (path.split("/").some(part => !part || part === "." || part === "..") || /[\x00-\x1f\x7f\\]/.test(path)) {
+      throw new GitReadError("unavailable", "Invalid source path.");
+    }
+    const raw = await localGit(this.root, [
+      "--literal-pathspecs", "ls-tree", "--full-tree", "-z", checkedId(revision), "--", path
+    ], signal, 8192);
+    const items = nulFields(raw);
+    if (!items.length) return null;
+    const tab = items[0].indexOf(9);
+    const header = items[0].toString("ascii", 0, tab).split(" ");
+    const actualPath = items[0].subarray(tab + 1);
+    if (items.length !== 1 || tab < 0 || !/^(100644|100755)$/.test(header[0]) ||
+        header[1] !== "blob" || !actualPath.equals(Buffer.from(path))) {
+      throw new GitReadError("unavailable", "The source path has no regular Git blob.");
+    }
+    return { id: checkedId(header[2]), mode: header[0], path, pathBytesBase64: actualPath.toString("base64") };
+  }
+
   async parents(commit: string, signal?: AbortSignal): Promise<string[]> {
     // Read the actual commit headers. Shallow history can hide parents from git log.
     const raw = await localGit(this.root, ["cat-file", "commit", checkedId(commit)], signal, previewBytes);
@@ -270,12 +325,13 @@ export class LocalGitReader {
     return this.preview(blob, signal);
   }
 
-  async readSources(revision: string, extensions: readonly string[], signal: AbortSignal): Promise<GitSources> {
+  async readSources(revision: string, extensions: readonly string[], signal: AbortSignal, includeOccupied = false): Promise<GitSources> {
     const maxFiles = 1_000;
     const maxFileBytes = 256 * 1024;
     const maxBytes = 8 * 1024 * 1024;
-    const tree = await localGit(this.root, ["ls-tree", "-rlz", "--full-tree", checkedId(revision), "--"], signal);
+    const tree = await localGit(this.root, ["ls-tree", includeOccupied ? "-rtlz" : "-rlz", "--full-tree", checkedId(revision), "--"], signal);
     const paths = new Set<string>();
+    const occupied = includeOccupied ? new Set<string>() : undefined;
     const selected: { path: string; id: string; size: number }[] = [];
     let bytes = 0;
     let skipped = 0;
@@ -284,8 +340,9 @@ export class LocalGitReader {
       const tab = entry.indexOf(9);
       if (tab < 0) throw new GitReadError("incomplete", "Incomplete Git source list.");
       const header = entry.toString("ascii", 0, tab);
-      if (!/^(100644|100755) /.test(header)) continue;
       const rawPath = entry.subarray(tab + 1);
+      occupied?.add(rawPath.toString("utf8") + (header.startsWith("040000 tree ") ? "/" : ""));
+      if (!/^(100644|100755) /.test(header)) continue;
       if (!isSourcePath(rawPath.toString("utf8"), extensions)) continue;
       let path: string;
       try {
@@ -308,7 +365,7 @@ export class LocalGitReader {
     }
 
     const files = new Map<string, string>();
-    if (!selected.length) return { files, paths, skipped };
+    if (!selected.length) return { files, paths, skipped, occupied };
     const blobs = await localGit(this.root, ["cat-file", "--batch"], signal,
       maxBytes + maxFiles * 128, selected.map(entry => entry.id + "\n").join(""));
     let offset = 0;
@@ -337,6 +394,6 @@ export class LocalGitReader {
       }
     }
     if (offset !== blobs.length) throw new GitReadError("incomplete", "Unexpected data after Git source blobs.");
-    return { files, paths, skipped };
+    return { files, paths, skipped, occupied };
   }
 }

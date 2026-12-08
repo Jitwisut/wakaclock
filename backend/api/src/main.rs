@@ -128,6 +128,10 @@ async fn main() -> Result<()> {
     }
     drop(migration_guard);
 
+    if let Some(postgres) = app_state.postgres.clone() {
+        tokio::spawn(wakaclock_server::services::project_intelligence::maintain_replay_shares(postgres));
+    }
+
     // Background jobs are handled by the dedicated `job-worker` process. The API only
     // writes PostgreSQL job/outbox rows, so a worker restart never loses an accepted job
     // and an API replica does not compete with workers for RabbitMQ consumer slots.

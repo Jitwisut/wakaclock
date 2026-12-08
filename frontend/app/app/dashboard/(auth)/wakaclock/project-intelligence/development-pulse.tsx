@@ -2,17 +2,20 @@
 
 import { useState } from 'react';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { QueryState } from '@/components/wakaclock/query-state';
+import type { ReplayEvent } from '@/lib/wakaclock/analytics';
+import { getReplay } from '@/lib/wakaclock/endpoints';
 import { listOrganizations } from '@/lib/wakaclock/endpoints-v2';
 import { formatDurationShort } from '@/lib/wakaclock/format';
 import { getReplayEvents } from '@/lib/wakaclock/github-endpoints';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { eventsForProject, replayEventLabel } from '@/lib/wakaclock/replay';
-
-import type { ReplayEvent } from '@/lib/wakaclock/analytics';
+import { getWorkSession, sessionKeys } from '@/lib/wakaclock/work-sessions';
+import type { SessionSummary } from '@/lib/wakaclock/work-sessions';
 
 const OUTCOME_LIMIT = 10;
 
@@ -30,6 +33,8 @@ export function DevelopmentPulse({
   activitySeconds,
   end,
   project,
+  receipts,
+  receiptHref,
   start,
   timezone,
   userId,
@@ -37,6 +42,8 @@ export function DevelopmentPulse({
   activitySeconds?: number;
   end: string;
   project?: string;
+  receiptHref: (id: string) => string;
+  receipts: SessionSummary[];
   start: string;
   timezone: string;
   userId: string;
@@ -57,7 +64,22 @@ export function DevelopmentPulse({
     retry: false,
     staleTime: 60_000,
   });
-  const events = eventsForProject(outcomes.data?.events ?? [], project);
+  const activity = useQuery({
+    queryKey: wakaclockKeys.replay(userId, start, end, timezone, project),
+    queryFn: () => getReplay({ start, end, timezone, project_id: project }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const recent = receipts.slice(0, 3);
+  const details = useQueries({
+    queries: recent.map(({ id: receiptId }) => ({
+      queryKey: sessionKeys.detail(userId, receiptId),
+      queryFn: () => getWorkSession(receiptId),
+      retry: false,
+    })),
+  });
+  const duration = activity.isError ? undefined : activity.data?.summary;
+  const events = eventsForProject(outcomes.isError ? [] : (outcomes.data?.events ?? []), project);
   const latest = [...events].sort((a, b) => b.at - a.at).slice(0, OUTCOME_LIMIT);
   const date = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
@@ -65,11 +87,12 @@ export function DevelopmentPulse({
     timeZone: timezone,
   });
   const identityRequired = outcomes.data?.status === 'identity_required';
-  const emptyDescription = identityRequired
-    ? 'Connect your GitHub identity in Teams to see your pull requests.'
-    : !organization
-      ? 'GitHub outcomes require an organization with a linked repository.'
-      : 'No confirmed GitHub outcomes match the selected project and period.';
+  let emptyDescription = 'No confirmed GitHub outcomes match the selected project and period.';
+  if (identityRequired) {
+    emptyDescription = 'Connect your GitHub identity in Teams to see your pull requests.';
+  } else if (!organization) {
+    emptyDescription = 'GitHub outcomes require an organization with a linked repository.';
+  }
 
   return (
     <div className="space-y-4">
@@ -99,13 +122,41 @@ export function DevelopmentPulse({
             <dd>
               {activitySeconds === undefined ? 'Unavailable' : formatDurationShort(activitySeconds)}
             </dd>
+            <dt>Human-attributed activity</dt>
+            <dd>{duration ? formatDurationShort(duration.human_seconds) : 'Unavailable'}</dd>
+            <dt>AI-attributed activity</dt>
+            <dd>{duration ? formatDurationShort(duration.ai_seconds) : 'Unavailable'}</dd>
           </dl>
+          {activity.isError && <p role="status">Replay activity totals could not be refreshed.</p>}
+          {recent.length > 0 && (
+            <section className="space-y-2 text-sm">
+              <h2 className="font-medium">Observed execution in recent receipts</h2>
+              <ul className="divide-y">
+                {recent.map((receipt, index) => {
+                  const detail = details[index];
+                  const seconds = detail?.isError
+                    ? null
+                    : detail?.data?.time.agent_execution_seconds;
+                  let label = seconds == null ? 'Unavailable' : formatDurationShort(seconds);
+                  if (detail?.isLoading) label = 'Loading…';
+                  return (
+                    <li className="flex justify-between gap-2 py-1" key={receipt.id}>
+                      <Link className="underline" href={receiptHref(receipt.id)}>
+                        {receipt.agent} receipt
+                      </Link>
+                      <span>{label}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           <h2 className="text-sm font-medium">Confirmed pull requests and CI</h2>
           <QueryState
             emptyDescription={emptyDescription}
             emptyTitle="No confirmed outcomes"
             error={organizations.error ?? outcomes.error}
-            isEmpty={identityRequired || !latest.length}
+            isEmpty={identityRequired || latest.length === 0}
             isLoading={organizations.isLoading || outcomes.isLoading}
           >
             <ul aria-label="Confirmed GitHub outcomes" className="divide-y">
@@ -174,14 +225,17 @@ function RiskRadar({
         <CardTitle>Risk Radar</CardTitle>
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
-        <p className="text-muted-foreground">CI failure rule v1 · {period}</p>
+        <p className="text-muted-foreground">Confirmed CI failure · rule v1 · {period}</p>
         {!available ? (
           <p>Coverage unavailable for this selection.</p>
         ) : (
           <>
-            <p>{failures.length} confirmed failing CI checks in the selected period.</p>
+            <p>
+              {failures.length > 0 ? 'Needs attention' : 'No confirmed failures'} ·{' '}
+              {failures.length} checks
+            </p>
             {Boolean(incomplete) && <p>{incomplete} pull requests are still syncing.</p>}
-            <ul className="max-h-48 divide-y overflow-auto" aria-label="CI failure evidence">
+            <ul aria-label="CI failure evidence" className="max-h-48 divide-y overflow-auto">
               {failures.map((event) => {
                 const href = githubHref(event.url);
                 return (
@@ -201,6 +255,12 @@ function RiskRadar({
             </ul>
           </>
         )}
+        <a
+          className="inline-block underline"
+          href="vscode://atoaxis.atoaxis-vscode/project-intelligence/impact"
+        >
+          Review dependency and change concentration signals in VS Code
+        </a>
       </CardContent>
     </Card>
   );

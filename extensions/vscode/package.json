@@ -92,6 +92,10 @@
         "title": "AtoAxis: Open Revision Diff"
       },
       {
+        "command": "wakaclock.projectIntelligence.reviewRetention",
+        "title": "AtoAxis: Review Retained Changes"
+      },
+      {
         "command": "wakaclock.projectIntelligence.openChangeImpact",
         "title": "AtoAxis: Preview Change Impact"
       },

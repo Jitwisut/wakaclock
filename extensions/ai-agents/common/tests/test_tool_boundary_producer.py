@@ -83,18 +83,53 @@ class BoundaryTests(unittest.TestCase):
                 (home / ".wakaclock/native-producer-spool").rglob("*.json")
             )]
             refs = {json.loads(p.read_text())["observation_id"]: json.loads(p.read_text())
-                    for p in (home / ".wakaclock/replay-boundary-bindings").rglob("*.json")}
+                    for p in (home / ".wakaclock/replay-boundary-bindings-v2").rglob("*.json")}
             self.assertEqual(len(refs), 2)
+            self.assertFalse((home / ".wakaclock/replay-boundary-bindings").exists())
             expected = producer.replay_activity_id(self.input(root), "native-fixture-call")
             for record in records:
                 self.assertNotIn("_replay_call_id", record["metadata"]["input"])
                 self.assertEqual(record["metadata"]["boundary_version"], 1)
-                self.assertEqual(refs[record["observation_id"]], {
+                reference = refs[record["observation_id"]].copy()
+                proof = reference.pop("absence")
+                self.assertEqual(proof["version"], 1)
+                self.assertNotIn("a.ts", json.dumps(proof))
+                self.assertEqual(reference, {
                     "scope_id": record["scope_id"],
                     "observation_id": record["observation_id"],
                     "payload_hash": record["payload_hash"],
                     "activity_id": expected,
                 })
+
+    def test_absence_inventory_includes_ignored_symlinks_and_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".gitignore").write_text("private\n")
+            (root / "private").write_text("secret")
+            (root / "Alias").symlink_to("missing")
+            (root / "sub").mkdir()
+            snapshot = {"workspace_root": str(root), "files": {"sub/file.rs": {}}}
+            proof = producer.absence_inventory(snapshot, "fixture", producer.time.time_ns())
+            self.assertEqual(producer.absence_inventory(snapshot, "fixture", 0)["directories"], [])
+            def digest(path):
+                return producer.hashlib.sha256(("fixture\0" + path).encode()).hexdigest()
+            self.assertEqual(proof["directories"], sorted([digest(""), digest("sub")]))
+            for name in ("private", "alias", "sub", ".gitignore"):
+                self.assertIn(digest(name), proof["occupied"])
+            self.assertNotIn(digest("sub/new.rs"), proof["occupied"])
+            self.assertNotIn("secret", json.dumps(proof))
+            self.assertNotIn("private", json.dumps(proof))
+
+    def test_incomplete_directory_never_certifies_absence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot = {"workspace_root": str(root), "files": {}}
+            (root / "nonascii-ü").touch()
+            self.assertEqual(producer.absence_inventory(snapshot, "fixture", producer.time.time_ns())["directories"], [])
+            (root / "nonascii-ü").unlink()
+            for n in range(1025):
+                (root / str(n)).touch()
+            self.assertEqual(producer.absence_inventory(snapshot, "fixture", producer.time.time_ns())["directories"], [])
 
     def test_cli_cannot_be_invoked_before_durable_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:

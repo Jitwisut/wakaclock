@@ -2,9 +2,14 @@ use super::{envelope, work_sessions, ApiError, V2Envelope};
 use crate::{
     infrastructure::{app::AppState, postgres::PostgresClient},
     middleware::auth,
-    model::project_intelligence::{DecisionInput, ReceiptCitation},
+    model::project_intelligence::{
+        AnnotationKind, DecisionInput, ReceiptAnnotation, ReceiptCitation,
+    },
     repository::project_intelligence as repository,
-    services::project_intelligence::{digest, replay_sharing_generation, replay_token_hash},
+    services::project_intelligence::{
+        annotation_available, annotation_value, digest, is_digest, replay_sharing_generation,
+        replay_token_hash,
+    },
 };
 use axum::{
     extract::{Path, Query, State},
@@ -33,6 +38,12 @@ pub(super) fn router() -> Router<Arc<AppState>> {
         .route(
             "/me/projects/:project/intelligence/replay/:receipt",
             get(replay_preview),
+        )
+        .route(
+            "/me/projects/:project/intelligence/replay/:receipt/annotations/:kind",
+            get(get_annotation)
+                .put(put_annotation)
+                .delete(delete_annotation),
         )
         .route(
             "/me/projects/:project/intelligence/shares",
@@ -209,8 +220,150 @@ async fn replay_preview(
     response(json!({
         "citation": ReceiptCitation { receipt_id: receipt, evidence_revision: revision },
         "preview_id": preview_id, "snapshot": snapshot, "decisions": matching,
-        "sharing_available": replay_sharing_generation().is_some()
+        "sharing_available": replay_sharing_generation().is_some(),
+        "annotation_features": {
+            "story_notes": annotation_available(AnnotationKind::Story),
+            "efficiency": annotation_available(AnnotationKind::Assessment),
+        }
     }))
+}
+
+type AnnotationResponse = Result<(HeaderMap, Json<V2Envelope<ReceiptAnnotation>>), ApiError>;
+
+fn annotation_response(annotation: ReceiptAnnotation) -> AnnotationResponse {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    Ok((headers, Json(envelope(annotation, "UTC", None))))
+}
+
+#[derive(Deserialize)]
+struct AnnotationQuery {
+    evidence_revision: String,
+}
+
+#[derive(Deserialize)]
+struct AnnotationWithdrawal {
+    evidence_revision: String,
+    revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnotationInput {
+    evidence_revision: String,
+    revision: i64,
+    value: Value,
+}
+
+fn annotation_citation(
+    receipt_id: String,
+    evidence_revision: String,
+) -> Result<ReceiptCitation, ApiError> {
+    if !is_digest(&receipt_id) || !is_digest(&evidence_revision) {
+        return Err(ApiError::bad_request("Invalid receipt revision."));
+    }
+    Ok(ReceiptCitation {
+        receipt_id,
+        evidence_revision,
+    })
+}
+
+async fn confirm_annotation_scope(
+    state: &AppState,
+    user: Uuid,
+    project: Uuid,
+    citation: &ReceiptCitation,
+) -> Result<(), ApiError> {
+    work_sessions::project_snapshot(
+        state,
+        user,
+        project,
+        &citation.receipt_id,
+        Some(&citation.evidence_revision),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn get_annotation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((project, receipt, kind)): Path<(Uuid, String, AnnotationKind)>,
+    Query(query): Query<AnnotationQuery>,
+) -> AnnotationResponse {
+    let (user, store) = project_scope(&state, &headers, project).await?;
+    if !annotation_available(kind) {
+        return Err(ApiError::service_unavailable(
+            "This receipt annotation is unavailable.",
+        ));
+    }
+    let citation = annotation_citation(receipt, query.evidence_revision)?;
+    confirm_annotation_scope(&state, user, project, &citation).await?;
+    let annotation = repository::read_annotation(store, user, project, &citation, kind)
+        .await
+        .map_err(ApiError::internal)?;
+    if annotation.value.is_some() {
+        owned_project(&state, user, project).await?;
+        confirm_annotation_scope(&state, user, project, &citation).await?;
+    }
+    annotation_response(annotation)
+}
+
+async fn put_annotation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((project, receipt, kind)): Path<(Uuid, String, AnnotationKind)>,
+    Json(input): Json<AnnotationInput>,
+) -> AnnotationResponse {
+    let (user, store) = project_scope(&state, &headers, project).await?;
+    if !annotation_available(kind) {
+        return Err(ApiError::service_unavailable(
+            "This receipt annotation is unavailable.",
+        ));
+    }
+    let citation = annotation_citation(receipt, input.evidence_revision)?;
+    let value = annotation_value(kind, input.value, chrono::Utc::now())
+        .filter(|_| input.revision >= 0)
+        .ok_or_else(|| ApiError::bad_request("Invalid receipt annotation."))?;
+    confirm_annotation_scope(&state, user, project, &citation).await?;
+    let annotation = repository::update_annotation(
+        store,
+        user,
+        project,
+        &citation,
+        kind,
+        input.revision,
+        Some(&value),
+    )
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::conflict("Annotation changed. Reload the receipt."))?;
+    owned_project(&state, user, project).await?;
+    confirm_annotation_scope(&state, user, project, &citation).await?;
+    annotation_response(annotation)
+}
+
+async fn delete_annotation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((project, receipt, kind)): Path<(Uuid, String, AnnotationKind)>,
+    Query(query): Query<AnnotationWithdrawal>,
+) -> AnnotationResponse {
+    let (user, store) = project_scope(&state, &headers, project).await?;
+    let citation = annotation_citation(receipt, query.evidence_revision)?;
+    if query.revision < 1 {
+        return Err(ApiError::bad_request("Invalid annotation revision."));
+    }
+    // The owner can withdraw a note even after this evidence revision was corrected.
+    let annotation =
+        repository::update_annotation(store, user, project, &citation, kind, query.revision, None)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::conflict("Annotation changed. Reload the receipt."))?;
+    annotation_response(annotation)
 }
 
 #[derive(Deserialize)]

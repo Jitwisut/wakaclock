@@ -61,3 +61,52 @@ pub struct StoredReplayShare {
     pub snapshot: ReplaySnapshot,
     pub created_at: DateTime<Utc>,
 }
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationKind {
+    Story,
+    Assessment,
+    Retention,
+}
+
+impl AnnotationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Story => "story",
+            Self::Assessment => "assessment",
+            Self::Retention => "retention",
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub struct ReceiptAnnotation {
+    pub revision: i64,
+    pub value: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptAssessment {
+    pub intervened: Option<bool>,
+    pub reworked: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionObservation {
+    pub enrolled_at: DateTime<Utc>,
+    pub observed_at: DateTime<Utc>,
+    pub horizon_days: u8,
+    pub retained: u32,
+    pub changed: u32,
+    pub unknown: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionReport {
+    pub day_7: Option<RetentionObservation>,
+    pub day_30: Option<RetentionObservation>,
+}
