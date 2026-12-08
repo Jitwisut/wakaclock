@@ -49,6 +49,7 @@ use crate::model::report::{CreateReportScheduleRequest, ReportSchedule};
 mod agent_universe;
 mod copilot_reports;
 mod heartbeat_readback;
+pub(crate) mod project_intelligence;
 mod team_actions;
 mod team_comparison;
 mod team_github;
@@ -737,6 +738,7 @@ pub fn router(app_state: Arc<AppState>) -> Router {
         .route("/me/work-sessions/:id", get(work_sessions::detail))
         .route("/me/work-sessions/:id/evidence", get(work_sessions::evidence))
         .route("/me/work-sessions/:id/outcome", put(work_sessions::set_outcome).delete(work_sessions::clear_outcome))
+        .merge(project_intelligence::router())
         .with_state(app_state)
 }
 

@@ -50,9 +50,10 @@ jq -cn \
   --arg provider "$PROVIDER" \
   --arg model "$AI_MODEL" \
   --arg session_id "$SESSION_ID" \
+  --arg call_id "$CALL_ID" \
   --arg tool "$TOOL_NAME" \
   --arg cwd "$CWD" \
-  '{tool_event_id:$tool_event_id,agent:$agent,provider:(if $provider=="" then null else $provider end),model:(if $model=="" then null else $model end),session_id:(if $session_id=="" then null else $session_id end),tool:(if $tool=="" then null else $tool end),transport:"shell_hook",cwd:$cwd}' \
+  '{tool_event_id:$tool_event_id,agent:$agent,provider:(if $provider=="" then null else $provider end),model:(if $model=="" then null else $model end),session_id:(if $session_id=="" then null else $session_id end),tool:(if $tool=="" then null else $tool end),transport:"shell_hook",cwd:$cwd,_replay_call_id:$call_id}' \
   | python3 "$PRODUCER" --phase after --cli "$WAKACLOCK_BIN" --surface "${WAKACLOCK_PRODUCER_SURFACE:-cli}" || exit 1
 
 # Claude Code has a transcript parser; reconcile it after each completed tool

@@ -84,6 +84,8 @@ export const sessionKeys = {
     ['wakaclock', user, 'work-session', id, 'evidence', revision] as const,
   replay: (user: string, id: string, revision: string) =>
     ['wakaclock', user, 'work-session', id, 'evidence', revision, 'asc'] as const,
+  overview: (user: string, filters: SessionFilters) =>
+    ['wakaclock', user, 'work-sessions', 'overview', filters] as const,
   list: (user: string, filters: SessionFilters) =>
     ['wakaclock', user, 'work-sessions', filters] as const,
 };

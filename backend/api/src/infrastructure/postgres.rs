@@ -445,6 +445,10 @@ impl PostgresClient {
                 "Auth and diagnostics hardening",
                 include_str!("../../migrations/postgres/065_auth_diagnostics_hardening.sql"),
             ),
+            (
+                "Project Intelligence decisions and replay shares",
+                include_str!("../../migrations/postgres/066_project_intelligence.sql"),
+            ),
         ] {
             client
                 .batch_execute(sql)

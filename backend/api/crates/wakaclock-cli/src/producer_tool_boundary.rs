@@ -10,6 +10,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
+    fs,
+    io::Read,
     path::{Component, Path},
     time::{Duration, Instant},
 };
@@ -152,6 +154,310 @@ fn pair_id(o: &Observation, boundary: &ToolBoundary) -> String {
         "{:x}",
         Sha256::digest(serde_json::to_vec(&identity).expect("identity JSON"))
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayBinding {
+    scope_id: String,
+    observation_id: uuid::Uuid,
+    payload_hash: String,
+    activity_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReplayRequest {
+    receipt_id: String,
+    event_id: String,
+    evidence_revision: String,
+    revision: u32,
+}
+
+fn hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn replay_error(reason: &'static str) -> AppError {
+    AppError::Validation(reason.into())
+}
+
+fn operation_reference(session: &str, activity_id: &str, agent: &str) -> String {
+    // Activity markers use the agent as the entity in the canonical repair reference.
+    let material = format!(
+        "{}:{session}{}:{activity_id}{}:{agent}",
+        session.len(),
+        activity_id.len(),
+        agent.len()
+    );
+    format!("{:x}", Sha256::digest(material.as_bytes()))
+}
+
+fn bind_replay(
+    store: &BrokerStore,
+    scope: &str,
+    observation: Observation,
+    activity_id: &str,
+) -> Result<(), AppError> {
+    let boundary = validate(&observation).map_err(replay_error)?;
+    let agent = observation.adapter_id.as_str();
+    if !matches!(agent, "codex" | "claude-code")
+        || boundary.input.transport.as_deref() != Some("shell_hook")
+        || !boundary
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.git_backed)
+    {
+        return Err(replay_error("replay_boundary_unavailable"));
+    }
+    let native_session = boundary
+        .input
+        .session_id
+        .as_deref()
+        .ok_or_else(|| replay_error("replay_boundary_unavailable"))?;
+    let device = BrokerStore::replay_collector_id()?;
+    let session = wakaclock_core::ai::usage::scoped_session_id(&device, agent, native_session);
+    store.bind_replay_boundary_ref(
+        scope,
+        &observation.observation_id,
+        &operation_reference(&session, activity_id, agent),
+        observation
+            .observed_at
+            .timestamp()
+            .saturating_add(30 * 86_400),
+    )
+}
+
+pub(crate) fn drain_replay_bindings(api: &ApiClient, deadline: Instant) {
+    let scope = wakaclock_core::editor_health::scope_id(&api.queue_scope());
+    let Some(home) = dirs::home_dir() else { return };
+    let root = home.join(".wakaclock");
+    let inbox = root.join("replay-boundary-bindings");
+    let directory = inbox.join(&scope);
+    if [&root, &inbox, &directory]
+        .iter()
+        .any(|path| path.is_symlink())
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let Ok(store) = BrokerStore::open() else {
+        return;
+    };
+    for entry in entries.flatten().take(64) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let path = entry.path();
+        let Some(observation_id) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json")
+            || uuid::Uuid::parse_str(observation_id).is_err()
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let retry = || -> Result<bool, AppError> {
+            let file = fs::File::open(&path)?;
+            let metadata = file.metadata()?;
+            let expired = metadata
+                .modified()?
+                .elapsed()
+                .is_ok_and(|age| age >= Duration::from_secs(30 * 86_400));
+            if expired || metadata.len() > 1024 || !metadata.is_file() {
+                return Ok(false);
+            }
+            let mut bytes = Vec::new();
+            file.take(1025).read_to_end(&mut bytes)?;
+            let Ok(reference) = serde_json::from_slice::<ReplayBinding>(&bytes) else {
+                return Ok(false);
+            };
+            if reference.scope_id != scope
+                || reference.observation_id.to_string() != observation_id
+                || !hex_digest(&reference.payload_hash)
+                || !hex_digest(&reference.activity_id)
+            {
+                return Ok(false);
+            }
+            let Some(json) = store.replay_boundary_observation(
+                &scope,
+                observation_id,
+                &reference.payload_hash,
+            )?
+            else {
+                return Ok(true);
+            };
+            match bind_replay(
+                &store,
+                &scope,
+                serde_json::from_str(&json)?,
+                &reference.activity_id,
+            ) {
+                Ok(()) | Err(AppError::Validation(_)) => Ok(false),
+                Err(error) => Err(error),
+            }
+        };
+        if matches!(retry(), Ok(false)) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+async fn replay_reference(config: &Config, request: &ReplayRequest) -> Result<String, AppError> {
+    let key = config
+        .api_key
+        .as_deref()
+        .ok_or_else(|| replay_error("replay_owner_unconfirmed"))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let url = format!(
+        "{}/api/v2/me/work-sessions/{}/evidence",
+        config.server_url, request.receipt_id
+    );
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut cursor = None::<String>;
+    for _ in 0..100 {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let mut query = client.get(&url).bearer_auth(key).query(&[
+            ("revision", request.evidence_revision.as_str()),
+            ("limit", "100"),
+        ]);
+        if let Some(ref cursor) = cursor {
+            query = query.query(&[("cursor", cursor)]);
+        }
+        let mut response = query.send().await?;
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            return Err(replay_error("replay_revision_changed"));
+        }
+        if !response.status().is_success() {
+            return Err(replay_error("replay_receipt_unavailable"));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if body.len() + chunk.len() > 512 * 1024 {
+                return Err(replay_error("replay_receipt_unavailable"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let envelope: serde_json::Value = serde_json::from_slice(&body)?;
+        let data = &envelope["data"];
+        let operations = data["operations"]
+            .as_array()
+            .ok_or_else(|| replay_error("replay_receipt_unavailable"))?;
+        if let Some(operation) = operations
+            .iter()
+            .find(|op| op["event_id"].as_str() == Some(&request.event_id))
+        {
+            // Retained tool boundaries predate any canonical correction. A nonzero
+            // wire revision can replace the original operation's metadata.
+            if request.revision != 0 || operation["revision"].as_u64() != Some(0) {
+                return Err(replay_error("replay_revision_changed"));
+            }
+            if !matches!(operation["agent"].as_str(), Some("codex" | "claude-code"))
+                || operation["actor"] != "ai_verified"
+            {
+                return Err(replay_error("replay_boundary_unavailable"));
+            }
+            return operation["repair_reference"]
+                .as_str()
+                .filter(|id| hex_digest(id))
+                .map(str::to_owned)
+                .ok_or_else(|| replay_error("replay_receipt_unavailable"));
+        }
+        if data["has_more"] != true {
+            break;
+        }
+        let Some(next) = data["next_cursor"]
+            .as_str()
+            .filter(|next| !next.is_empty() && next.len() <= 8192)
+        else {
+            break;
+        };
+        if cursor.as_deref() == Some(next) {
+            break;
+        }
+        cursor = Some(next.to_owned());
+    }
+    Err(replay_error("replay_receipt_unavailable"))
+}
+
+pub(crate) async fn replay_diff(
+    config: &Config,
+    api: &ApiClient,
+    request: ReplayRequest,
+) -> Result<serde_json::Value, AppError> {
+    if !hex_digest(&request.receipt_id)
+        || !hex_digest(&request.event_id)
+        || !hex_digest(&request.evidence_revision)
+    {
+        return Err(replay_error("replay_request_invalid"));
+    }
+    let reference = replay_reference(config, &request).await?;
+    let scope = wakaclock_core::editor_health::scope_id(&api.queue_scope());
+    let pairs = BrokerStore::replay_boundary_pairs(&scope, &reference)?;
+    let [(before_json, after_json)] = pairs.as_slice() else {
+        return Err(replay_error(if pairs.is_empty() {
+            "replay_boundary_unavailable"
+        } else {
+            "replay_boundary_ambiguous"
+        }));
+    };
+    let before: Observation = serde_json::from_str(before_json)?;
+    let after: Observation = serde_json::from_str(after_json)?;
+    if before.observed_at < Utc::now() - chrono::Duration::days(30)
+        || after.observed_at < before.observed_at
+    {
+        return Err(replay_error("replay_boundary_expired"));
+    }
+    let before = validate(&before).map_err(replay_error)?;
+    let after = validate(&after).map_err(replay_error)?;
+    let (Some(old), Some(new)) = (&before.snapshot, &after.snapshot) else {
+        return Err(replay_error("replay_boundary_unavailable"));
+    };
+    if !old.git_backed || !new.git_backed {
+        return Err(replay_error("replay_boundary_unavailable"));
+    }
+    let changes = crate::tool_snapshot::diff_frozen(old, new, &after.numstat)
+        .map_err(|_| replay_error("replay_boundary_unavailable"))?;
+    // A missing fingerprint does not prove absence. For example, symlinks are
+    // excluded from the retained map. Include only positive pairs for one path.
+    let files = changes
+        .iter()
+        .filter_map(|change| {
+            let path = change
+                .entity
+                .strip_prefix(&old.workspace_root)
+                .ok()?
+                .to_str()?;
+            let before = old.files.get(path)?;
+            let after = new.files.get(path)?;
+            (before.content_hash != after.content_hash).then(|| {
+                serde_json::json!({
+                    "before": {"path": path, "id": before.content_hash},
+                    "after": {"path": path, "id": after.content_hash}
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    if files.is_empty() || files.len() > 100 {
+        return Err(replay_error("replay_boundary_unavailable"));
+    }
+    Ok(serde_json::json!({
+        "schema_version": 1,
+        "scope_id": scope,
+        "repository": old.workspace_root,
+        "files": files
+    }))
 }
 
 pub(crate) fn accept(o: &Observation) -> Result<&'static str, (&'static str, bool)> {

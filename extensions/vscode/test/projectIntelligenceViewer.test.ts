@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ExtensionContext, TextDocumentContentProvider, TreeDataProvider, TreeItem, Uri } from "vscode";
+import type { ExtensionContext, TextDocumentContentProvider, TreeDataProvider, TreeItem, Uri, UriHandler } from "vscode";
 import { LocalGitReader } from "../project-intelligence/gitReader";
 import type { FileChange } from "../project-intelligence/gitReader";
 import { registerProjectIntelligence } from "../project-intelligence/viewer";
@@ -14,6 +14,7 @@ const host = vi.hoisted(() => ({
   warning: vi.fn(),
   progress: vi.fn(),
   provider: undefined as TextDocumentContentProvider | undefined,
+  uriHandler: undefined as UriHandler | undefined,
   tree: undefined as TreeDataProvider<TreeItem> | undefined,
   close: (_document: { uri: Uri }) => {},
   reset: () => {},
@@ -25,6 +26,7 @@ vi.mock("vscode", () => {
   return {
     env: {
       get remoteName() { return host.remote; },
+      uriScheme: "vscode",
       uiKind: 1
     },
     UIKind: { Desktop: 1 },
@@ -56,6 +58,10 @@ vi.mock("vscode", () => {
       getConfiguration: () => ({ inspect: () => ({ globalValue: host.enabled }) })
     },
     window: {
+      registerUriHandler: (handler: UriHandler) => {
+        host.uriHandler = handler;
+        return disposable();
+      },
       createTreeView: (_id: string, options: { treeDataProvider: TreeDataProvider<TreeItem> }) => {
         host.tree = options.treeDataProvider;
         return disposable();
@@ -92,7 +98,7 @@ describe("Project Intelligence command boundaries", () => {
     host.progress.mockImplementation((_options, work) => work({}, {
       isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} })
     }));
-    registerProjectIntelligence({ subscriptions } as ExtensionContext);
+    registerProjectIntelligence({ extension: { id: "atoaxis.atoaxis-vscode" }, subscriptions } as ExtensionContext);
   });
   afterEach(() => {
     subscriptions.forEach(item => item.dispose());
@@ -144,6 +150,29 @@ describe("Project Intelligence command boundaries", () => {
     await host.commands.get("wakaclock.openProjectIntelligence")!();
     return reader;
   }
+
+  const cityUri = {
+    scheme: "vscode", authority: "atoaxis.atoaxis-vscode", path: "/project-intelligence/city/code-map",
+    query: "", fragment: ""
+  } as Uri;
+
+  it("ignores City links with parameters and requires a fresh local selection", async () => {
+    const reader = await selectFixture();
+    const files = new Map([["file.ts", ""]]);
+    reader.readSources.mockResolvedValue({ files, paths: new Set(files.keys()), skipped: 0 });
+    host.quickPick.mockClear();
+    await host.uriHandler!.handleUri({ ...cityUri, query: "repo=%2Ffixture" } as Uri);
+    expect(host.quickPick).not.toHaveBeenCalled();
+
+    host.quickPick.mockResolvedValueOnce(undefined);
+    await host.uriHandler!.handleUri(cityUri);
+    expect(host.quickPick.mock.calls[0][1].placeHolder).toBe("Choose a Git workspace folder");
+    expect(reader.readSources).not.toHaveBeenCalled();
+
+    await host.uriHandler!.handleUri(cityUri);
+    expect(reader.compare).toHaveBeenCalledTimes(2);
+    expect(reader.readSources).toHaveBeenCalledTimes(1);
+  });
 
   it("opens the selected diff and reports expired previews without inventing empty content", async () => {
     await selectFixture();
@@ -247,6 +276,32 @@ describe("Project Intelligence command boundaries", () => {
       { label: "consumer.ts", description: "Both revisions", detail: "Base: consumer.ts → old.ts · Head: consumer.ts → new.ts" }
     ]);
     expect(host.quickPick.mock.lastCall?.[1].placeHolder).toContain("Incomplete scan · Base/head skipped 1/0");
+  });
+
+  it("finds dependents outside a change set or module", async () => {
+    const base = "b".repeat(40);
+    const reader = await selectFixture(base, [
+      { kind: "modified", before: blob("core/left.ts"), after: blob("core/left.ts") },
+      { kind: "modified", before: blob("core/right.ts"), after: blob("core/right.ts") }
+    ]);
+    reader.readSources.mockImplementation(() => {
+      const files = new Map([
+        ["core/left.ts", 'import "./right";'],
+        ["core/right.ts", ""],
+        ["client.ts", 'import "./core/left";']
+      ]);
+      return Promise.resolve({ files, paths: new Set(files.keys()), skipped: 0 });
+    });
+    const command = host.commands.get("wakaclock.projectIntelligence.openChangeImpact")!;
+    for (const label of ["All changed source files", "core"]) {
+      host.quickPick.mockImplementationOnce(items => Promise.resolve(items.find((item: { label: string }) => item.label === label)));
+      await command();
+      expect(host.quickPick.mock.lastCall?.[0]).toEqual([{
+        label: "client.ts",
+        description: "Both revisions",
+        detail: "Base: client.ts → core/left.ts · Head: client.ts → core/left.ts"
+      }]);
+    }
   });
 
   it("shows only head impact for an added file and keeps the base lazy when cancelled", async () => {

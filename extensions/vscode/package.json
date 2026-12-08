@@ -57,6 +57,7 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onUri",
     "onCommand:wakaclock.configureCliPath",
     "onCommand:wakaclock.showToday",
     "onCommand:wakaclock.setupAiTracking",
@@ -89,6 +90,10 @@
       {
         "command": "wakaclock.projectIntelligence.openDiff",
         "title": "AtoAxis: Open Revision Diff"
+      },
+      {
+        "command": "wakaclock.projectIntelligence.openChangeImpact",
+        "title": "AtoAxis: Preview Change Impact"
       },
       {
         "command": "wakaclock.configureCliPath",

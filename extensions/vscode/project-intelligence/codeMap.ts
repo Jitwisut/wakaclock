@@ -112,7 +112,9 @@ function resolveImport(ts: typeof import("typescript"), file: string, specifier:
   return { specifier, reason: "missing" };
 }
 
-export function dependencyPaths(snapshot: DependencySnapshot, selected: string): ReadonlyMap<string, string | null> {
+export function dependencyPaths(
+  snapshot: DependencySnapshot, selected: string | readonly string[]
+): ReadonlyMap<string, string | null> {
   const parents = new Map<string, string[]>();
   for (const [file, imports] of snapshot.files) {
     for (const dependency of imports) {
@@ -123,8 +125,9 @@ export function dependencyPaths(snapshot: DependencySnapshot, selected: string):
     }
   }
   // Keep one shortest path per candidate, even with cycles or repeated imports.
-  const previous = new Map<string, string | null>([[selected, null]]);
-  const queue = [selected];
+  const roots = typeof selected === "string" ? [selected] : selected;
+  const previous = new Map<string, string | null>(roots.map(path => [path, null]));
+  const queue = [...previous.keys()];
   for (const file of queue) {
     for (const dependent of parents.get(file) ?? []) {
       if (previous.has(dependent)) continue;
@@ -132,6 +135,6 @@ export function dependencyPaths(snapshot: DependencySnapshot, selected: string):
       queue.push(dependent);
     }
   }
-  previous.delete(selected);
+  for (const path of roots) previous.delete(path);
   return previous;
 }

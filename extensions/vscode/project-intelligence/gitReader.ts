@@ -261,6 +261,15 @@ export class LocalGitReader {
     return { kind: "text", text };
   }
 
+  async previewReplayBlob(blob: BlobRef | null, signal: AbortSignal): Promise<TextPreview> {
+    if (!blob) return this.preview(null, signal);
+    const kind = await localGit(this.root, ["cat-file", "-t", checkedId(blob.id)], signal, 64);
+    if (kind.toString("ascii").trim() !== "blob") {
+      throw new GitReadError("unavailable", "Recorded source is unavailable in this repository.");
+    }
+    return this.preview(blob, signal);
+  }
+
   async readSources(revision: string, extensions: readonly string[], signal: AbortSignal): Promise<GitSources> {
     const maxFiles = 1_000;
     const maxFileBytes = 256 * 1024;

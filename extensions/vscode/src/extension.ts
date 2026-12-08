@@ -36,7 +36,6 @@ import { maybeOfferAiSetup } from "./aiSetupPrompt";
 let activeBufferManager: HeartbeatBufferManager | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  registerProjectIntelligence(context);
   console.log("[wakaclock] extension activated");
   const configService = new WakaclockConfigService();
   const logger = new Logger(() => configService.getSnapshot().debugLogging);
@@ -61,6 +60,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.env.remoteName ? "remote_extension" : undefined,
     resolveHost({ uriScheme: vscode.env.uriScheme, appName: vscode.env.appName }).editorId
   );
+  registerProjectIntelligence(context, {
+    lookup: request => cliService.replayDiffEvidence(request),
+    currentScope: async () => {
+      const scope = await cliService.journalScope();
+      return scope.owner_confirmed ? scope.scope_id : undefined;
+    },
+  });
   context.subscriptions.push(vscode.commands.registerCommand("wakaclock.rollbackManagedCli", async () => {
     try { const binary = await managedCli.rollback(); void vscode.window.showInformationMessage(`AtoAxis: previous managed CLI selected (${binary}). Queue and journal IDs are retained.`); }
     catch { void vscode.window.showErrorMessage("AtoAxis: rollback failed. Check the previous binary, custom CLI path and runtime diagnostics."); }

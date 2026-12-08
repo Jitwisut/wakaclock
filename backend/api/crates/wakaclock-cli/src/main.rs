@@ -143,6 +143,8 @@ enum Commands {
     },
     /// Offline capability/scope handshake; never probes or drains the server.
     JournalScope,
+    #[command(hide = true)]
+    ReplayDiff,
     /// Accept metadata batches from stdin into the durable queue, with per-ID ACK.
     HeartbeatBatch,
     JournalHealth,
@@ -1490,10 +1492,24 @@ async fn run_command(
                 .collect::<Vec<_>>();
             println!(
                 "{}",
-                serde_json::json!({"schema_version":1,"capabilities":["editor_durable_ack_v1","activity_envelope_v3","persistent_runtime_intent_v1","native_activity_hook_v1","editor_receipts_read_v1","native_producer_spool_v1","producer_batch_ack_v2","tool_boundary_durable_v1", "session_context_durable_v1","journal_evidence_read_v1","roo_public_task_bridge_v1"],
+                serde_json::json!({"schema_version":1,"capabilities":["editor_durable_ack_v1","activity_envelope_v3","persistent_runtime_intent_v1","native_activity_hook_v1","editor_receipts_read_v1","native_producer_spool_v1","producer_batch_ack_v2","tool_boundary_durable_v1", "session_context_durable_v1","journal_evidence_read_v1","roo_public_task_bridge_v1","replay_tool_evidence_v1"],
                 "scope_id":journal_scope_id(&scope),"owner_confirmed":config.api_key.is_some(),"recoverable_scope_ids":recoverable_scope_ids,
                 "build":build_identity()})
             );
+        }
+        Commands::ReplayDiff => {
+            let mut bytes = Vec::new();
+            io::stdin().take(1025).read_to_end(&mut bytes)?;
+            if bytes.len() > 1024 {
+                return Err("replay_request_invalid".into());
+            }
+            let response = producer_tool_boundary::replay_diff(
+                &config,
+                &api_client,
+                serde_json::from_slice(&bytes)?,
+            )
+            .await?;
+            println!("{response}");
         }
         Commands::MatchedAuthorship => {
             let mut bytes = Vec::new();

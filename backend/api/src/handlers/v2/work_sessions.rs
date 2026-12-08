@@ -248,6 +248,7 @@ async fn operations(
     state: &AppState,
     user: Uuid,
     fact: &AiUsageEventRow,
+    project_scope: Option<Uuid>,
 ) -> Result<Vec<OperationEvidence>, ApiError> {
     let Some(collector) = &fact.collector_id else {
         return Ok(vec![]);
@@ -262,15 +263,24 @@ async fn operations(
     let actor = crate::services::ai_stats::effective_actor_type_expr();
     // Same repair reference as the Trust Center, not a second repair identity.
     let key = "lower(hex(SHA256(concat(toString(length(ifNull(h.session_id, ''))), ':', ifNull(h.session_id, ''), toString(length(coalesce(nullIf(h.ai_event_id, ''), nullIf(h.ai_change_id, ''), nullIf(h.heartbeat_id, ''), ''))), ':', coalesce(nullIf(h.ai_event_id, ''), nullIf(h.ai_change_id, ''), nullIf(h.heartbeat_id, ''), ''), toString(length(h.entity)), ':', h.entity))))";
-    let sql = format!("SELECT h.time, h.entity, h.session_id, h.ai_event_id, h.ai_change_id, h.heartbeat_id, h.ai_agent, h.ai_provider, h.ai_model, h.identity_reason, h.identity_source, {actor} AS effective_actor_type, h.ai_lines_added, h.ai_lines_deleted, h.revision, {key} AS row_key FROM {relation} WHERE h.machine = ? AND (notEmpty(ifNull(h.ai_event_id, '')) OR notEmpty(ifNull(h.ai_change_id, ''))) ORDER BY h.time DESC, row_key ASC LIMIT {}", MAX_FACTS + 1);
-    let rows = state
-        .clickhouse
-        .get_client()
-        .query(&sql)
+    // Evaluate scope across the same canonical rows used by this snapshot.
+    // A missing or foreign project invalidates the entire set.
+    let scope_filter = if project_scope.is_some() {
+        "QUALIFY countIf(isNull(h.project_id) OR h.project_id != ?) OVER () = 0"
+    } else {
+        ""
+    };
+    let sql = format!("SELECT h.time, h.entity, h.session_id, h.ai_event_id, h.ai_change_id, h.heartbeat_id, h.ai_agent, h.ai_provider, h.ai_model, h.identity_reason, h.identity_source, {actor} AS effective_actor_type, h.ai_lines_added, h.ai_lines_deleted, h.revision, {key} AS row_key FROM {relation} WHERE h.machine = ? AND (notEmpty(ifNull(h.ai_event_id, '')) OR notEmpty(ifNull(h.ai_change_id, ''))) {scope_filter} ORDER BY h.time DESC, row_key ASC LIMIT {}", MAX_FACTS + 1);
+    let request = state.clickhouse.get_client().query(&sql)
         .bind(user)
         .bind(&fact.ai_session_id)
-        .bind(collector)
-        .fetch_all::<OperationEvidenceRow>()
+        .bind(collector);
+    let request = if let Some(project) = project_scope {
+        request.bind(project)
+    } else {
+        request
+    };
+    let rows = request.fetch_all::<OperationEvidenceRow>()
         .await
         .map_err(ApiError::internal)?;
     if rows.len() > MAX_FACTS {
@@ -305,6 +315,35 @@ async fn operations(
 
 fn evidence_revision(operations: &[OperationEvidence]) -> Result<String, ApiError> {
     Ok(digest(&[&serde_json::to_string(operations).map_err(ApiError::internal)?]))
+}
+
+pub(super) async fn project_snapshot(
+    state: &AppState,
+    user: Uuid,
+    project: Uuid,
+    receipt: &str,
+    expected: Option<&str>,
+) -> Result<(String, crate::model::project_intelligence::ReplaySnapshot), ApiError> {
+    enabled(state)?;
+    let rows = facts(state, user, receipt).await?;
+    if rows.iter().any(|row| {
+        row.project_id != Some(project)
+            || row.project_attribution_method.as_deref() != Some("explicit_project_hint")
+    }) {
+        return Err(ApiError::not_found("Receipt project scope is unavailable."));
+    }
+    let operations = operations(state, user, &rows[0], Some(project)).await?;
+    if operations.is_empty() {
+        return Err(ApiError::not_found("No project-scoped operations are available."));
+    }
+    let revision = evidence_revision(&operations)?;
+    if expected.is_some_and(|value| value != revision) {
+        return Err(ApiError::conflict("Session evidence changed. Load the current receipt again."));
+    }
+    let snapshot = crate::services::project_intelligence::sanitized_replay(
+        operations.iter().rev().map(|op| (op.occurred_at, op.actor.as_str())),
+    ).ok_or_else(|| ApiError::bad_request("This replay has too many events for a snapshot."))?;
+    Ok((revision, snapshot))
 }
 #[derive(Deserialize, Row)]
 struct SegmentsRow {
@@ -490,7 +529,7 @@ pub async fn detail(
     let user = require_scope(&state, &headers, "read_ai_analytics").await?;
     enabled(&state)?;
     let rows = facts(&state, user, &id).await?;
-    let ops = operations(&state, user, &rows[0]).await?;
+    let ops = operations(&state, user, &rows[0], None).await?;
     let mut receipt = assemble(&id, &rows, &ops)?;
     let project_ids: BTreeSet<Uuid> = rows
         .iter()
@@ -618,7 +657,7 @@ pub async fn evidence(
     let user = require_scope(&state, &headers, "read_ai_analytics").await?;
     enabled(&state)?;
     let rows = facts(&state, user, &id).await?;
-    let ops = operations(&state, user, &rows[0]).await?;
+    let ops = operations(&state, user, &rows[0], None).await?;
     // Bind pages to the canonical revision set: don't silently skip changed evidence.
     let version = evidence_revision(&ops)?;
     if query.revision.as_ref().is_some_and(|expected| expected != &version) {
@@ -1135,6 +1174,95 @@ mod tests {
             .unwrap()
             .get(0);
         assert_eq!(history, 2);
+        // Usage attribution alone must not authorize operations from another project.
+        let isolated_collector = Uuid::new_v4().to_string();
+        let mut snapshot_fact = base.clone();
+        snapshot_fact.collector_id = Some(isolated_collector.clone());
+        snapshot_fact.ai_session_id = wakaclock_core::ai::usage::scoped_session_id(
+            &isolated_collector, "codex", "snapshot-with-mixed-operations",
+        );
+        snapshot_fact.usage_event_id = "snapshot-usage".into();
+        let mut insert = client.insert("wakaclock.ai_usage_events").unwrap();
+        insert.write(&snapshot_fact).await.unwrap();
+        insert.end().await.unwrap();
+        let snapshot_id: String = client.query(&id_sql)
+            .bind(user).bind(&isolated_collector).fetch_one().await.unwrap();
+        let insert_snapshot_op = |scope: Uuid, index: u32| format!(
+            "INSERT INTO wakaclock.heartbeats (user_id,entity,entity_type,time,date,is_write,category,editor,operating_system,machine,user_agent,heartbeat_id,ai_event_id,session_id,project_id,actor_type) VALUES ('{user}','/private/scope-{index}.rs','file',1789171200,'2026-09-12',1,'coding','test','test','{isolated_collector}','test','scope-hb-{index}','scope-op-{index}','{}','{scope}','unknown')",
+            snapshot_fact.ai_session_id
+        );
+        client.query(&insert_snapshot_op(project, 0)).execute().await.unwrap();
+        let (revision, snapshot) = project_snapshot(&state, user, project, &snapshot_id, None)
+            .await.unwrap();
+        assert_eq!(snapshot.events.len(), 1);
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains("private"));
+        assert_eq!(
+            project_snapshot(&state, other, project, &snapshot_id, None)
+                .await.err().unwrap().status,
+            StatusCode::NOT_FOUND
+        );
+        use crate::model::project_intelligence::ReceiptCitation;
+        use crate::repository::project_intelligence as project_repo;
+        use crate::services::project_intelligence::replay_token_hash;
+        let generation = Uuid::new_v4();
+        std::env::set_var("ATOAXIS_REPLAY_SHARING_ENABLED", "true");
+        std::env::set_var("ATOAXIS_REPLAY_SHARING_GENERATION", generation.to_string());
+        let citation = ReceiptCitation { receipt_id: snapshot_id.clone(), evidence_revision: revision.clone() };
+        let make_share = |token: String| {
+            let hash = replay_token_hash(generation, &token).unwrap();
+            let citation = &citation;
+            let snapshot = &snapshot;
+            async move {
+                project_repo::publish_replay(pg, user, project, citation, &hash, snapshot).await.unwrap()
+            }
+        };
+        let read_share = |token: String| {
+            let state = state.clone();
+            async move {
+                let input = serde_json::from_value(json!({ "token": token })).unwrap();
+                super::super::project_intelligence::public_replay(State(state), Json(input)).await
+            }
+        };
+        let revoked_token = "a".repeat(64);
+        let revoked = make_share(revoked_token.clone()).await;
+        let public = read_share(revoked_token.clone()).await;
+        assert_eq!(public.status(), StatusCode::OK);
+        assert_eq!(public.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+        let public_json = axum::body::to_bytes(public.into_body(), 1024 * 1024).await.unwrap();
+        let public_json: Value = serde_json::from_slice(&public_json).unwrap();
+        assert_eq!(public_json["snapshot"], serde_json::to_value(&snapshot).unwrap());
+        assert_eq!(public_json.as_object().unwrap().len(), 2);
+
+        project_repo::revoke_replay(pg, other, project, revoked.id).await.unwrap();
+        assert_eq!(read_share(revoked_token.clone()).await.status(), StatusCode::OK);
+        project_repo::revoke_replay(pg, user, project, revoked.id).await.unwrap();
+        assert_eq!(read_share(revoked_token).await.status(), StatusCode::NOT_FOUND);
+
+        let expired_token = "b".repeat(64);
+        let expired = make_share(expired_token.clone()).await;
+        pg.execute(
+            "UPDATE project_intelligence_replay_shares SET expires_at = now() - interval '1 second' WHERE id=$1",
+            &[&expired.id],
+        ).await.unwrap();
+        assert_eq!(read_share(expired_token).await.status(), StatusCode::NOT_FOUND);
+
+        let retired_token = "c".repeat(64);
+        make_share(retired_token.clone()).await;
+        std::env::set_var("ATOAXIS_REPLAY_SHARING_GENERATION", Uuid::new_v4().to_string());
+        assert_eq!(read_share(retired_token).await.status(), StatusCode::NOT_FOUND);
+        std::env::set_var("ATOAXIS_REPLAY_SHARING_GENERATION", generation.to_string());
+
+        let invalidated_token = "d".repeat(64);
+        make_share(invalidated_token.clone()).await;
+        client.query(&insert_snapshot_op(Uuid::new_v4(), 1)).execute().await.unwrap();
+        assert_eq!(
+            project_snapshot(&state, user, project, &snapshot_id, Some(&revision))
+                .await.err().unwrap().status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(read_share(invalidated_token).await.status(), StatusCode::NOT_FOUND);
+        std::env::remove_var("ATOAXIS_REPLAY_SHARING_GENERATION");
+        std::env::remove_var("ATOAXIS_REPLAY_SHARING_ENABLED");
         pg.execute("DELETE FROM users WHERE id=$1", &[&user])
             .await
             .unwrap();

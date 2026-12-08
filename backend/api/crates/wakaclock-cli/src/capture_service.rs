@@ -11,7 +11,7 @@ use std::{
 use wakaclock_core::{
     ai::{
         activity::{
-            opaque, parse_shared_activity_bounded, ActivityCursor, ActivityStore,
+            opaque, parse_shared_activity_bounded, ActivityCursor, ActivityKind, ActivityStore,
             BrokerActivityEventV2,
         },
         AdapterRegistry, AiActivityParser, ClaudeCodeParser, CodexParser, DiscoveryContext,
@@ -237,6 +237,12 @@ fn handoff_pending(
                 &adapter,
                 &event.session_id,
             ));
+        }
+        if matches!(adapter.as_str(), "codex" | "claude-code") && event.kind == ActivityKind::ToolEnd
+            && event.provenance == "native"
+        {
+            // Receipt readback scopes these operations by the collector used for the session ID.
+            h.machine = device.clone();
         }
         h.revision = store.wire_revision(scope, &event.event_id, event.revision)?;
         h.enforce_attribution_policy();
@@ -809,6 +815,14 @@ async fn run_inner(
                     api.capture_activity_version_supported(3).await,
                 )?;
             }
+        }
+        if !dry_run && date.is_none() && config.api_key.is_some()
+            && began.elapsed() < Duration::from_secs(10)
+        {
+            // Retry local evidence after handoff, outside the heartbeat budgets.
+            let deadline = (std::time::Instant::now() + Duration::from_millis(150))
+                .min(began + Duration::from_secs(10));
+            crate::producer_tool_boundary::drain_replay_bindings(&api, deadline);
         }
         let pending = store
             .as_ref()

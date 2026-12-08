@@ -71,6 +71,12 @@ export const navItems: NavGroup[] = [
     items: [
       { title: 'Overview', href: '/dashboard/wakaclock', icon: LayoutDashboardIcon },
       {
+        title: 'Mission Control',
+        href: '/dashboard/wakaclock/project-intelligence',
+        icon: FolderGit2Icon,
+        requiresFeature: 'work_session_receipts',
+      },
+      {
         title: 'Analytics',
         href: '/dashboard/wakaclock/analytics/timeline',
         icon: TrendingUpIcon,

@@ -13,6 +13,7 @@ pub mod presence;
 pub mod project_analytics;
 pub mod project_city;
 pub mod project_identity;
+pub mod project_intelligence;
 pub mod project_merge;
 pub mod project_rule;
 pub mod team;

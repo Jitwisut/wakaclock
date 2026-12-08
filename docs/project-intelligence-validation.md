@@ -74,6 +74,30 @@ Use the authenticated Replay operation as the anchor. A local reader must positi
 - Installed the VSIX in an isolated VS Code **1.149.0** macOS arm64 test host with IP networking denied. Selected revisions and entries in the native Quick Pick. Code Map showed **Incomplete scan · 1 skipped**, Change Impact traced `consumer.ts → removed.ts` in the base revision, and Code Map matched the paths reported by TypeScript **5.9.3** (`./model.js → model.ts`) and rustc **1.96.0** (`mod child → src/group/main/child.rs`).
 - In a separate Node **24.16.0** process, 100 repeated Rust Code Map builds reduced grammar loads from **100 to 1** and external memory after forced GC from **125.5 MiB to 34.0 MiB** at round 100. The fixed run measured 33.9, 34.0 and 34.0 MiB at rounds 10, 50 and 100.
 
-## Subsequent milestones
+## Project Intelligence implementation candidate — 2026-12-07
 
-M2 has historical Replay and Receipt navigation. Verified Replay-to-Diff, Pulse and the Mission Control shell remain open. M3 Memory and Story, M4 sharing and M5 Insights remain open. M6 has a local static impact preview; integrated Mission Control and pilot acceptance remain open.
+Candidate branch `codex/project-intelligence-roadmap` extends base `7ae63430`.
+
+| Phase | Available in the candidate | Remaining for acceptance |
+| --- | --- | --- |
+| P0 | Receipt identity and local evidence requirements are documented. | Record the installed Codex and Claude Code support matrix from independent sessions. |
+| P1 | Code Evolution and Code Map open from either City theme with explicit workspace and Git revision selection. | Verify both City entry points through the installed browser and VS Code integration. |
+| P2 | Receipt Replay checks a scoped local Git Diff. Mission Control shows recent Receipts, observed project activity and confirmed GitHub outcomes. | Verify native adapters and old queues end to end; prove add/delete/rename absence before enabling them in linked Replay. |
+| P3 | Project Memory records user-confirmed decisions. Why and the deterministic session Story use same-project Receipt citations. | Add local change explanations, editable story text and evaluate citation correctness against a reviewed corpus. |
+| P4 | Shareable Replay previews metadata, uses expiring tokens and allows revocation. The public API verifies the currently scoped source. | Verify browser sharing, public-link caching and retention after deployment. |
+| P5 | Efficiency Lab compares owner-selected receipt cohorts and exports the same metrics. Risk Radar shows CI failures and limited coverage. The local impact view shows unresolved imports. | Establish intervention/rework and retention provenance, calibrate risk baselines and evaluate reviewed samples. |
+| P6 | Change Impact compares the selected module or changed files over two local graphs. Mission Control links to the existing evidence workflows. | Verify keyboard, responsive, no-WebGL and performance paths in the integrated pilot. |
+
+### Replay behavior
+
+- The new local identifier is derived from a confirmed native call ID for Codex or Claude Code. A separate local spool retains the pointer if the CLI is unavailable. The capture worker binds it after durable boundary acceptance. The original boundary envelope remains version 1.
+- Linked Replay requires the first canonical operation revision, an eligible materialized pair and two regular file fingerprints at the same path. Both Git blob objects must exist. Corrected operations, historical records without a pointer and incomplete evidence report that the local Diff is unavailable. The local reader rechecks the account and Receipt revision after file selection.
+- New native ToolEnd rows use the existing collector ID so Receipt readback can find them. Queued historical rows retain their existing values. Machine grouping can change for those new operations. No change to the duration formula or event creation rules was made.
+- Local replay references expire after 30 days. Expired mappings are pruned on new binding writes and expired spool entries are pruned during worker recovery. Older frozen boundary data follows its existing storage rules.
+
+### Share configuration
+
+- Sharing requires `ATOAXIS_REPLAY_SHARING_ENABLED=true` and a non-nil UUID in `ATOAXIS_REPLAY_SHARING_GENERATION`. Use the same generation across instances. Rotate it before reenabling sharing after a consent incident or rollback to invalidate previous tokens.
+- Published snapshots contain relative UTC days and event categories. Links expire after 24 hours and can be revoked. An owner opening the list also purges that project's expired rows. Scheduled database cleanup remains unverified.
+- The isolated ClickHouse/PostgreSQL regression passed. It verifies public payload fields, expiry, generation rotation, cross-account revoke protection, owner revocation, and rejection after a second project contributes an operation to the same native session.
+- The frontend typecheck and 3,127 Vitest cases, VS Code typecheck and 323 Vitest cases, 29 Python producer cases, and 7 Rust CLI tool-boundary cases passed. The new Python fixture verifies that the local retry pointer survives a missing CLI and leaves the v1 boundary format intact. Installed native interoperability, pilot acceptance and GitHub Actions are still pending.
