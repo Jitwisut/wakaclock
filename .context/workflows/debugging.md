@@ -88,3 +88,11 @@ and does not work across instances. Expected, not a bug.
 
 The limiter keys on the direct TCP peer. Behind a reverse proxy every request
 shares the proxy's IP. `X-Forwarded-For` is not implemented.
+
+## Sync status alerts, capture & delivery daemons
+
+For red/orange **Sync status** alerts (`Producer spool needs attention`,
+`Capture failed to parse activity`, `activity_revision_conflict`,
+`context: unresolved`, `Editor journal status is stale`, stale `parser` stages
+`> 300s`, large transcript backlog drain) or macOS CLI/server LaunchAgent
+build/reload errors, follow [capture-sync-runbook.md](capture-sync-runbook.md).

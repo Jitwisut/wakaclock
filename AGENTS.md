@@ -48,3 +48,19 @@ editing hooks, parsers, or transcript sync paths for AI agents.
   all 3 agents (`codex`, `claude-code`, `antigravity`) still detect properly end-to-end
   (unit/conformance tests + clippy + live hook smoke test + live transcript sync +
   ClickHouse/server readback) and report actual results.
+
+## Capture, Delivery & Sync Status Runbook — owner rule recorded 2026-12-09
+
+Read [.context/workflows/capture-sync-runbook.md](.context/workflows/capture-sync-runbook.md)
+before building/installing `wakaclock` CLI or `wakaclock-server` services, draining
+transcript backlogs, or troubleshooting red/orange **Sync status** alerts.
+
+- Follow the build/install sequence (backup before replacing `~/.local/bin/wakaclock`
+  or server binary, shared `CARGO_TARGET_DIR`, `plutil -replace ProgramArguments -json`,
+  poll `launchctl print` after `bootout` before `bootstrap`, reload `capture` +
+  `delivery`, and remember `localhost:3000` `next dev` serves primary checkout `main`).
+- Diagnose Sync status alerts from real local evidence (`capture status`, `capture.db`,
+  `queue.db`, `GET /api/v2/me/delivery-status`) and fix root causes without weakening
+  conflict checks, spool validation, or deleting unbacked-up data.
+- Always complete end-to-end verification (tests + clippy + rustfmt + live `14/14`
+  observed stages `< 300s` + 3-agent non-regression + rollback command) before closing.
