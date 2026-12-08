@@ -586,14 +586,12 @@ async fn process_record(
 }
 
 /// Alias evidence for this event and for the event the other producer would have
-/// emitted for the same tool call. Only Claude Code pairs are derivable today:
-/// a transcript event can recompute the hook's digest ID, and a hook that reports the
-/// raw tool-use ID (plugin >= 1.0.3) can name the transcript's ID. A legacy hook whose
-/// tool ID is its own digest cannot name the transcript event, so it is left alone.
+/// emitted for the same tool call. Claude Code and Antigravity pairs are derivable
+/// from shared deterministic tool-call IDs (`tool_use_id` / `{session}:{stepIdx}`):
+/// a transcript event can name the hook's event ID, and a hook with the raw tool ID
+/// can name the transcript's event ID. A legacy Claude hook whose tool ID is its
+/// own digest cannot name the transcript event, so it is left alone.
 fn counterpart_evidence(event: &BrokerEventV1) -> Option<(AliasEvidence, AliasEvidence)> {
-    if event.agent != "claude-code" {
-        return None;
-    }
     let session_id = event
         .session_id
         .as_deref()
@@ -605,15 +603,35 @@ fn counterpart_evidence(event: &BrokerEventV1) -> Option<(AliasEvidence, AliasEv
     let this = AliasEvidence::new(event.event_id.clone(), event.entity.clone())
         .with_tool_event_id(tool_event_id)
         .with_session_id(session_id);
-    let other = match event.source {
-        AiEventSource::Transcript => AliasEvidence::new(
-            legacy_claude_hook_event_id(session_id, tool_event_id, &event.entity),
-            event.entity.clone(),
-        )
-        .with_session_id(session_id),
-        AiEventSource::AgentHook if !tool_event_id.starts_with("claude-code-") => {
+    let other = match event.agent.as_str() {
+        "claude-code" => match event.source {
+            AiEventSource::Transcript => AliasEvidence::new(
+                legacy_claude_hook_event_id(session_id, tool_event_id, &event.entity),
+                event.entity.clone(),
+            )
+            .with_session_id(session_id),
+            AiEventSource::AgentHook if !tool_event_id.starts_with("claude-code-") => {
+                AliasEvidence::new(
+                    format!("claude-code-v1:{tool_event_id}"),
+                    event.entity.clone(),
+                )
+                .with_tool_event_id(tool_event_id)
+                .with_session_id(session_id)
+            }
+            _ => return None,
+        },
+        "antigravity" => {
+            let other_prefix = match event.source {
+                AiEventSource::Transcript => "antigravity-hook-v1",
+                AiEventSource::AgentHook => "antigravity-v1",
+                _ => return None,
+            };
             AliasEvidence::new(
-                format!("claude-code-v1:{tool_event_id}"),
+                wakaclock_core::ai::event::opaque_file_event_id(
+                    other_prefix,
+                    tool_event_id,
+                    &event.entity,
+                ),
                 event.entity.clone(),
             )
             .with_tool_event_id(tool_event_id)
@@ -1449,6 +1467,66 @@ mod tests {
         let mut codex = claude_transcript("toolu_01", "/workspace/src/lib.rs");
         codex.agent = "codex".to_string();
         assert!(!alias_delivered_counterpart(&state, &codex).unwrap());
+    }
+
+    fn antigravity_event(source: AiEventSource, step: u64, entity: &str) -> BrokerEventV1 {
+        let op_id = format!("conv-1:{step}");
+        let prefix = match source {
+            AiEventSource::AgentHook => "antigravity-hook-v1",
+            _ => "antigravity-v1",
+        };
+        let mut ev = event(&wakaclock_core::ai::event::opaque_file_event_id(
+            prefix, &op_id, entity,
+        ));
+        ev.agent = "antigravity".to_string();
+        ev.session_id = Some("conv-1".to_string());
+        ev.tool_event_id = Some(op_id);
+        ev.entity = entity.to_string();
+        ev.transport = if source == AiEventSource::AgentHook {
+            Some("native_plugin".to_string())
+        } else {
+            None
+        };
+        ev.source = source;
+        ev
+    }
+
+    #[test]
+    fn antigravity_hook_and_transcript_alias_in_both_directions_without_double_count() {
+        let state_hook_first = AiAttributionState::open_at(&temp_db("ag-hook-first")).unwrap();
+        let hook = antigravity_event(AiEventSource::AgentHook, 42, "/workspace/src/lib.rs");
+        let transcript = antigravity_event(AiEventSource::Transcript, 42, "/workspace/src/lib.rs");
+        state_hook_first
+            .mark_delivered(&hook.event_id, "broker")
+            .unwrap();
+        assert!(alias_delivered_counterpart(&state_hook_first, &transcript).unwrap());
+        assert_eq!(
+            state_hook_first
+                .resolve_canonical_event_id(&transcript.event_id)
+                .unwrap(),
+            hook.event_id
+        );
+
+        let state_tx_first = AiAttributionState::open_at(&temp_db("ag-tx-first")).unwrap();
+        state_tx_first
+            .mark_delivered(
+                &scoped_storage_event_id(&transcript.event_id, Some("conv-1")),
+                "antigravity",
+            )
+            .unwrap();
+        assert!(alias_delivered_counterpart(&state_tx_first, &hook).unwrap());
+        assert_eq!(
+            state_tx_first
+                .resolve_canonical_event_id(&hook.event_id)
+                .unwrap(),
+            transcript.event_id
+        );
+
+        // Different stepIdx or different file path must never alias.
+        let other_step = antigravity_event(AiEventSource::Transcript, 43, "/workspace/src/lib.rs");
+        let other_file = antigravity_event(AiEventSource::Transcript, 42, "/workspace/src/main.rs");
+        assert!(!alias_delivered_counterpart(&state_hook_first, &other_step).unwrap());
+        assert!(!alias_delivered_counterpart(&state_hook_first, &other_file).unwrap());
     }
 
     #[tokio::test]
