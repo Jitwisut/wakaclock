@@ -1088,6 +1088,64 @@ mod shared_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn healthy_historical_sources_do_not_make_parser_stage_stale() {
+        let path = std::env::temp_dir().join(format!("parser-fresh-{}.db", uuid::Uuid::new_v4()));
+        let store = ActivityStore::open(&path).unwrap();
+        let batch = ActivityBatch {
+            events: vec![],
+            cursor: ActivityCursor::default(),
+            records: 0,
+            contracts: BTreeMap::new(),
+        };
+        store
+            .commit_for_adapter("owner", "old-source", &batch, "claude-code", "cli")
+            .unwrap();
+        let old_ts = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        store
+            .conn
+            .execute(
+                "UPDATE activity_source_health SET last_observed_at=?1 WHERE scope='owner' AND source='old-source'",
+                [&old_ts],
+            )
+            .unwrap();
+        let stages = store.pipeline_health("owner", "fixture").unwrap();
+        let claude = stages
+            .iter()
+            .find(|s| s.adapter_id == "claude-code" && s.stage == "parser")
+            .unwrap();
+        assert_eq!(claude.status, "observed");
+        assert_eq!(claude.assessment(Utc::now()), "complete");
+
+        // Failing source still reports critical with its failure timestamp.
+        store
+            .parser_failed("owner", "broken-source", "claude-code", "cli")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE activity_source_health SET last_observed_at=?1 WHERE scope='owner' AND source='broken-source'",
+                [&old_ts],
+            )
+            .unwrap();
+        let stages = store.pipeline_health("owner", "fixture").unwrap();
+        let claude = stages
+            .iter()
+            .find(|s| s.adapter_id == "claude-code" && s.stage == "parser")
+            .unwrap();
+        assert_eq!(claude.status, "capture_failure");
+        assert_eq!(claude.failure_count, 1);
+        assert_eq!(claude.assessment(Utc::now()), "critical");
+        assert_eq!(
+            claude.last_observed_at.unwrap().to_rfc3339(),
+            chrono::DateTime::parse_from_rfc3339(&old_ts)
+                .unwrap()
+                .with_timezone(&Utc)
+                .to_rfc3339()
+        );
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
     fn claude_native_and_transcript_share_usage_identity_and_ordered_revisions() {
         let root = std::env::temp_dir();
         let at = Utc::now() - chrono::Duration::seconds(10);
@@ -1460,16 +1518,16 @@ impl ActivityStore {
     ) -> Result<Vec<crate::queue::PipelineStageHealth>, rusqlite::Error> {
         use crate::queue::PipelineStageHealth;
         let mut stages = Vec::new();
-        let mut parser=self.conn.prepare("SELECT adapter,surface,count(*) FILTER(WHERE status='capture_failure'),min(last_observed_at) FROM activity_source_health WHERE scope=?1 GROUP BY adapter,surface")?;
+        let mut parser=self.conn.prepare("SELECT adapter,surface,count(*) FILTER(WHERE status='capture_failure'),min(last_observed_at) FILTER(WHERE status='capture_failure') FROM activity_source_health WHERE scope=?1 GROUP BY adapter,surface")?;
         for row in parser.query_map([scope], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, u32>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         })? {
-            let (adapter, surface, errors, at) = row?;
+            let (adapter, surface, errors, failed_at) = row?;
             stages.push(PipelineStageHealth {
                 adapter_id: adapter,
                 execution_surface: surface,
@@ -1482,9 +1540,14 @@ impl ActivityStore {
                 .into(),
                 pending: Some(0),
                 failure_count: errors,
-                last_observed_at: chrono::DateTime::parse_from_rfc3339(&at)
-                    .ok()
-                    .map(|at| at.with_timezone(&Utc)),
+                last_observed_at: if errors > 0 {
+                    failed_at
+                        .as_deref()
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .map(|at| at.with_timezone(&Utc))
+                } else {
+                    Some(Utc::now())
+                },
                 oldest_pending_at: None,
                 error_code: None,
                 version: version.into(),
