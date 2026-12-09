@@ -380,6 +380,125 @@ fn native_hook_ack_is_local_private_idempotent_and_pause_survives_a_new_process(
 }
 
 #[test]
+fn antigravity_stop_status_retry_drains_spool_without_changing_accepted_evidence() {
+    let home = Home::new();
+    let now = chrono::Utc::now();
+    let first_at =
+        (now - chrono::Duration::seconds(50)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let retry_at =
+        (now - chrono::Duration::seconds(30)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let stop = json!({
+        "hook_event_name": "Stop",
+        "conversationId": "fixture-antigravity-stop",
+        "workspacePaths": [home.0],
+        "executionNum": 0,
+        "fullyIdle": false,
+        "failed": false
+    });
+    let submit = |metadata: &Value, observed_at: &str| {
+        home.command(
+            &[
+                "ai",
+                "activity-hook",
+                "--adapter",
+                "antigravity",
+                "--surface",
+                "ide",
+                "--observed-at",
+                observed_at,
+            ],
+            Some(metadata),
+        )
+    };
+    let accepted = submit(&stop, &first_at);
+    assert!(accepted.status.success());
+    let accepted: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    let accepted = &accepted["acknowledgement"];
+    assert_eq!(accepted["status"], "accepted");
+    assert_eq!(accepted["durable"], true);
+
+    let mut failed = stop.clone();
+    failed["failed"] = json!(true);
+    let known = submit(&failed, &retry_at);
+    assert!(
+        known.status.success(),
+        "{}",
+        String::from_utf8_lossy(&known.stderr)
+    );
+    let known: Value = serde_json::from_slice(&known.stdout).unwrap();
+    let known = &known["acknowledgement"];
+    assert_eq!(known["status"], "duplicate");
+    assert_eq!(known["durable"], true);
+    assert_eq!(known["event_id"], accepted["event_id"]);
+
+    let mut conflict = failed.clone();
+    conflict["workspacePaths"] = json!([home.0.join("another-workspace")]);
+    let conflict = submit(&conflict, &retry_at);
+    assert!(!conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&conflict.stderr).contains("activity_duplicate_evidence_conflict")
+    );
+
+    let scope: Value =
+        serde_json::from_slice(&home.command(&["journal-scope"], None).stdout).unwrap();
+    let scope = scope["scope_id"].as_str().unwrap();
+    let spool = home.0.join(".wakaclock/native-producer-spool").join(scope);
+    fs::create_dir_all(&spool).unwrap();
+    let observation_id = Uuid::new_v4().to_string();
+    let retained = spool.join(format!("{observation_id}.json"));
+    fs::write(
+        &retained,
+        json!({
+            "schema_version": 1,
+            "scope_id": scope,
+            "adapter_id": "antigravity",
+            "execution_surface": "ide",
+            "observation_id": observation_id,
+            "observed_at": retry_at,
+            "metadata": failed
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let sweep = home.command(&["capture", "run", "--once"], None);
+    assert!(
+        sweep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sweep.stderr)
+    );
+    let sweep: Value = serde_json::from_slice(&sweep.stdout).unwrap();
+    assert_eq!(sweep["producer_spool"]["status"], "observed");
+    assert_eq!(sweep["producer_spool"]["pending"], 0);
+    assert_eq!(sweep["producer_spool"]["failure_count"], 0);
+    assert!(!retained.exists());
+
+    let db = rusqlite::Connection::open(home.0.join(".wakaclock/capture.db")).unwrap();
+    let (count, payload): (i64, String) = db
+        .query_row(
+            "SELECT count(*), min(payload) FROM activity_inbox_v2",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let stored: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(stored["event_id"], accepted["event_id"]);
+    assert_eq!(stored["occurred_at"], first_at);
+    assert!(stored["status"].is_null());
+
+    let mut invocation = stop;
+    invocation["hook_event_name"] = json!("PostInvocation");
+    invocation["invocationNum"] = json!(0);
+    assert!(submit(&invocation, &first_at).status.success());
+    invocation["failed"] = json!(true);
+    let conflict = submit(&invocation, &retry_at);
+    assert!(!conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&conflict.stderr).contains("activity_duplicate_evidence_conflict")
+    );
+}
+
+#[test]
 fn cline_native_response_is_neutral_and_only_metadata_is_durable() {
     let home = Home::new();
     let input = json!({"hookName":"PostToolUse","taskId":"cline-fixture-session", "workspaceRoots":[home.0],

@@ -324,8 +324,11 @@ async fn drain_scope(directory: &Path, config: &Config, api: &ApiClient, scope: 
                     .map_err(std::io::Error::other)?;
                     let event = normalized.event.ok_or("producer_event_unresolved")?;
                     let expected = event.normalized().map_err(std::io::Error::other)?.event_id;
-                    let ack =
-                        crate::capture_service::submit_activity_v3(config, api, event).await?;
+                    let is_stop_hook = observation.metadata["hook_event_name"] == "Stop";
+                    let ack = crate::capture_service::submit_activity_v3_with_stop_retry(
+                        config, api, event, is_stop_hook,
+                    )
+                    .await?;
                     if ack["durable"] != true || ack["event_id"].as_str() != Some(expected.as_str())
                     {
                         return Ok(false);

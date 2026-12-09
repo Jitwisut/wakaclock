@@ -100,6 +100,15 @@ pub(crate) async fn submit_activity_v3(
     api: &ApiClient,
     event: wakaclock_core::ai::activity::BrokerActivityEventV3,
 ) -> Result<Value, Box<dyn std::error::Error>> {
+    submit_activity_v3_with_stop_retry(config, api, event, false).await
+}
+
+pub(crate) async fn submit_activity_v3_with_stop_retry(
+    config: &Config,
+    api: &ApiClient,
+    event: wakaclock_core::ai::activity::BrokerActivityEventV3,
+    is_stop_hook: bool,
+) -> Result<Value, Box<dyn std::error::Error>> {
     event.validate().map_err(std::io::Error::other)?;
     if wakaclock_core::runtime::paused("capture")
         || !wakaclock_core::runtime::capture_allowed_at(event.activity.occurred_at.timestamp())
@@ -126,17 +135,36 @@ pub(crate) async fn submit_activity_v3(
         if let Some(previous) =
             store.evidence_at_revision(&scope, &normalized.event_id, normalized.revision)?
         {
+            let previous_contract =
+                store.contract_for(&scope, &normalized.event_id, normalized.revision)?;
+            let contract = event.contract();
             let mut candidate = normalized.clone();
             // Re-observing the same native operation after stdout loss does not
             // move its original timestamp. Provider timestamps remain immutable.
             if event.provider_schema_version.ends_with("-hook_observed") {
                 candidate.occurred_at = previous.occurred_at;
             }
-            if candidate != previous
-                || store
-                    .contract_for(&scope, &normalized.event_id, normalized.revision)?
-                    .is_some_and(|contract| contract != event.contract())
+            // An Antigravity Stop can report failure after its marker was already
+            // accepted. It carries no measured interval. Keep the first evidence
+            // and require its contract and every other field to match.
+            if is_stop_hook
+                && event.adapter_id == "antigravity"
+                && event.provider_schema_version == "antigravity-hook-v1-hook_observed"
+                && previous_contract.as_ref() == Some(&contract)
+                && matches!(
+                    candidate.kind,
+                    ActivityKind::TaskEnd | ActivityKind::MessageComplete
+                )
+                && candidate.started_at.is_none()
+                && previous.started_at.is_none()
+                && matches!(
+                    (previous.status.as_deref(), candidate.status.as_deref()),
+                    (None, Some("failed")) | (Some("failed"), None)
+                )
             {
+                candidate.status.clone_from(&previous.status);
+            }
+            if candidate != previous || previous_contract.is_some_and(|prior| prior != contract) {
                 return Err("activity_duplicate_evidence_conflict".into());
             }
         }
