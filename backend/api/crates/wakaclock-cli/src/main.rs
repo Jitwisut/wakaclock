@@ -2762,6 +2762,7 @@ async fn run_command(
                 }
                 let raw: serde_json::Value =
                     serde_json::from_slice(&bytes).map_err(|_| "activity_hook_invalid_json")?;
+                let is_stop_hook = raw["hook_event_name"] == "Stop";
                 let mut normalized = wakaclock_core::ai::native_activity::normalize_hook(
                     &adapter,
                     &surface,
@@ -2775,7 +2776,13 @@ async fn run_command(
                 bytes.fill(0);
                 drop(bytes);
                 let acknowledgement = if let Some(event) = normalized.event.take() {
-                    capture_service::submit_activity_v3(&config, &api_client, event).await?
+                    capture_service::submit_activity_v3_with_stop_retry(
+                        &config,
+                        &api_client,
+                        event,
+                        is_stop_hook,
+                    )
+                    .await?
                 } else {
                     serde_json::json!({"status":"unavailable","durable":false})
                 };
