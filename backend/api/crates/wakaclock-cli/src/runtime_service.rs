@@ -507,9 +507,99 @@ pub fn install(component: &str) -> Result<Value, Box<dyn Error>> {
             b"1",
         )?;
     }
+    // Storage retention only; an install never fails because pruning did.
+    let removed = prune_unused_versions().unwrap_or_default();
     Ok(
-        json!({"installed":true,"component":component,"binary":installed.active,"sha256":installed.sha256,"paused_by_user":wakaclock_core::runtime::paused(component),"native_certification":"pending"}),
+        json!({"installed":true,"component":component,"binary":installed.active,"sha256":installed.sha256,"paused_by_user":wakaclock_core::runtime::paused(component),"native_certification":"pending","pruned_versions":removed.len()}),
     )
+}
+
+/// Versions newer than this are always kept, even when nothing references them.
+const UNUSED_VERSION_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
+
+/// Remove versioned service binaries that nothing can still run. A version is kept
+/// when it is the active or previous binary of either service, the running
+/// executable, named by a service manifest or an AI-agent hook configuration that
+/// embeds a staged CLI path, or younger than `UNUSED_VERSION_MIN_AGE`. Any
+/// unreadable service pointer stops pruning entirely.
+fn prune_unused_versions() -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let dir = directory()?;
+    let home = dirs::home_dir().ok_or("service_home_unavailable")?;
+    let binary_lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("binary.lock"))?;
+    binary_lock.lock_exclusive()?;
+    let mut references = Vec::new();
+    for component in ["capture", "delivery"] {
+        match fs::read(pointer(component)?) {
+            Ok(bytes) => {
+                let installed: Installed = serde_json::from_slice(&bytes)?;
+                references.push(installed.active.to_string_lossy().into_owned());
+                if let Some(previous) = installed.previous {
+                    references.push(previous.to_string_lossy().into_owned());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if let Ok(text) = fs::read_to_string(manifest(component)?) {
+            references.push(text);
+        }
+    }
+    references.push(std::env::current_exe()?.to_string_lossy().into_owned());
+    let hooks = home.join(".wakaclock/native-activity-hooks");
+    let mut files = vec![
+        home.join(".config/opencode/atoaxis-activity/plugin.ts"),
+        home.join(".copilot/hooks/atoaxis-activity.json"),
+    ];
+    if let Ok(entries) = fs::read_dir(&hooks) {
+        files.extend(entries.filter_map(|e| e.ok()).map(|e| e.path()));
+    }
+    for file in files {
+        if file.is_file() {
+            if let Ok(text) = fs::read_to_string(&file) {
+                references.push(text);
+            }
+        }
+    }
+    prune_versions_in(
+        &dir,
+        &references,
+        std::time::SystemTime::now(),
+        UNUSED_VERSION_MIN_AGE,
+    )
+}
+
+fn prune_versions_in(
+    dir: &Path,
+    references: &[String],
+    now: std::time::SystemTime,
+    min_age: std::time::Duration,
+) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut removed = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() != 64 || !name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if !metadata.is_dir() || references.iter().any(|text| text.contains(&name)) {
+            continue;
+        }
+        let old_enough = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= min_age);
+        if old_enough && fs::remove_dir_all(entry.path()).is_ok() {
+            removed.push(entry.path());
+        }
+    }
+    Ok(removed)
 }
 pub fn rollback(component: &str) -> Result<Value, Box<dyn Error>> {
     let dir = directory()?;
@@ -705,5 +795,40 @@ mod tests {
         .unwrap();
         assert!(mac.contains("com.atoaxis.wakaclock.delivery"));
         assert!(super::service_manifest("other", std::path::Path::new("x"), "").is_err());
+    }
+
+    #[test]
+    fn unused_versions_are_pruned_only_when_old_and_unreferenced() {
+        let dir = std::env::temp_dir().join(format!("service-versions-{}", uuid::Uuid::new_v4()));
+        let hash = |c: char| c.to_string().repeat(64);
+        for c in ['a', 'b', 'c', 'd'] {
+            std::fs::create_dir_all(dir.join(hash(c))).unwrap();
+            std::fs::write(dir.join(hash(c)).join("wakaclock"), b"x").unwrap();
+        }
+        std::fs::write(dir.join("capture.json"), b"{}").unwrap();
+        std::fs::create_dir_all(dir.join("not-a-version")).unwrap();
+        let references = vec![
+            format!("{{\"active\":\"/s/{}/wakaclock\"}}", hash('a')),
+            format!("python3 producer --cli /s/{}/wakaclock", hash('b')),
+        ];
+        let now = std::time::SystemTime::now();
+        let day = std::time::Duration::from_secs(86_400);
+        // Nothing is old enough yet.
+        assert!(super::prune_versions_in(&dir, &references, now, 14 * day)
+            .unwrap()
+            .is_empty());
+        let removed =
+            super::prune_versions_in(&dir, &references, now + 15 * day, 14 * day).unwrap();
+        let mut names: Vec<_> = removed
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![hash('c'), hash('d')]);
+        assert!(dir.join(hash('a')).exists());
+        assert!(dir.join(hash('b')).exists());
+        assert!(dir.join("capture.json").exists());
+        assert!(dir.join("not-a-version").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

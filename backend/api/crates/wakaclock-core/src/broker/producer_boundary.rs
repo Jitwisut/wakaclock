@@ -56,8 +56,45 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AppError> {
         }
         migration.commit()?;
     }
+    if !has_retention_columns(conn)? {
+        let migration = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        if !has_retention_columns(&migration)? {
+            // `received_at` stays NULL for rows written before this column existed;
+            // retention falls back to their stored `observed_at` for those rows.
+            migration.execute_batch(
+                "ALTER TABLE broker_tool_boundaries ADD COLUMN received_at INTEGER;
+                 ALTER TABLE broker_tool_boundaries ADD COLUMN payload_pruned INTEGER NOT NULL DEFAULT 0;
+                 UPDATE broker_tool_boundaries SET payload_pruned=1
+                  WHERE CASE WHEN json_valid(observation_json)
+                        THEN json_extract(observation_json,'$.payload_pruned')=1 ELSE 0 END;",
+            )?;
+        }
+        migration.commit()?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS broker_tool_boundaries_retention
+            ON broker_tool_boundaries(payload_pruned,received_at);
+        CREATE TABLE IF NOT EXISTS broker_retention_runs (
+            name TEXT PRIMARY KEY NOT NULL, ran_at INTEGER NOT NULL
+        );",
+    )?;
     Ok(())
 }
+
+fn has_retention_columns(conn: &Connection) -> Result<bool, AppError> {
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(broker_tool_boundaries)")?
+        .query_map([], |r| r.get(1))?
+        .collect::<Result<_, _>>()?;
+    Ok(columns.iter().any(|name| name == "payload_pruned"))
+}
+
+/// Settled pairs keep their full workspace snapshots this long before only the
+/// identity columns (ids, phase, payload/semantic hashes) and `observed_at` remain.
+pub const TOOL_BOUNDARY_PAYLOAD_RETENTION_DAYS: i64 = 7;
+const TOOL_BOUNDARY_PRUNE_INTERVAL_SECONDS: i64 = 6 * 60 * 60;
+const TOOL_BOUNDARY_PRUNE_BATCH: i64 = 500;
+const TOOL_BOUNDARY_PRUNE_RUN: &str = "tool_boundary_payloads";
 
 fn has_absence_column(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
@@ -112,7 +149,8 @@ impl BrokerStore {
     ) -> Result<Option<String>, AppError> {
         Ok(self.conn.query_row(
             "SELECT observation_json FROM broker_tool_boundaries
-             WHERE scope_id=?1 AND observation_id=?2 AND payload_hash=?3 AND phase IN ('before','after')",
+             WHERE scope_id=?1 AND observation_id=?2 AND payload_hash=?3 AND phase IN ('before','after')
+               AND payload_pruned=0",
             params![scope, observation, payload_hash],
             |row| row.get(0),
         ).optional()?)
@@ -242,9 +280,9 @@ impl BrokerStore {
             params![receipt.scope_id, receipt.pair_id],
         )?;
         tx.execute(
-            "INSERT INTO broker_tool_boundaries(scope_id,observation_id,pair_id,phase,payload_hash,semantic_hash,observation_json)
-             VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![receipt.scope_id,receipt.observation_id,receipt.pair_id,receipt.phase,receipt.payload_hash,receipt.semantic_hash,receipt.observation_json],
+            "INSERT INTO broker_tool_boundaries(scope_id,observation_id,pair_id,phase,payload_hash,semantic_hash,observation_json,received_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![receipt.scope_id,receipt.observation_id,receipt.pair_id,receipt.phase,receipt.payload_hash,receipt.semantic_hash,receipt.observation_json,chrono::Utc::now().timestamp()],
         )?;
         if receipt.unavailable || receipt.phase == "abort" {
             tx.execute("UPDATE broker_tool_pairs SET status=?3,last_error_code=?4 WHERE scope_id=?1 AND pair_id=?2 AND status='pending'",
@@ -365,6 +403,81 @@ impl BrokerStore {
         }))
     }
 
+    /// Replace the workspace snapshots of settled (materialized or aborted) pairs
+    /// older than the retention window with a small stub. Rows are never deleted:
+    /// the ids and hashes keep a late re-send classified as `Duplicate`, and
+    /// observations still bound to an unexpired replay reference are kept whole.
+    /// Pending pairs are left untouched. Runs at most every six hours once a pass
+    /// finishes; an unfinished pass (more than `max_batches` batches) continues
+    /// on the next call. Returns the number of rows pruned.
+    pub fn prune_settled_tool_boundary_payloads(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        max_batches: usize,
+    ) -> Result<usize, AppError> {
+        let now_ts = now.timestamp();
+        let last: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT ran_at FROM broker_retention_runs WHERE name=?1",
+                [TOOL_BOUNDARY_PRUNE_RUN],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if last.is_some_and(|ran| now_ts - ran < TOOL_BOUNDARY_PRUNE_INTERVAL_SECONDS) {
+            return Ok(0);
+        }
+        let cutoff = now - chrono::Duration::days(TOOL_BOUNDARY_PAYLOAD_RETENTION_DAYS);
+        let cutoff_iso = cutoff.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let mut pruned = 0usize;
+        let mut finished = false;
+        for _ in 0..max_batches {
+            let changed = self.conn.execute(
+                "UPDATE broker_tool_boundaries
+                 SET payload_pruned=1,
+                     observation_json=json_object('payload_pruned',1,'observed_at',
+                        CASE WHEN json_valid(observation_json)
+                        THEN json_extract(observation_json,'$.observed_at') END)
+                 WHERE rowid IN (
+                    SELECT b.rowid FROM broker_tool_boundaries b
+                    JOIN broker_tool_pairs p ON p.scope_id=b.scope_id AND p.pair_id=b.pair_id
+                    WHERE b.payload_pruned=0 AND p.status IN ('materialized','aborted')
+                      AND CASE WHEN b.received_at IS NOT NULL THEN b.received_at < ?1
+                               WHEN json_valid(b.observation_json)
+                               THEN json_extract(b.observation_json,'$.observed_at') < ?2
+                               ELSE 0 END
+                      AND NOT EXISTS (SELECT 1 FROM broker_replay_boundary_refs r
+                          WHERE r.scope_id=b.scope_id AND r.observation_id=b.observation_id
+                            AND r.expires_at > ?3)
+                    LIMIT ?4)",
+                params![cutoff.timestamp(), cutoff_iso, now_ts, TOOL_BOUNDARY_PRUNE_BATCH],
+            )?;
+            pruned += changed;
+            if (changed as i64) < TOOL_BOUNDARY_PRUNE_BATCH {
+                finished = true;
+                break;
+            }
+        }
+        if finished {
+            self.conn.execute(
+                "INSERT INTO broker_retention_runs(name,ran_at) VALUES(?1,?2)
+                 ON CONFLICT(name) DO UPDATE SET ran_at=excluded.ran_at",
+                params![TOOL_BOUNDARY_PRUNE_RUN, now_ts],
+            )?;
+        }
+        if pruned > 0 {
+            let mode: i64 = self
+                .conn
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+            // Only an INCREMENTAL database can return pages to the filesystem
+            // here; otherwise freed pages are reused by later inserts.
+            if mode == 2 {
+                self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
+            }
+        }
+        Ok(pruned)
+    }
+
     pub fn note_tool_pair_retry(
         &self,
         scope: &str,
@@ -474,6 +587,196 @@ mod tests {
             BrokerIngestOutcome::Duplicate
         );
         assert!(store.load_tool_pair("owner-b", "pair").unwrap().is_some());
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn json_for(store: &BrokerStore, scope: &str, id: &str) -> String {
+        store
+            .conn
+            .query_row(
+                "SELECT observation_json FROM broker_tool_boundaries WHERE scope_id=?1 AND observation_id=?2",
+                params![scope, id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn pair<'a>(
+        scope: &'a str,
+        pair: &'a str,
+        id: &'a str,
+        phase: &'a str,
+        json: &'a str,
+    ) -> BoundaryReceipt<'a> {
+        BoundaryReceipt {
+            scope_id: scope,
+            observation_id: id,
+            pair_id: pair,
+            phase,
+            payload_hash: "hash",
+            semantic_hash: "semantic",
+            observation_json: json,
+            unavailable: false,
+        }
+    }
+
+    #[test]
+    fn retention_strips_only_settled_unreferenced_snapshots_past_the_window() {
+        let path = std::env::temp_dir().join(format!(
+            "tool-boundary-retention-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let big = r#"{"observed_at":"2026-12-01T00:00:00Z","metadata":{"snapshot":"large"}}"#;
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        for (p, a, b) in [("done", "d1", "d2"), ("replayed", "r1", "r2"), ("open", "o1", "")] {
+            store.accept_tool_boundary(pair("s", p, a, "before", big)).unwrap();
+            if !b.is_empty() {
+                store.accept_tool_boundary(pair("s", p, b, "after", big)).unwrap();
+                store.finish_tool_pair("s", p, "materialized").unwrap();
+            }
+        }
+        store.accept_tool_boundary(pair("s", "cancel", "c1", "before", big)).unwrap();
+        store.accept_tool_boundary(pair("s", "cancel", "c2", "abort", big)).unwrap();
+        let live_ref = chrono::Utc::now().timestamp() + 30 * 86_400;
+        store.bind_replay_boundary_ref("s", "r1", "receipt", live_ref, None).unwrap();
+
+        // Inside the window nothing changes.
+        assert_eq!(
+            store
+                .prune_settled_tool_boundary_payloads(chrono::Utc::now(), 10)
+                .unwrap(),
+            0
+        );
+        let later = chrono::Utc::now() + chrono::Duration::days(8);
+        // The first call above finished a pass, so the 6-hour gate applies.
+        assert_eq!(
+            store
+                .prune_settled_tool_boundary_payloads(chrono::Utc::now(), 10)
+                .unwrap(),
+            0
+        );
+        assert_eq!(store.prune_settled_tool_boundary_payloads(later, 10).unwrap(), 5);
+        for id in ["d1", "d2", "r2", "c1", "c2"] {
+            let stub: serde_json::Value =
+                serde_json::from_str(&json_for(&store, "s", id)).unwrap();
+            assert_eq!(stub["payload_pruned"], 1);
+            assert_eq!(stub["observed_at"], "2026-12-01T00:00:00Z");
+        }
+        assert_eq!(json_for(&store, "s", "r1"), big, "replay-bound row kept");
+        assert_eq!(json_for(&store, "s", "o1"), big, "pending pair kept");
+        assert_eq!(
+            store.load_tool_pair("s", "open").unwrap().unwrap().observations,
+            vec![big.to_string()]
+        );
+        // A late re-send of a pruned observation is still a duplicate.
+        assert_eq!(
+            store.accept_tool_boundary(pair("s", "done", "d2", "after", big)).unwrap(),
+            BrokerIngestOutcome::Duplicate
+        );
+        assert!(store
+            .accept_tool_boundary(pair("s", "done", "d3", "after", big))
+            .is_err());
+        assert!(store.replay_boundary_observation("s", "d1", "hash").unwrap().is_none());
+        assert_eq!(
+            store.tool_boundary_health("s").unwrap()["materialized"],
+            2
+        );
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn retention_uses_observed_at_for_legacy_rows_and_resumes_unfinished_passes() {
+        let path = std::env::temp_dir().join(format!(
+            "tool-boundary-retention-legacy-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let old = r#"{"observed_at":"2026-01-01T00:00:00Z"}"#;
+        let fresh = r#"{"observed_at":"2999-01-01T00:00:00Z"}"#;
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        let ids: Vec<(String, String)> = (0..501)
+            .map(|i| (format!("p{i}"), format!("o{i}")))
+            .collect();
+        for (p, o) in &ids {
+            store.accept_tool_boundary(pair("s", p, o, "abort", old)).unwrap();
+        }
+        store.accept_tool_boundary(pair("s", "new", "n1", "abort", fresh)).unwrap();
+        store
+            .conn
+            .execute("UPDATE broker_tool_boundaries SET received_at=NULL", [])
+            .unwrap();
+        let now = chrono::Utc::now();
+        // One full batch leaves the pass unfinished, so the next call continues.
+        assert_eq!(store.prune_settled_tool_boundary_payloads(now, 1).unwrap(), 500);
+        assert_eq!(store.prune_settled_tool_boundary_payloads(now, 1).unwrap(), 1);
+        assert_eq!(store.prune_settled_tool_boundary_payloads(now, 1).unwrap(), 0);
+        assert_eq!(json_for(&store, "s", "n1"), fresh);
+        drop(store);
+        // Reopening re-runs initialize without touching stubs or the marker column.
+        let store = BrokerStore::open_at(&path).unwrap();
+        let pruned: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM broker_tool_boundaries WHERE payload_pruned=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pruned, 501);
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn migration_marks_rows_stubbed_before_the_retention_columns_existed() {
+        let path = std::env::temp_dir().join(format!(
+            "tool-boundary-retention-migrate-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"CREATE TABLE broker_tool_boundaries (
+                    scope_id TEXT NOT NULL, observation_id TEXT NOT NULL,
+                    pair_id TEXT NOT NULL, phase TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL, semantic_hash TEXT NOT NULL,
+                    observation_json TEXT NOT NULL,
+                    PRIMARY KEY(scope_id,observation_id),
+                    UNIQUE(scope_id,pair_id,phase));
+                 INSERT INTO broker_tool_boundaries VALUES
+                    ('s','a','p','before','h','x','{"payload_pruned":1,"observed_at":"2026-01-01T00:00:00Z"}'),
+                    ('s','b','p','after','h','x','{"observed_at":"2026-01-01T00:00:00Z"}'),
+                    ('s','c','q','before','h','x','not json');"#,
+            )
+            .unwrap();
+        }
+        let store = BrokerStore::open_at(&path).unwrap();
+        let flags: Vec<i64> = store
+            .conn
+            .prepare("SELECT payload_pruned FROM broker_tool_boundaries ORDER BY observation_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(flags, vec![1, 0, 0]);
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn new_broker_databases_return_freed_pages_incrementally() {
+        let path = std::env::temp_dir().join(format!(
+            "tool-boundary-autovacuum-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = BrokerStore::open_at(&path).unwrap();
+        let mode: i64 = store
+            .conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 2);
         drop(store);
         let _ = std::fs::remove_file(path);
     }

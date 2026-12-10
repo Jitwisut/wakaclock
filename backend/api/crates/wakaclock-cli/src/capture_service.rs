@@ -567,6 +567,10 @@ async fn run_inner(
                     .unwrap_or_else(|_| json!({"status":"unavailable"}));
             }
         }
+        if !dry_run && date.is_none() && began.elapsed() < Duration::from_secs(10) {
+            // Storage retention only: a failure here never affects capture status.
+            let _ = crate::producer_tool_boundary::prune_settled_payloads();
+        }
         let producer_spool = if dry_run {
             json!({"status":"not_checked_dry_run"})
         } else {

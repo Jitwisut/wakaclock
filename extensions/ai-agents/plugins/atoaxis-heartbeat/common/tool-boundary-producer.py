@@ -571,6 +571,13 @@ def retain(phase, input, surface, home, activity_id=None, deadline=None):
     common.durable_file(stage, json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode())
     os.replace(stage, file)
     common.sync_dir(directory)
+    if phase in ("after", "abort"):
+        # The after/abort record is durable in the spool and carries everything the
+        # pair needs; the cached before copy has no later reader.
+        try:
+            cache.unlink(missing_ok=True)
+        except OSError:
+            pass
     if phase == "before":
         cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         common.sync_dir(cache_dir.parent)
@@ -590,7 +597,35 @@ def retain(phase, input, surface, home, activity_id=None, deadline=None):
             finally:
                 stage.unlink()
                 common.sync_dir(cache_dir)
+        # Only after this call's own before copy is published, so a host kill
+        # during the sweep can never cost the after-hook its evidence.
+        sweep_stale_before_evidence(cache_dir, cache)
     return file, record
+
+
+BEFORE_EVIDENCE_MAX_AGE_SECONDS = 7 * 86400
+BEFORE_EVIDENCE_SWEEP_LIMIT = 500
+
+
+def sweep_stale_before_evidence(cache_dir, keep):
+    """Drop cached before copies whose after/abort never arrived within a week."""
+    cutoff = time.time() - BEFORE_EVIDENCE_MAX_AGE_SECONDS
+    try:
+        entries = list(os.scandir(cache_dir))
+    except OSError:
+        return
+    removed = 0
+    for entry in entries:
+        if removed >= BEFORE_EVIDENCE_SWEEP_LIMIT:
+            return
+        try:
+            if (entry.name.endswith(".before.json") and entry.path != str(keep)
+                    and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < cutoff):
+                os.unlink(entry.path)
+                removed += 1
+        except OSError:
+            pass
 
 
 def replay_activity_id(input, call_id):

@@ -1111,6 +1111,7 @@ impl BrokerStore {
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.execute_batch(
             "
+            PRAGMA auto_vacuum = INCREMENTAL;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = FULL;
             CREATE TABLE IF NOT EXISTS broker_events (
