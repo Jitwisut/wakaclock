@@ -6,6 +6,8 @@ use std::path::Path;
 /// Resumes from a byte offset rather than re-parsing the whole file on every cycle, and
 /// never fails the whole read on one oversized line (plan.md 8.4: "Cap individual
 /// record size and batch work").
+pub(super) const OVERSIZED_HEAD_BYTES: usize = 256;
+
 pub(super) struct JsonlCursorReader {
     reader: BufReader<File>,
     offset: u64,
@@ -16,6 +18,10 @@ pub(super) struct LineRead {
     /// rather than attempt to parse a truncated/oversized line as JSON.
     pub text: String,
     pub too_large: bool,
+    /// The first bytes of an oversized line (lossy UTF-8, at most
+    /// `OVERSIZED_HEAD_BYTES`) so a caller can recognise the record's outer
+    /// `type` and decide whether skipping it is safe. Empty otherwise.
+    pub head: String,
     /// Byte offset at which this complete line started. Callers that need to
     /// resume a multi-record operation can rewind to this boundary without
     /// ever seeking into the middle of a JSONL record.
@@ -53,14 +59,16 @@ impl JsonlCursorReader {
         self.offset = start_offset + read as u64;
         buf.pop();
         let too_large = buf.len() > max_bytes;
-        let text = if too_large {
-            String::new()
+        let (text, head) = if too_large {
+            let head = &buf[..buf.len().min(OVERSIZED_HEAD_BYTES)];
+            (String::new(), String::from_utf8_lossy(head).into_owned())
         } else {
-            String::from_utf8_lossy(&buf).into_owned()
+            (String::from_utf8_lossy(&buf).into_owned(), String::new())
         };
         Ok(Some(LineRead {
             text,
             too_large,
+            head,
             offset_before: start_offset,
             offset_after: self.offset,
         }))

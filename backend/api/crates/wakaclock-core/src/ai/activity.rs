@@ -278,6 +278,14 @@ pub fn parse_activity(
 ) -> Result<ActivityBatch, String> {
     parse_activity_bounded(path, previous, now, 2000)
 }
+/// Outer `type` of a JSONL record from its leading bytes. Codex writes
+/// `{"timestamp":…,"ordinal":…,"type":"…","payload":…}`, so the first `"type"`
+/// key before `"payload"` is the record's own type, never a nested one.
+fn oversized_record_type(head: &str) -> Option<&str> {
+    let before_payload = head.split("\"payload\"").next()?;
+    let rest = before_payload.split_once("\"type\":\"")?.1;
+    rest.split_once('"').map(|(kind, _)| kind)
+}
 fn parse_activity_bounded(
     path: &Path,
     previous: &ActivityCursor,
@@ -315,6 +323,15 @@ fn parse_activity_bounded(
             break;
         };
         if line.too_large {
+            // Codex writes context compaction as one `compacted` record that can
+            // exceed the cap; it carries no tool or turn timing, so step past it
+            // instead of pinning the cursor on it forever. Any other oversized
+            // record still fails closed.
+            if oversized_record_type(&line.head) == Some("compacted") {
+                cursor.offset = line.offset_after;
+                records += 1;
+                continue;
+            }
             return Err("transcript_record_too_large".into());
         }
         let r: Value = serde_json::from_str(&line.text).map_err(|_| "transcript_invalid_json")?;
@@ -586,10 +603,15 @@ fn parse_activity_bounded(
                     }
                 }
                 "function_call_output" | "custom_tool_call_output" => {
-                    if inspect && p["call_id"].as_str().is_none_or(str::is_empty) {
+                    // Codex also injects ambient context (e.g. in-app browser state)
+                    // as an output that has its own `id` and no `call_id`. It answers
+                    // no call, so it completes nothing; only an output with neither
+                    // identifier is malformed.
+                    let call_id = p["call_id"].as_str().filter(|id| !id.is_empty());
+                    if inspect && call_id.is_none() && p["id"].as_str().is_none_or(str::is_empty) {
                         return Err("activity_operation_id_missing".into());
                     }
-                    if let Some(id) = p["call_id"].as_str() {
+                    if let Some(id) = call_id {
                         if let Some(call) = c.calls.get_mut(id) {
                             call.completed = Some(at);
                         }
@@ -1843,6 +1865,75 @@ mod tests {
                 .tool
                 .as_deref(),
             Some("exec_command")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn oversized_compacted_records_are_stepped_over_and_others_fail_closed() {
+        let huge = "x".repeat(4 * 1024 * 1024 + 16);
+        let compacted = format!(
+            r#"{{"timestamp":"2026-10-06T18:00:00Z","ordinal":3,"type":"compacted","payload":{{"message":"","replacement_history":"{huge}"}}}}"#
+        );
+        let call = record(
+            "2026-10-06T18:00:01Z",
+            "response_item",
+            json!({"type":"function_call","call_id":"after","name":"exec"}),
+        );
+        let path = file(&[meta()]);
+        std::fs::write(&path, format!("{}\n{compacted}\n{call}\n", meta())).unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-10-06T18:00:40Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let b = parse_activity(&path, &ActivityCursor::default(), now).unwrap();
+        assert_eq!(b.cursor.offset, std::fs::metadata(&path).unwrap().len());
+        assert!(b
+            .events
+            .iter()
+            .any(|e| e.kind == ActivityKind::ToolStart && e.tool.as_deref() == Some("exec")));
+
+        let other = compacted.replace(r#""type":"compacted""#, r#""type":"response_item""#);
+        std::fs::write(&path, format!("{}\n{other}\n", meta())).unwrap();
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), now)
+                .err()
+                .as_deref(),
+            Some("transcript_record_too_large")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn ambient_outputs_with_only_an_item_id_complete_nothing() {
+        let now = DateTime::parse_from_rfc3339("2026-10-06T18:00:40Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let path = file(&[
+            meta(),
+            record(
+                "2026-10-06T18:00:00Z",
+                "response_item",
+                json!({"type":"function_call_output","id":"fco_ambient","name":"browser_tabs","output":"SECRET_CONTEXT"}),
+            ),
+        ]);
+        let b = parse_activity(&path, &ActivityCursor::default(), now).unwrap();
+        assert!(b.events.is_empty());
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                meta(),
+                record(
+                    "2026-10-06T18:00:00Z",
+                    "response_item",
+                    json!({"type":"function_call_output","output":"x"}),
+                )
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), now)
+                .err()
+                .as_deref(),
+            Some("activity_operation_id_missing")
         );
         std::fs::remove_file(path).unwrap();
     }
