@@ -429,6 +429,25 @@ impl BrokerStore {
         }
         let cutoff = now - chrono::Duration::days(TOOL_BOUNDARY_PAYLOAD_RETENTION_DAYS);
         let cutoff_iso = cutoff.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        // A pair that kept a single boundary past the window will never get its
+        // other half (the producer only keeps its own before copy for 7 days), so
+        // it can never materialize. Settle it as aborted so its snapshot becomes
+        // prunable instead of growing the broker forever. Pairs with both halves
+        // or a staged batch are left to the materializer.
+        self.conn.execute(
+            "UPDATE broker_tool_pairs AS p
+             SET status='aborted', last_error_code='stale_pending_aborted'
+             WHERE p.status='pending' AND p.batch_json IS NULL
+               AND (SELECT COUNT(*) FROM broker_tool_boundaries b
+                    WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id)=1
+               AND EXISTS (SELECT 1 FROM broker_tool_boundaries b
+                    WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id
+                      AND CASE WHEN b.received_at IS NOT NULL THEN b.received_at < ?1
+                               WHEN json_valid(b.observation_json)
+                               THEN json_extract(b.observation_json,'$.observed_at') < ?2
+                               ELSE 0 END)",
+            params![cutoff.timestamp(), cutoff_iso],
+        )?;
         let mut pruned = 0usize;
         let mut finished = false;
         for _ in 0..max_batches {
@@ -653,6 +672,11 @@ mod tests {
                 store.finish_tool_pair("s", p, "materialized").unwrap();
             }
         }
+        // Both halves arrived but the pair is not materialized yet: a stale
+        // single-boundary pair is settled as aborted, this one must stay pending.
+        store
+            .accept_tool_boundary(pair("s", "open", "o2", "after", big))
+            .unwrap();
         store
             .accept_tool_boundary(pair("s", "cancel", "c1", "before", big))
             .unwrap();
@@ -697,8 +721,9 @@ mod tests {
                 .load_tool_pair("s", "open")
                 .unwrap()
                 .unwrap()
-                .observations,
-            vec![big.to_string()]
+                .observations
+                .len(),
+            2
         );
         // A late re-send of a pruned observation is still a duplicate.
         assert_eq!(
@@ -807,6 +832,72 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(flags, vec![1, 0, 0]);
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn single_boundary_pairs_past_the_window_are_aborted_then_pruned() {
+        let path =
+            std::env::temp_dir().join(format!("tool-boundary-stale-{}.db", uuid::Uuid::new_v4()));
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        let big = r#"{"observed_at":"2026-01-01T00:00:00Z","pad":"snapshot"}"#;
+        store
+            .accept_tool_boundary(pair("s", "orphan", "o1", "before", big))
+            .unwrap();
+        store
+            .accept_tool_boundary(pair("s", "late-after", "l1", "after", big))
+            .unwrap();
+        store
+            .accept_tool_boundary(pair("s", "both", "b1", "before", big))
+            .unwrap();
+        store
+            .accept_tool_boundary(pair("s", "both", "b2", "after", big))
+            .unwrap();
+        store
+            .accept_tool_boundary(pair("s", "staged", "s1", "before", big))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE broker_tool_pairs SET batch_json='{}' WHERE pair_id='staged'",
+                [],
+            )
+            .unwrap();
+        let status = |store: &BrokerStore, pair: &str| -> (String, Option<String>) {
+            store
+                .conn
+                .query_row(
+                    "SELECT status,last_error_code FROM broker_tool_pairs WHERE pair_id=?1",
+                    [pair],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        // Inside the window nothing changes.
+        assert_eq!(
+            store
+                .prune_settled_tool_boundary_payloads(chrono::Utc::now(), 4)
+                .unwrap(),
+            0
+        );
+        assert_eq!(status(&store, "orphan").0, "pending");
+
+        let later = chrono::Utc::now() + chrono::Duration::days(8);
+        assert_eq!(
+            store
+                .prune_settled_tool_boundary_payloads(later, 4)
+                .unwrap(),
+            2
+        );
+        for orphan in ["orphan", "late-after"] {
+            assert_eq!(
+                status(&store, orphan),
+                ("aborted".into(), Some("stale_pending_aborted".into()))
+            );
+        }
+        assert_eq!(status(&store, "both").0, "pending");
+        assert_eq!(status(&store, "staged").0, "pending");
         drop(store);
         let _ = std::fs::remove_file(path);
     }
