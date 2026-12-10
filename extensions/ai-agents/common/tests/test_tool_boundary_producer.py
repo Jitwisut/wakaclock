@@ -193,6 +193,42 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(after["metadata"]["snapshot"]["files"]["a.ts"]["line_count"], 2)
             self.assertEqual(after["metadata"]["numstat"], {})
 
+    def test_after_and_abort_remove_cached_before_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp); root = home / "repo"; root.mkdir(); self.bind(home)
+            (root / "a.ts").write_text("one\n")
+            evidence = home / ".wakaclock/tool-boundary-evidence"
+            producer.retain("before", self.input(root), "cli", home)
+            self.assertEqual(len(list(evidence.rglob("*.before.json"))), 1)
+            (root / "a.ts").write_text("one\ntwo\n")
+            _, after = producer.retain("after", self.input(root), "cli", home)
+            # The cached before snapshot still fed the after measurement.
+            self.assertEqual(after["metadata"]["snapshot"]["files"]["a.ts"]["line_count"], 2)
+            self.assertEqual(list(evidence.rglob("*.before.json")), [])
+            aborted = dict(self.input(root), tool_event_id="aborted-call")
+            producer.retain("before", aborted, "cli", home)
+            self.assertEqual(len(list(evidence.rglob("*.before.json"))), 1)
+            producer.retain("abort", aborted, "cli", home)
+            self.assertEqual(list(evidence.rglob("*.before.json")), [])
+
+    def test_before_sweeps_only_week_old_orphaned_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp); root = home / "repo"; root.mkdir(); self.bind(home)
+            scope_dir = home / ".wakaclock/tool-boundary-evidence" / ("a" * 64)
+            (scope_dir / "stat-cache").mkdir(parents=True)
+            old = scope_dir / "old.before.json"; old.write_text("{}")
+            recent = scope_dir / "recent.before.json"; recent.write_text("{}")
+            other = scope_dir / "notes.json"; other.write_text("{}")
+            week = time.time() - 8 * 86400
+            for path in (old, other, scope_dir / "stat-cache"):
+                os.utime(path, (week, week))
+            producer.retain("before", self.input(root), "cli", home)
+            self.assertFalse(old.exists())
+            self.assertTrue(recent.exists())
+            self.assertTrue(other.exists())
+            self.assertTrue((scope_dir / "stat-cache").is_dir())
+            self.assertEqual(len(list(scope_dir.glob("*.before.json"))), 2)
+
     def test_cached_before_conflict_stops_before_cli_or_new_spool(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp); root = home / "repo"; root.mkdir(); self.bind(home)

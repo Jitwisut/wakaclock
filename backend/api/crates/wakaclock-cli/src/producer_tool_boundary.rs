@@ -653,6 +653,12 @@ pub(crate) fn drain_pending(
     Ok(completed)
 }
 
+/// Bounded per tick: at most four batches of 500 rows, and a finished pass
+/// waits six hours (see `BrokerStore::prune_settled_tool_boundary_payloads`).
+pub(crate) fn prune_settled_payloads() -> Result<usize, AppError> {
+    BrokerStore::open()?.prune_settled_tool_boundary_payloads(Utc::now(), 4)
+}
+
 pub(crate) fn health(api: &ApiClient) -> Result<serde_json::Value, AppError> {
     let mut total = serde_json::json!({"pending":0,"ready":0,"unavailable":0,"retry_pending":0,"materialized":0,"aborted":0,"clock_unconfirmed":0});
     let store = BrokerStore::open()?;
