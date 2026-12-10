@@ -2,7 +2,11 @@ import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { HeartbeatStream } from '@/app/dashboard/(auth)/wakaclock/heartbeats/components/heartbeat-stream';
-import { EMPTY_HEARTBEAT_FILTER, type HeartbeatFilter } from '@/lib/wakaclock/heartbeat-stats';
+import {
+  EMPTY_HEARTBEAT_FILTER,
+  type HeartbeatFilter,
+  isProjectHeartbeat,
+} from '@/lib/wakaclock/heartbeat-stats';
 import type { HeartbeatItem } from '@/lib/wakaclock/types';
 
 const motion = vi.hoisted(() => ({ reduced: true }));
@@ -34,12 +38,13 @@ function fixture(index: number): HeartbeatItem {
     ai_agent: index === 0 ? 'codex' : null,
   };
 }
-function setup(rows: HeartbeatItem[], initial = EMPTY_HEARTBEAT_FILTER) {
+function setup(rows: HeartbeatItem[], initial = EMPTY_HEARTBEAT_FILTER, fileWritesOnly = false) {
   const open = vi.fn();
   function Harness() {
     const [filter, setFilter] = useState<HeartbeatFilter>(initial);
     return (
       <HeartbeatStream
+        fileWritesOnly={fileWritesOnly}
         filter={filter}
         onFilterChange={setFilter}
         onOpen={open}
@@ -79,6 +84,50 @@ it('keeps fresh and existing rows interactive when motion is enabled', () => {
   fireEvent.click(screen.getByText('file-0.ts'));
   fireEvent.click(screen.getByText('file-1.ts'));
   expect(open.mock.calls).toEqual([[0], [1]]);
+});
+
+it('keeps the main stream restricted to file writes after clearing filters', () => {
+  setup(
+    [
+      fixture(0),
+      fixture(1),
+      { ...fixture(2), entity: 'app-with-write-flag', entity_type: 'app' },
+    ],
+    EMPTY_HEARTBEAT_FILTER,
+    true
+  );
+
+  expect(screen.getByRole('button', { name: /file-0\.ts.*TypeScript.*codex/i })).toBeVisible();
+  expect(screen.queryByText('file-1.ts')).not.toBeInTheDocument();
+  expect(screen.queryByText('app-with-write-flag')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'app' } });
+  expect(screen.getByText('No file writes match these filters.')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+});
+
+it('shows app activity only for the selected project identity in a project stream', () => {
+  const rows = [
+    { ...fixture(0), project_id: 'selected' },
+    {
+      ...fixture(1),
+      ai_agent: 'codex',
+      actor_type: 'ai_verified',
+      entity: 'codex',
+      entity_type: 'app',
+      project_id: 'selected',
+    },
+    { ...fixture(2), entity: 'another-project.ts', project_id: 'other' },
+    { ...fixture(3), entity: 'legacy-same-name.ts', project_id: null },
+    { ...fixture(4), entity: 'missing-project-id.ts' },
+  ];
+
+  setup(rows.filter((row) => isProjectHeartbeat(row, 'selected')));
+  expect(screen.getByRole('button', { name: /codex.*App activity/i })).toBeVisible();
+  expect(screen.getByText('file-0.ts')).toBeVisible();
+  expect(screen.queryByText('another-project.ts')).not.toBeInTheDocument();
+  expect(screen.queryByText('legacy-same-name.ts')).not.toBeInTheDocument();
+  expect(screen.queryByText('missing-project-id.ts')).not.toBeInTheDocument();
 });
 it('filters writes and AI independently and clears each dimension chip', () => {
   setup([fixture(0), fixture(1)], {

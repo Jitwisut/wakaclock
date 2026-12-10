@@ -25,6 +25,7 @@ import {
   heartbeatHour,
   heartbeatMatchedAuthor,
   isAiHeartbeat,
+  isFileWriteHeartbeat,
   isFilterActive,
   matchesHeartbeatFilter,
   splitEntityPath,
@@ -147,6 +148,7 @@ function StreamRow({
               </span>
             )}
             {hb.language && <span>{hb.language}</span>}
+            {hb.entity_type === 'app' && <span>App activity</span>}
             <span className="hidden lg:inline">{hb.category}</span>
             <span className="hidden lg:inline">Editor: {displayEditor(hb.editor)}</span>
           </span>
@@ -181,6 +183,7 @@ function StreamRow({
 }
 
 export function HeartbeatStream({
+  fileWritesOnly = false,
   filter,
   freshKeys,
   keys,
@@ -188,6 +191,7 @@ export function HeartbeatStream({
   onOpen,
   rows,
 }: {
+  fileWritesOnly?: boolean;
   filter: HeartbeatFilter;
   freshKeys: ReadonlySet<string>;
   keys: readonly string[];
@@ -204,13 +208,16 @@ export function HeartbeatStream({
 
   // Newest first; indices point back into the API's ascending array so row keys
   // stay stable when a refetch appends.
-  const matching = React.useMemo(() => {
+  const { eligibleCount, matching } = React.useMemo(() => {
     const indices: number[] = [];
+    let eligible = 0;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (fileWritesOnly && !isFileWriteHeartbeat(rows[i])) continue;
+      eligible += 1;
       if (matchesHeartbeatFilter(rows[i], filter)) indices.push(i);
     }
-    return indices;
-  }, [filter, rows]);
+    return { eligibleCount: eligible, matching: indices };
+  }, [fileWritesOnly, filter, rows]);
 
   const groups = React.useMemo(() => {
     const out: Array<{ hour: number; indices: number[]; total: number }> = [];
@@ -231,6 +238,7 @@ export function HeartbeatStream({
   }, [limit, matching, rows]);
 
   const set = (patch: Partial<HeartbeatFilter>) => onFilterChange({ ...filter, ...patch });
+  const eventLabel = fileWritesOnly ? 'file writes' : 'heartbeats';
   const chips: Array<{ clear: () => void; key: string; label: string }> = [];
   if (filter.agent !== null) {
     chips.push({ clear: () => set({ agent: null }), key: 'a', label: `Agent: ${filter.agent}` });
@@ -260,8 +268,8 @@ export function HeartbeatStream({
             <h2 className="text-base font-semibold tracking-tight">Event stream</h2>
             <p className="text-muted-foreground mt-1 text-xs">
               {isFilterActive(filter)
-                ? `${matching.length} of ${rows.length} heartbeats match`
-                : `${rows.length} heartbeats · newest first · refreshes every 5 seconds`}
+                ? `${matching.length} of ${eligibleCount} heartbeats match`
+                : `${eligibleCount} ${eventLabel} · newest first · refreshes every 5 seconds`}
             </p>
           </div>
         </div>
@@ -280,13 +288,15 @@ export function HeartbeatStream({
               value={filter.query}
             />
           </div>
-          <Toggle
-            active={filter.writesOnly}
-            onClick={() => set({ writesOnly: !filter.writesOnly })}
-          >
-            <PencilLineIcon aria-hidden="true" className="size-3.5" />
-            Writes
-          </Toggle>
+          {!fileWritesOnly && (
+            <Toggle
+              active={filter.writesOnly}
+              onClick={() => set({ writesOnly: !filter.writesOnly })}
+            >
+              <PencilLineIcon aria-hidden="true" className="size-3.5" />
+              Writes
+            </Toggle>
+          )}
           <Toggle active={filter.aiOnly} onClick={() => set({ aiOnly: !filter.aiOnly })}>
             <SparklesIcon aria-hidden="true" className="size-3.5" />
             AI
@@ -313,7 +323,9 @@ export function HeartbeatStream({
       {matching.length === 0 ? (
         <div className="text-muted-foreground flex flex-col items-center gap-2 px-6 py-16 text-center text-sm">
           <SearchXIcon aria-hidden="true" className="size-5" />
-          No heartbeats match these filters.
+          {fileWritesOnly
+            ? 'No file writes match these filters.'
+            : 'No heartbeats match these filters.'}
         </div>
       ) : (
         <div className="max-h-[680px] overflow-y-auto overscroll-contain px-2 pb-3 sm:px-3">

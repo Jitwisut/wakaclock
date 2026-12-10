@@ -195,6 +195,15 @@ export function heartbeatHour(hb: Pick<HeartbeatItem, 'time'>): number {
   return new Date(hb.time * 1000).getHours();
 }
 
+export function isFileWriteHeartbeat(hb: Pick<HeartbeatItem, 'entity_type' | 'entity' | 'is_write'>) {
+  return hb.entity_type === 'file' && hb.is_write && hb.entity.trim() !== '';
+}
+
+export function isProjectHeartbeat(hb: HeartbeatItem, projectId: string): boolean {
+  // Older history can have a display name without a resolved project ID.
+  return 'project_id' in hb && hb.project_id === projectId;
+}
+
 export interface HeartbeatFilter {
   agent: null | string;
   aiOnly: boolean;
@@ -234,7 +243,7 @@ export function matchesHeartbeatFilter(hb: HeartbeatItem, filter: HeartbeatFilte
   if (filter.agent !== null && (!isAiHeartbeat(hb) || heartbeatAgentLabel(hb) !== filter.agent)) {
     return false;
   }
-  if (filter.writesOnly && !hb.is_write) return false;
+  if (filter.writesOnly && !isFileWriteHeartbeat(hb)) return false;
   if (filter.aiOnly && !isAiHeartbeat(hb)) return false;
   if (filter.project !== null && timelineProjectLabel(hb.project) !== filter.project) return false;
   if (filter.language !== null && facetLabel(hb.language) !== filter.language) return false;

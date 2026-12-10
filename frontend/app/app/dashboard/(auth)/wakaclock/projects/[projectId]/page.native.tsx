@@ -414,6 +414,7 @@ function ProjectRange() {
 }
 
 export default function ProjectAnalyticsPage() {
+  const { projectId } = useParams<{ projectId: string }>();
   return (
     <div className="flex flex-col gap-5">
       <WakaclockPageHeader
@@ -421,6 +422,11 @@ export default function ProjectAnalyticsPage() {
           <>
             <Button asChild size="sm" variant="ghost">
               <Link href="/dashboard/wakaclock/projects">← Projects</Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/dashboard/wakaclock/projects/${encodeURIComponent(projectId)}/heartbeats`}>
+                Project heartbeats
+              </Link>
             </Button>
             <ProjectRange />
           </>

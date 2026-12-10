@@ -406,12 +406,20 @@ function Breakdown({
 }
 
 export default function ProjectAnalyticsPage() {
+  const { projectId } = useParams<{ projectId: string }>();
   return (
     <div className="flex flex-col gap-4">
       <Button asChild className="w-fit" size="sm" variant="ghost">
         <Link href="/dashboard/wakaclock/projects">← Projects</Link>
       </Button>
       <WakaclockPageHeader
+        actions={
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/dashboard/wakaclock/projects/${encodeURIComponent(projectId)}/heartbeats`}>
+              Project heartbeats
+            </Link>
+          </Button>
+        }
         description="Project activity with explicit attribution coverage and privacy-safe file paths."
         title="Project analytics"
       />
