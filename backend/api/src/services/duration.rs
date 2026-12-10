@@ -2,10 +2,9 @@ use anyhow::Result;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::infrastructure::database::ClickHouseClient;
 use crate::model::date_range::ResolvedRange;
 use crate::model::duration::DurationBlockRow;
-use crate::services::activity_timeline::{total_seconds, ActivityTimelineService, BridgeConfig};
+use crate::services::activity_timeline::{total_seconds, ActivityTimelineService};
 
 /// Blocks plus the range-level diagnostics used by the combined duration rollout.
 /// Keeping this separate from `DurationBlockRow` preserves the existing block shape and
@@ -30,16 +29,15 @@ pub struct DurationResult {
 /// Project durations from the canonical overlap-free timeline. The previous raw
 /// heartbeat/session-gap query could turn an idle switch into ten minutes of coding.
 pub struct DurationService {
-    timeline: ActivityTimelineService,
+    timeline: Arc<ActivityTimelineService>,
     timeout_seconds: f64,
 }
 
 impl DurationService {
-    pub fn new(clickhouse: Arc<ClickHouseClient>, bridge: impl Into<BridgeConfig>) -> Self {
-        let bridge = bridge.into();
+    pub fn new(timeline: Arc<ActivityTimelineService>) -> Self {
         Self {
-            timeout_seconds: bridge.idle_timeout_seconds,
-            timeline: ActivityTimelineService::new(clickhouse, bridge),
+            timeout_seconds: timeline.bridge_config().idle_timeout_seconds,
+            timeline,
         }
     }
 
@@ -58,10 +56,18 @@ impl DurationService {
         range: &ResolvedRange,
     ) -> Result<DurationResult> {
         let (start, end) = range.unix_bounds();
-        let timeline = self.timeline.build_timeline(user_id, start, end).await?;
-        let wakatime_compatible_seconds = total_seconds(&timeline.bridged);
+        let mut timeline = self
+            .timeline
+            .build_dashboard_timeline(user_id, start, end)
+            .await?;
+        // Keep the original move-only path when no other request shares the result.
+        let bridged = match Arc::get_mut(&mut timeline) {
+            Some(timeline) => std::mem::take(&mut timeline.bridged),
+            None => timeline.bridged.clone(),
+        };
+        let wakatime_compatible_seconds = total_seconds(&bridged);
         let mut rows: Vec<DurationBlockRow> = Vec::new();
-        for interval in timeline.bridged {
+        for interval in bridged {
             if let Some(previous) = rows.last_mut() {
                 if previous.end == interval.start
                     && previous.project == interval.project

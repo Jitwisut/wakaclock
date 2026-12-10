@@ -487,8 +487,40 @@ async fn run_inner(
     // fresh --once process. Context/boundary slots must never consume all spool
     // capacity. Alternating 3/4 leaves 2/1 parser batches under the same total 5.
     let mut producer_slots = 3usize;
+    let mut watcher = if cfg!(target_os = "macos")
+        && !once
+        && !dry_run
+        && date.is_none()
+        && transcript.is_none()
+        && std::env::var("ATOAXIS_CAPTURE_WATCH").as_deref() == Ok("1")
+    {
+        dirs::home_dir().and_then(|home| match crate::capture_watch::CaptureWatch::new(&home) {
+            Ok(watcher) => Some(watcher),
+            Err(error) => {
+                tracing::warn!(%error, "capture watcher unavailable, using polling");
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let mut known_sources: Option<(Vec<String>, std::time::Instant, Vec<ActivitySource>)> = None;
+    let mut previous_tick = Utc::now();
     loop {
-        interval.tick().await;
+        let (periodic, changes) = if let Some(watcher) = watcher.as_mut() {
+            tokio::select! {
+                biased;
+                _ = interval.tick() => (true, watcher.take()),
+                changes = watcher.changed() => (false, changes),
+            }
+        } else {
+            interval.tick().await;
+            (true, crate::capture_watch::Changes::default())
+        };
+        if changes.watcher_failed {
+            tracing::warn!("capture watcher stopped, using polling");
+            watcher = None;
+        }
         if !dry_run && wakaclock_core::runtime::paused("capture") {
             let mut scope = None;
             let mut pending = None;
@@ -599,43 +631,67 @@ async fn run_inner(
             .as_deref()
             .map(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d"))
             .transpose()?;
-        let mut paths = transcript
-            .clone()
-            .map(|path| {
-                vec![ActivitySource {
-                    adapter: "codex".into(),
-                    surface: "unknown".into(),
-                    path,
-                    metadata_contract: false,
-                }]
-            })
-            .unwrap_or_else(|| sources(&scope));
-        if transcript.is_none() {
-            for alias in Queue::open()?.verified_editor_journal_scopes(&api.queue_scope())? {
-                paths.extend(sources(&wakaclock_core::editor_health::scope_id(&alias)));
-            }
-            paths.sort_by(|a, b| a.path.cmp(&b.path));
-            paths.dedup_by(|a, b| a.path == b.path);
-        }
-        if transcript.is_none() {
-            if let Some(day) = selected_day {
-                let start = day
-                    .and_hms_opt(0, 0, 0)
-                    .unwrap()
-                    .and_local_timezone(chrono_tz::Asia::Bangkok)
-                    .single()
-                    .ok_or("invalid replay date")?
-                    .timestamp();
-                paths.retain(|p| {
-                    fs::metadata(&p.path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .is_some_and(|t| t.as_secs() >= start as u64)
+        let mut paths = if let Some(path) = &transcript {
+            vec![ActivitySource {
+                adapter: "codex".into(),
+                surface: "unknown".into(),
+                path: path.clone(),
+                metadata_contract: false,
+            }]
+        } else {
+            let aliases = Queue::open()?.verified_editor_journal_scopes(&api.queue_scope())?;
+            let mut scopes = vec![scope.clone()];
+            scopes.extend(aliases.iter().map(wakaclock_core::editor_health::scope_id));
+            let woke_from_sleep = now.signed_duration_since(previous_tick).num_seconds() >= 30;
+            previous_tick = now;
+            let reused = known_sources
+                .as_ref()
+                .filter(|(saved_scopes, saved_at, paths)| {
+                    watcher.is_some()
+                        && saved_scopes == &scopes
+                        && saved_at.elapsed() < Duration::from_secs(60)
+                        && !woke_from_sleep
+                        && !changes.rediscover
+                        && changes.paths.iter().all(|path| {
+                            crate::capture_watch::is_antigravity(path)
+                                || paths.iter().any(|source| &source.path == path)
+                        })
                 });
+            if let Some((_, _, paths)) = reused {
+                paths.clone()
+            } else {
+                if let Some(active) = watcher.as_mut() {
+                    if let Err(error) = active.refresh_roots() {
+                        tracing::warn!(%error, "capture watcher refresh failed, using polling");
+                        watcher = None;
+                    }
+                }
+                let mut discovered: Vec<_> = scopes.iter().flat_map(|scope| sources(scope)).collect();
+                discovered.sort_by(|a, b| a.path.cmp(&b.path));
+                discovered.dedup_by(|a, b| a.path == b.path);
+                discovered.sort_by(|a, b| a.adapter.cmp(&b.adapter).then(a.path.cmp(&b.path)));
+                if watcher.is_some() {
+                    known_sources = Some((scopes, std::time::Instant::now(), discovered.clone()));
+                }
+                discovered
             }
+        };
+        if let Some(day) = selected_day.filter(|_| transcript.is_none()) {
+            let start = day
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono_tz::Asia::Bangkok)
+                .single()
+                .ok_or("invalid replay date")?
+                .timestamp();
+            paths.retain(|p| {
+                fs::metadata(&p.path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_some_and(|t| t.as_secs() >= start as u64)
+            });
         }
-        paths.sort_by(|a, b| a.adapter.cmp(&b.adapter).then(a.path.cmp(&b.path)));
         let scan_checkpoint = dir.join(format!("capture-scan-cursor-{scope}.metadata"));
         if !dry_run && date.is_none() {
             if scan_checkpoint.is_symlink() {
@@ -652,6 +708,10 @@ async fn run_inner(
                     }
                 }
             }
+        }
+        if !periodic {
+            // Keep the scheduled round-robin checkpoint separate from expedited hints.
+            paths.sort_by_key(|source| !changes.paths.contains(&source.path));
         }
         for input in paths {
             let scan_identity = scan_source_identity(&input);
@@ -824,7 +884,7 @@ async fn run_inner(
                 }
                 break;
             }
-            if !dry_run && date.is_none() {
+            if periodic && !dry_run && date.is_none() {
                 crate::native_spool::persist_checkpoint(&scan_checkpoint, &scan_identity)?;
             }
         }
@@ -854,7 +914,12 @@ async fn run_inner(
             let sync_budget = Duration::from_secs(10)
                 .saturating_sub(began.elapsed())
                 .min(Duration::from_secs(2));
-            crate::run_bounded_agent_sync(&config, &api, "antigravity", sync_budget).await;
+            if periodic
+                || changes.rediscover
+                || changes.paths.iter().any(|path| crate::capture_watch::is_antigravity(path))
+            {
+                crate::run_bounded_agent_sync(&config, &api, "antigravity", sync_budget).await;
+            }
         }
         let pending = store
             .as_ref()

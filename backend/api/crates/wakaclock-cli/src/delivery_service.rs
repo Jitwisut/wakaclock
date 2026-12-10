@@ -45,6 +45,62 @@ pub fn status() -> Value {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     json!({"running":running,"installed":manifest_path().is_ok_and(|path|path.exists()),"state":state,"paused_by_user":wakaclock_core::runtime::paused("delivery")})
 }
+#[cfg(target_os = "macos")]
+struct DeliveryWake {
+    socket: tokio::net::UnixDatagram,
+    path: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl DeliveryWake {
+    fn bind(queue_directory: &std::path::Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+
+        let path = wakaclock_core::delivery_wake::socket_path(queue_directory);
+        let directory = path.parent().expect("wake socket has a parent");
+        match fs::DirBuilder::new().mode(0o700).create(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = fs::symlink_metadata(directory)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "delivery wake directory is not private",
+            ));
+        }
+        match fs::symlink_metadata(&path) {
+            // The caller still holds the exclusive delivery lock.
+            Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(&path)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => return Err(std::io::Error::other("delivery wake path is not a socket")),
+        }
+        let socket = tokio::net::UnixDatagram::bind(&path)?;
+        Ok(Self { socket, path })
+    }
+
+    async fn ready(&self) -> std::io::Result<()> {
+        let mut byte = [0];
+        self.socket.recv(&mut byte).await?;
+        // A stream of producers must not prevent delivery by keeping this drain busy.
+        for _ in 0..255 {
+            if self.socket.try_recv(&mut byte).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for DeliveryWake {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 pub async fn run(once: bool) -> Result<Value, Box<dyn std::error::Error>> {
     let dir = directory()?;
     fs::create_dir_all(&dir)?;
@@ -69,8 +125,41 @@ pub async fn run(once: bool) -> Result<Value, Box<dyn std::error::Error>> {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut config = Config::load();
     let mut history_at = std::time::Instant::now() - Duration::from_secs(60);
+    #[cfg(target_os = "macos")]
+    let mut wake = if !once && std::env::var("ATOAXIS_DELIVERY_WAKE").as_deref() == Ok("1") {
+        match DeliveryWake::bind(&dir) {
+            Ok(wake) => Some(wake),
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "delivery wake unavailable, using polling");
+                None
+            }
+        }
+    } else {
+        None
+    };
     loop {
-        interval.tick().await;
+        #[cfg(target_os = "macos")]
+        let periodic = if let Some(receiver) = wake.as_ref() {
+            tokio::select! {
+                biased;
+                _ = interval.tick() => true,
+                result = receiver.ready() => {
+                    if result.is_err() {
+                        wake = None;
+                        continue;
+                    }
+                    false
+                }
+            }
+        } else {
+            interval.tick().await;
+            true
+        };
+        #[cfg(not(target_os = "macos"))]
+        let periodic = {
+            interval.tick().await;
+            true
+        };
         if wakaclock_core::runtime::paused("delivery") {
             let state = json!({"schema_version":2,"checked_at":chrono::Utc::now(),"status":"paused_by_user","binary_sha256":binary_hash,"incomplete":true,"pid":std::process::id(),"git_sha":env!("WAKACLOCK_GIT_SHA")});
             fs::write(dir.join("delivery-state.json"), serde_json::to_vec(&state)?)?;
@@ -134,7 +223,9 @@ pub async fn run(once: bool) -> Result<Value, Box<dyn std::error::Error>> {
         }
         // Await telemetry when idle too, so an empty queue never goes stale simply
         // because the user stopped typing. Capture rate remains once per minute.
-        let _ = api.publish_delivery_status().await;
+        if periodic {
+            let _ = api.publish_delivery_status().await;
+        }
         if once {
             return Ok(state);
         }
@@ -302,5 +393,51 @@ esac
         )
         .unwrap();
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod delivery_wake_tests {
+    use super::*;
+    use wakaclock_core::queue::QueueScope;
+
+    #[tokio::test]
+    async fn committed_ready_rows_wake_delivery_but_delayed_and_duplicate_rows_do_not() {
+        // macOS has a short sockaddr_un path, even when TMPDIR is very long.
+        let path = PathBuf::from("/tmp").join(format!("aw-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir(&path).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(path);
+        let wake = DeliveryWake::bind(&temp.0).unwrap();
+        let queue = Queue::open_at(&temp.0.join("queue.db")).unwrap();
+        let scope = QueueScope {
+            destination: "http://localhost".into(),
+            owner: "user".into(),
+        };
+        let row = |id| json!({"heartbeat_id": id, "entity": "src/main.rs", "time": 100});
+        queue
+            .push_scoped_after(&row("delayed"), &scope, Some(120))
+            .unwrap();
+        let mut byte = [0];
+        assert_eq!(
+            wake.socket.try_recv(&mut byte).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        queue.push_scoped(&row("ready"), &scope).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), wake.ready())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(queue.status_scoped(&scope).unwrap().pending, 2);
+        queue.push_scoped(&row("ready"), &scope).unwrap();
+        assert_eq!(
+            wake.socket.try_recv(&mut byte).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

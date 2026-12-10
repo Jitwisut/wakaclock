@@ -6443,6 +6443,7 @@ dependencies = [
  "dirs",
  "fs2",
  "hostname",
+ "notify",
  "reqwest",
  "rusqlite",
  "serde",

@@ -21,6 +21,7 @@ mod ai_anchor;
 mod ai_setup;
 mod broker;
 mod capture_service;
+mod capture_watch;
 mod delivery_service;
 mod native_hooks;
 mod native_spool;

@@ -2,6 +2,7 @@ pub mod ai;
 pub mod api_client;
 pub mod broker;
 pub mod config;
+pub mod delivery_wake;
 pub mod editor_health;
 pub mod error;
 pub mod git;

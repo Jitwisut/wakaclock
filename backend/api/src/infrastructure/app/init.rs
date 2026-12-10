@@ -363,7 +363,11 @@ pub async fn create_app_state() -> Result<AppState> {
         UserService::new(clickhouse.clone(), postgres.clone(), credential_secret_box)
             .with_ingest_state(config.brokers.ingest_state_source, postgres.clone()),
     );
-    let duration_service = Arc::new(DurationService::new(clickhouse.clone(), bridge_config));
+    let activity_timeline_service = Arc::new(
+        ActivityTimelineService::new(clickhouse.clone(), bridge_config)
+            .with_dashboard_batching(std::env::var("ATOAXIS_TIMELINE_BATCH").as_deref() == Ok("1")),
+    );
+    let duration_service = Arc::new(DurationService::new(activity_timeline_service.clone()));
     let external_duration_service =
         Arc::new(ExternalDurationService::new(external_duration_repo.clone()));
     let follow_up_service = Arc::new(FollowUpService::new(follow_up_repo.clone()));
@@ -397,10 +401,6 @@ pub async fn create_app_state() -> Result<AppState> {
     }
     let profile_service = Arc::new(ProfileService::new(postgres.clone()));
     let report_service = Arc::new(ReportService::new(postgres.clone()));
-    let activity_timeline_service = Arc::new(ActivityTimelineService::new(
-        clickhouse.clone(),
-        bridge_config,
-    ));
     // Constructed after the timeline: commit and pull-request attribution reads the
     // canonical timeline rather than deriving its own durations.
     let vcs_service = Arc::new(
@@ -474,7 +474,7 @@ pub async fn create_app_state() -> Result<AppState> {
         account_analytics_service.clone(),
     ));
     let stats_service = Arc::new(StatsService::new(clickhouse.clone(), bridge_config));
-    let summary_service = Arc::new(SummaryService::new(clickhouse.clone(), bridge_config));
+    let summary_service = Arc::new(SummaryService::new(activity_timeline_service.clone()));
     let wakatime_import_service = Arc::new(WakaTimeImportService::new(heartbeat_repo.clone()));
     let org_service = Arc::new(OrgService::new(org_repo.clone()));
     let organizations_service = Arc::new(OrganizationsService::new(

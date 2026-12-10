@@ -914,6 +914,9 @@ impl Queue {
             )
             .map_err(AppError::Queue)?;
         tx.commit().map_err(AppError::Queue)?;
+        if !duplicate && self.conn.is_autocommit() {
+            crate::delivery_wake::signal(self.conn.path());
+        }
         Ok(!duplicate)
     }
 
@@ -974,7 +977,8 @@ impl Queue {
             }
         }
 
-        self.conn
+        let inserted = self
+            .conn
             .execute(
                 "INSERT OR IGNORE INTO heartbeat_queue
                  (heartbeat_id, payload, created_at, destination, owner_scope,
@@ -995,6 +999,11 @@ impl Queue {
             )
             .map_err(AppError::Queue)?;
 
+        // The editor handoff signals after committing its outer transaction.
+        // Persist-and-claim producers hold their own lease and send as before.
+        if inserted > 0 && retry_delay == 0 && self.conn.is_autocommit() {
+            crate::delivery_wake::signal(self.conn.path());
+        }
         Ok(())
     }
 

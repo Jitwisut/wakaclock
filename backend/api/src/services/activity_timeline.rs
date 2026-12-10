@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::infrastructure::database::ClickHouseClient;
@@ -142,8 +143,39 @@ impl From<f64> for BridgeConfig {
     }
 }
 
+type TimelineKey = (Uuid, u64, u64);
+type SharedTimelineResult = std::result::Result<Arc<Timeline>, Arc<str>>;
+type TimelineReceiver = tokio::sync::watch::Receiver<Option<SharedTimelineResult>>;
+type TimelineSender = tokio::sync::watch::Sender<Option<SharedTimelineResult>>;
+
+#[derive(Default)]
+struct PendingTimelines {
+    by_range: Mutex<HashMap<TimelineKey, TimelineReceiver>>,
+}
+
+impl PendingTimelines {
+    async fn join(&self, key: TimelineKey) -> Option<(TimelineReceiver, Option<TimelineSender>)> {
+        let mut pending = self.by_range.lock().await;
+        if let Some(receiver) = pending.get(&key) {
+            return Some((receiver.clone(), None));
+        }
+        if pending.len() >= 64 {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        pending.insert(key, rx.clone());
+        Some((rx, Some(tx)))
+    }
+
+    async fn close(&self, key: TimelineKey) {
+        self.by_range.lock().await.remove(&key);
+    }
+}
+
 pub struct ActivityTimelineService {
     clickhouse: Arc<ClickHouseClient>,
+    dashboard_batching: bool,
+    pending_dashboard_reads: PendingTimelines,
     /// Passed in rather than read from a global so a test can pin it and two
     /// deployments can disagree without a rebuild.
     bridge: BridgeConfig,
@@ -154,7 +186,54 @@ impl ActivityTimelineService {
         Self {
             clickhouse,
             bridge: bridge.into(),
+            dashboard_batching: false,
+            pending_dashboard_reads: PendingTimelines::default(),
         }
+    }
+
+    pub fn with_dashboard_batching(mut self, enabled: bool) -> Self {
+        self.dashboard_batching = enabled;
+        self
+    }
+
+    /// Join only before the first database read. This is a short collection window,
+    /// with no reuse of previously fetched timelines.
+    pub async fn build_dashboard_timeline(
+        self: &Arc<Self>,
+        user_id: Uuid,
+        start: f64,
+        end: f64,
+    ) -> Result<Arc<Timeline>> {
+        if !self.dashboard_batching {
+            return self.build_timeline(user_id, start, end).await.map(Arc::new);
+        }
+        let key = (user_id, start.to_bits(), end.to_bits());
+        let Some((mut receiver, sender)) = self.pending_dashboard_reads.join(key).await else {
+            return self.build_timeline(user_id, start, end).await.map(Arc::new);
+        };
+        if let Some(sender) = sender {
+            let service = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                service.pending_dashboard_reads.close(key).await;
+                // The map owns one receiver until close. Skip a read if every caller left.
+                if sender.is_closed() {
+                    return;
+                }
+                let result = service
+                    .build_timeline(user_id, start, end)
+                    .await
+                    .map(Arc::new)
+                    .map_err(|error| Arc::<str>::from(error.to_string()));
+                let _ = sender.send(Some(result));
+            });
+        }
+        let result = receiver.wait_for(Option::is_some).await?;
+        result
+            .as_ref()
+            .expect("timeline result is ready")
+            .clone()
+            .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
     pub fn bridge_config(&self) -> BridgeConfig {
@@ -1723,6 +1802,34 @@ pub fn heartbeat_count(intervals: &[CanonicalInterval]) -> u64 {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn dashboard_reads_join_only_before_the_range_opens() {
+        let groups = PendingTimelines::default();
+        let user = Uuid::new_v4();
+        let key = (user, 10.0_f64.to_bits(), 20.0_f64.to_bits());
+        let (first, sender) = groups.join(key).await.unwrap();
+        assert!(sender.is_some());
+        let (second, sender) = groups.join(key).await.unwrap();
+        assert!(sender.is_none());
+        assert!(first.same_channel(&second));
+        assert!(groups
+            .join((Uuid::new_v4(), key.1, key.2))
+            .await
+            .unwrap()
+            .1
+            .is_some());
+        assert!(groups
+            .join((user, key.1, 30.0_f64.to_bits()))
+            .await
+            .unwrap()
+            .1
+            .is_some());
+        groups.close(key).await;
+        let (late, sender) = groups.join(key).await.unwrap();
+        assert!(sender.is_some());
+        assert!(!late.same_channel(&first));
+    }
+
     #[test]
     fn combined_counts_overlap_once_and_does_not_bridge_ai_gaps() {
         let mut config = BridgeConfig::single(900.0);
@@ -2751,7 +2858,26 @@ mod lifecycle_tests {
             .execute()
             .await
             .unwrap();
-        let timeline = ActivityTimelineService::new(ch.clone(), BridgeConfig::single(0.0));
+        let timeline = Arc::new(
+            ActivityTimelineService::new(ch.clone(), BridgeConfig::single(0.0))
+                .with_dashboard_batching(true),
+        );
+        let baseline = timeline.build_timeline(user, 900.0, 1200.0).await.unwrap();
+        let (left, right) = tokio::join!(
+            timeline.build_dashboard_timeline(user, 900.0, 1200.0),
+            timeline.build_dashboard_timeline(user, 900.0, 1200.0)
+        );
+        let shared = left.unwrap();
+        assert!(Arc::ptr_eq(&shared, &right.unwrap()));
+        assert_eq!(shared.active_seconds, baseline.active_seconds);
+        assert_eq!(
+            total_seconds(&shared.bridged),
+            total_seconds(&baseline.bridged)
+        );
+        assert_eq!(
+            heartbeat_count(&shared.bridged),
+            heartbeat_count(&baseline.bridged)
+        );
         let duration = |intervals: Vec<ActivityInterval>| {
             intervals.iter().map(|i| i.end - i.start).sum::<f64>()
         };
@@ -2763,6 +2889,13 @@ mod lifecycle_tests {
             .execute()
             .await
             .unwrap();
+        let revised = timeline
+            .build_dashboard_timeline(user, 900.0, 1200.0)
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&shared, &revised));
+        assert_eq!(revised.active_seconds, 0.0);
+        assert_eq!(total_seconds(&revised.bridged), 0.0);
         assert_eq!(
             duration(timeline.intervals(user, 900.0, 1200.0).await.unwrap()),
             0.0

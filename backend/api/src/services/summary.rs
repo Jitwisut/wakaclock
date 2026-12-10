@@ -3,7 +3,6 @@ use chrono::Duration;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::infrastructure::database::ClickHouseClient;
 use crate::model::date_range::ResolvedRange;
 use crate::model::summary::{
     SummariesResponse, SummaryDay, SummaryGrandTotal, SummaryItem, WakaTimeDayTotals,
@@ -11,20 +10,16 @@ use crate::model::summary::{
 };
 use crate::services::activity_timeline::{
     heartbeat_count, measured_ai_seconds, totals_by, union_ranges, ActivityTimelineService,
-    BridgeConfig, CanonicalInterval, Dimension, EvidenceSplit,
+    CanonicalInterval, Dimension, EvidenceSplit,
 };
 
 pub struct SummaryService {
-    clickhouse: Arc<ClickHouseClient>,
-    bridge: BridgeConfig,
+    timeline: Arc<ActivityTimelineService>,
 }
 
 impl SummaryService {
-    pub fn new(clickhouse: Arc<ClickHouseClient>, bridge: impl Into<BridgeConfig>) -> Self {
-        Self {
-            clickhouse,
-            bridge: bridge.into(),
-        }
+    pub fn new(timeline: Arc<ActivityTimelineService>) -> Self {
+        Self { timeline }
     }
 
     /// Every figure in the response comes from one canonical timeline.
@@ -84,12 +79,13 @@ impl SummaryService {
         let timezone_name = range.timezone.to_string();
 
         let (start_epoch, end_epoch) = range.unix_bounds();
-        let timeline_service = ActivityTimelineService::new(self.clickhouse.clone(), self.bridge);
-        let ai_session_ranges = timeline_service
+        let ai_session_ranges = self
+            .timeline
             .ai_session_intervals(user_id, start_epoch, end_epoch)
             .await?;
-        let timeline = timeline_service
-            .build_timeline(user_id, start_epoch, end_epoch)
+        let timeline = self
+            .timeline
+            .build_dashboard_timeline(user_id, start_epoch, end_epoch)
             .await?;
         let measured = timeline.measured.clone();
 
@@ -226,11 +222,11 @@ impl SummaryService {
         let summary = SummariesResponse {
             calculation: crate::model::summary::SummaryCalculation {
                 timezone: timezone_name,
-                timeout_seconds: self.bridge.idle_timeout_seconds,
+                timeout_seconds: self.timeline.bridge_config().idle_timeout_seconds,
                 writes_only: false,
                 scope: "all_projects_all_categories",
                 comparable_metric: "editor_ranges",
-                calculation_version: if self.bridge.combined_v2 {
+                calculation_version: if self.timeline.bridge_config().combined_v2 {
                     "combined_v2"
                 } else {
                     "legacy"
