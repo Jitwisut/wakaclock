@@ -450,7 +450,12 @@ impl BrokerStore {
                           WHERE r.scope_id=b.scope_id AND r.observation_id=b.observation_id
                             AND r.expires_at > ?3)
                     LIMIT ?4)",
-                params![cutoff.timestamp(), cutoff_iso, now_ts, TOOL_BOUNDARY_PRUNE_BATCH],
+                params![
+                    cutoff.timestamp(),
+                    cutoff_iso,
+                    now_ts,
+                    TOOL_BOUNDARY_PRUNE_BATCH
+                ],
             )?;
             pruned += changed;
             if (changed as i64) < TOOL_BOUNDARY_PRUNE_BATCH {
@@ -472,7 +477,11 @@ impl BrokerStore {
             // Only an INCREMENTAL database can return pages to the filesystem
             // here; otherwise freed pages are reused by later inserts.
             if mode == 2 {
-                self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
+                // Each step of this pragma frees part of the freelist; it must be
+                // stepped to completion (execute_batch stops after the first row).
+                let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum")?;
+                let mut rows = vacuum.query([])?;
+                while rows.next()?.is_some() {}
             }
         }
         Ok(pruned)
@@ -629,17 +638,31 @@ mod tests {
         ));
         let big = r#"{"observed_at":"2026-12-01T00:00:00Z","metadata":{"snapshot":"large"}}"#;
         let mut store = BrokerStore::open_at(&path).unwrap();
-        for (p, a, b) in [("done", "d1", "d2"), ("replayed", "r1", "r2"), ("open", "o1", "")] {
-            store.accept_tool_boundary(pair("s", p, a, "before", big)).unwrap();
+        for (p, a, b) in [
+            ("done", "d1", "d2"),
+            ("replayed", "r1", "r2"),
+            ("open", "o1", ""),
+        ] {
+            store
+                .accept_tool_boundary(pair("s", p, a, "before", big))
+                .unwrap();
             if !b.is_empty() {
-                store.accept_tool_boundary(pair("s", p, b, "after", big)).unwrap();
+                store
+                    .accept_tool_boundary(pair("s", p, b, "after", big))
+                    .unwrap();
                 store.finish_tool_pair("s", p, "materialized").unwrap();
             }
         }
-        store.accept_tool_boundary(pair("s", "cancel", "c1", "before", big)).unwrap();
-        store.accept_tool_boundary(pair("s", "cancel", "c2", "abort", big)).unwrap();
+        store
+            .accept_tool_boundary(pair("s", "cancel", "c1", "before", big))
+            .unwrap();
+        store
+            .accept_tool_boundary(pair("s", "cancel", "c2", "abort", big))
+            .unwrap();
         let live_ref = chrono::Utc::now().timestamp() + 30 * 86_400;
-        store.bind_replay_boundary_ref("s", "r1", "receipt", live_ref, None).unwrap();
+        store
+            .bind_replay_boundary_ref("s", "r1", "receipt", live_ref, None)
+            .unwrap();
 
         // Inside the window nothing changes.
         assert_eq!(
@@ -656,32 +679,42 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert_eq!(store.prune_settled_tool_boundary_payloads(later, 10).unwrap(), 5);
+        assert_eq!(
+            store
+                .prune_settled_tool_boundary_payloads(later, 10)
+                .unwrap(),
+            5
+        );
         for id in ["d1", "d2", "r2", "c1", "c2"] {
-            let stub: serde_json::Value =
-                serde_json::from_str(&json_for(&store, "s", id)).unwrap();
+            let stub: serde_json::Value = serde_json::from_str(&json_for(&store, "s", id)).unwrap();
             assert_eq!(stub["payload_pruned"], 1);
             assert_eq!(stub["observed_at"], "2026-12-01T00:00:00Z");
         }
         assert_eq!(json_for(&store, "s", "r1"), big, "replay-bound row kept");
         assert_eq!(json_for(&store, "s", "o1"), big, "pending pair kept");
         assert_eq!(
-            store.load_tool_pair("s", "open").unwrap().unwrap().observations,
+            store
+                .load_tool_pair("s", "open")
+                .unwrap()
+                .unwrap()
+                .observations,
             vec![big.to_string()]
         );
         // A late re-send of a pruned observation is still a duplicate.
         assert_eq!(
-            store.accept_tool_boundary(pair("s", "done", "d2", "after", big)).unwrap(),
+            store
+                .accept_tool_boundary(pair("s", "done", "d2", "after", big))
+                .unwrap(),
             BrokerIngestOutcome::Duplicate
         );
         assert!(store
             .accept_tool_boundary(pair("s", "done", "d3", "after", big))
             .is_err());
-        assert!(store.replay_boundary_observation("s", "d1", "hash").unwrap().is_none());
-        assert_eq!(
-            store.tool_boundary_health("s").unwrap()["materialized"],
-            2
-        );
+        assert!(store
+            .replay_boundary_observation("s", "d1", "hash")
+            .unwrap()
+            .is_none());
+        assert_eq!(store.tool_boundary_health("s").unwrap()["materialized"], 2);
         drop(store);
         let _ = std::fs::remove_file(path);
     }
@@ -699,18 +732,31 @@ mod tests {
             .map(|i| (format!("p{i}"), format!("o{i}")))
             .collect();
         for (p, o) in &ids {
-            store.accept_tool_boundary(pair("s", p, o, "abort", old)).unwrap();
+            store
+                .accept_tool_boundary(pair("s", p, o, "abort", old))
+                .unwrap();
         }
-        store.accept_tool_boundary(pair("s", "new", "n1", "abort", fresh)).unwrap();
+        store
+            .accept_tool_boundary(pair("s", "new", "n1", "abort", fresh))
+            .unwrap();
         store
             .conn
             .execute("UPDATE broker_tool_boundaries SET received_at=NULL", [])
             .unwrap();
         let now = chrono::Utc::now();
         // One full batch leaves the pass unfinished, so the next call continues.
-        assert_eq!(store.prune_settled_tool_boundary_payloads(now, 1).unwrap(), 500);
-        assert_eq!(store.prune_settled_tool_boundary_payloads(now, 1).unwrap(), 1);
-        assert_eq!(store.prune_settled_tool_boundary_payloads(now, 1).unwrap(), 0);
+        assert_eq!(
+            store.prune_settled_tool_boundary_payloads(now, 1).unwrap(),
+            500
+        );
+        assert_eq!(
+            store.prune_settled_tool_boundary_payloads(now, 1).unwrap(),
+            1
+        );
+        assert_eq!(
+            store.prune_settled_tool_boundary_payloads(now, 1).unwrap(),
+            0
+        );
         assert_eq!(json_for(&store, "s", "n1"), fresh);
         drop(store);
         // Reopening re-runs initialize without touching stubs or the marker column.
@@ -761,6 +807,39 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(flags, vec![1, 0, 0]);
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pruning_returns_every_freed_page_to_the_filesystem() {
+        let path = std::env::temp_dir().join(format!(
+            "tool-boundary-freelist-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let big = format!(
+            r#"{{"observed_at":"2026-01-01T00:00:00Z","pad":"{}"}}"#,
+            "x".repeat(200_000)
+        );
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        for i in 0..20 {
+            let (p, o) = (format!("p{i}"), format!("o{i}"));
+            store
+                .accept_tool_boundary(pair("s", &p, &o, "abort", &big))
+                .unwrap();
+        }
+        let later = chrono::Utc::now() + chrono::Duration::days(8);
+        assert_eq!(
+            store
+                .prune_settled_tool_boundary_payloads(later, 4)
+                .unwrap(),
+            20
+        );
+        let free: i64 = store
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(free, 0, "incremental_vacuum must run to completion");
         drop(store);
         let _ = std::fs::remove_file(path);
     }
