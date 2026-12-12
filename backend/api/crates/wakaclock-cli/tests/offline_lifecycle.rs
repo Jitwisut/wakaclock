@@ -2202,6 +2202,87 @@ async fn capture_cursor_restart_replay_and_delivery_are_lossless() {
     assert_eq!(api.received_ids().await, expected);
 }
 
+/// One transcript with a long unread backlog must not wait behind dozens of
+/// transcripts whose cursors already reach their end of file.
+#[tokio::test]
+async fn busy_transcript_is_not_starved_by_quiet_ones() {
+    let home = TempHome::new("capture-starvation");
+    let api = MockApi::start(&[(KEY_A, "owner-one")]).await;
+    let sessions = home.path().join(".codex/sessions/2026/12/12");
+    fs::create_dir_all(&sessions).unwrap();
+    let t = chrono::Utc::now() - chrono::Duration::minutes(30);
+    let workspace = home.path().join("workspace");
+    let header = |id: &str| serde_json::json!({"timestamp":t,"type":"session_meta","payload":{"id":id,"cwd":workspace,"originator":"codex-desktop"}});
+    for index in 0..24 {
+        let id = format!("quiet-{index}");
+        fs::write(
+            sessions.join(format!("rollout-quiet-{index:02}.jsonl")),
+            format!("{}\n", header(&id)),
+        )
+        .unwrap();
+    }
+    let args = ["capture", "run", "--once"];
+    // Seed every quiet cursor. One tick has only a few parser slots.
+    for _ in 0..30 {
+        let run = cli(&home, &api.url, KEY_A, &args).await;
+        assert!(run.success, "{}", run.describe());
+    }
+    let cursors = |home: &TempHome| -> Vec<serde_json::Value> {
+        let db = Connection::open(home.path().join(".wakaclock/capture.db")).unwrap();
+        let mut statement = db.prepare("SELECT cursor FROM activity_cursor").unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|raw| serde_json::from_str(&raw.unwrap()).unwrap())
+            .collect()
+    };
+    assert_eq!(
+        cursors(&home).len(),
+        24,
+        "every quiet source must be seeded first"
+    );
+
+    // Now one transcript gains 350 lines; four 100-line batches drain it.
+    let busy = sessions.join("rollout-busy.jsonl");
+    let mut text = format!("{}\n", header("busy"));
+    for turn in 0..174 {
+        let at = t + chrono::Duration::seconds(turn + 1);
+        text.push_str(&format!(
+            "{}\n{}\n",
+            serde_json::json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_started","turn_id":format!("turn-{turn}")}}),
+            serde_json::json!({"timestamp":at,"type":"event_msg","payload":{"type":"item_completed","started_at_ms":at.timestamp_millis() - 500,"completed_at_ms":at.timestamp_millis(),"item":{"type":"CommandExecution","id":format!("operation-{turn}"),"status":"failed","command":"DO_NOT_PERSIST"}}}),
+        ));
+    }
+    fs::write(&busy, &text).unwrap();
+    let size = fs::metadata(&busy).unwrap().len();
+    let mut ticks = 0;
+    loop {
+        ticks += 1;
+        let run = cli(&home, &api.url, KEY_A, &args).await;
+        assert!(run.success, "{}", run.describe());
+        if cursors(&home)
+            .iter()
+            .any(|cursor| cursor["offset"].as_u64() == Some(size))
+            || ticks >= 12
+        {
+            break;
+        }
+    }
+    assert!(
+        ticks <= 5,
+        "busy transcript needed {ticks} ticks; quiet files are consuming the parser slots"
+    );
+    let before = queue_rows(&home).len();
+    assert!(before >= 174, "every completed operation is captured once");
+    let again = cli(&home, &api.url, KEY_A, &args).await;
+    assert_eq!(again.json()["parser_errors"], 0);
+    assert_eq!(
+        queue_rows(&home).len(),
+        before,
+        "a caught-up transcript must not be read or queued twice"
+    );
+}
+
 #[tokio::test]
 async fn unknown_capture_format_is_incomplete_until_parser_can_resume() {
     let home = TempHome::new("capture-unknown");

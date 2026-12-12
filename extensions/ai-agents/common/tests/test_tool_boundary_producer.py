@@ -392,5 +392,33 @@ class FastScanTests(unittest.TestCase):
                 self.capture(root, cache)
             self.assertEqual(len(calls[0]), 2)  # Only the files the stopped scan never hashed.
 
+    def test_claude_hook_identity_ignores_a_cd_between_before_and_after(self):
+        scripts = ROOT / "plugins/atoaxis-heartbeat/scripts"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp); root = home / "repo"; (root / "sub").mkdir(parents=True)
+            env = {**os.environ, "ATOAXIS_PRODUCER_HOME": str(home), "WAKACLOCK_CLI_PATH": str(home / "missing-cli")}
+            def run(script, cwd, call, **extra):
+                payload = {"session_id": "s", "tool_use_id": call, "tool_name": "Bash", "cwd": str(cwd), "tool_input": {}, **extra}
+                result = subprocess.run(["bash", str(scripts / script)], input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, env=env, cwd=cwd, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+            def stored():
+                spool = home / ".wakaclock/native-producer-spool"
+                return [json.loads(p.read_text()) for p in primary_files(spool.rglob("*.json"))]
+            def ids(phase):
+                return {r["metadata"]["input"]["tool_event_id"] for r in stored() if r["metadata"]["phase"] == phase}
+            # A shell call that `cd`s: the Post hook sees another directory.
+            run("git-sweep-before.sh", root, "toolu_cd"); run("git-sweep-after.sh", root / "sub", "toolu_cd")
+            self.assertEqual(len(ids("before")), 1)
+            self.assertEqual(ids("before"), ids("after"))
+            # An abort from yet another directory finds the same pending pair.
+            run("git-sweep-before.sh", root, "toolu_abort"); run("tool-abort.sh", root / "sub", "toolu_abort")
+            self.assertEqual(len(ids("before")), 2)
+            self.assertEqual(len(ids("abort")), 1)
+            self.assertTrue(ids("abort") <= ids("before"))
+            # A different call never shares the identity, and nothing leaks into it.
+            self.assertEqual(len(ids("before") | ids("after") | ids("abort")), 2)
+            self.assertNotIn(str(root), json.dumps(sorted(ids("before"))))
+
 if __name__ == "__main__":
     unittest.main()

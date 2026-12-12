@@ -140,6 +140,54 @@ impl ActivityCursor {
     pub fn observed_surface(&self) -> &str {
         &self.context.surface
     }
+
+    /// Whether reading this file could still produce progress. `false` only when it
+    /// is the very same file (same identity string the parsers build) and the bytes
+    /// past the cursor hold no complete line: nothing, or a writer's unterminated
+    /// tail the reader would rewind over anyway. Any doubt (unreadable file, new
+    /// identity, truncation, bytes that fail to read) answers `true`, so a caller
+    /// that skips on `false` can never skip unread records.
+    pub fn has_unread_complete_line(&self, path: &Path) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return true;
+        };
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            format!("{}:{}", metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let identity = format!("{:?}", metadata.created().ok());
+        if self.file_identity.is_empty()
+            || self.file_identity != identity
+            || self.offset > metadata.len()
+        {
+            return true;
+        }
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return true;
+        };
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return true;
+        }
+        // A complete record is at most a few MiB; past this bound, let the parser decide.
+        let mut remaining = 8 * 1024 * 1024u64;
+        let mut buffer = [0u8; 64 * 1024];
+        while remaining > 0 {
+            match file.read(&mut buffer) {
+                Ok(0) => return false,
+                Ok(read) => {
+                    if buffer[..read].contains(&b'\n') {
+                        return true;
+                    }
+                    remaining = remaining.saturating_sub(read as u64);
+                }
+                Err(_) => return true,
+            }
+        }
+        true
+    }
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActivityContext {
@@ -1057,6 +1105,57 @@ fn claude_activity_record(
 mod shared_tests {
     use super::*;
     #[test]
+    fn unread_check_skips_only_when_no_complete_line_is_waiting() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("unread-{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"{\"a\":1}\n").unwrap();
+        let mut cursor = parse_shared_activity_bounded(
+            "claude-code",
+            "cli",
+            false,
+            &path,
+            &ActivityCursor::default(),
+            Utc::now(),
+            100,
+        )
+        .unwrap()
+        .0
+        .cursor;
+        // No cursor yet: unknown file identity, so the parser must look.
+        assert!(ActivityCursor::default().has_unread_complete_line(&path));
+        // The fixture line is not a valid Claude record, so the parser stops at it;
+        // set the "fully read" state explicitly.
+        cursor.offset = std::fs::metadata(&path).unwrap().len();
+        assert!(!cursor.has_unread_complete_line(&path));
+        let append = |bytes: &[u8]| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap()
+        };
+        // A writer that stopped mid-line leaves nothing the reader could consume.
+        append(b"{\"b\":");
+        assert!(!cursor.has_unread_complete_line(&path));
+        // Once that line is finished it is unread work.
+        append(b"2}\n");
+        assert!(cursor.has_unread_complete_line(&path));
+        // Truncation is not "nothing to read": the parser must reset its cursor.
+        std::fs::write(&path, b"x\n").unwrap();
+        assert!(cursor.has_unread_complete_line(&path));
+        // Replacement by a new file (new inode) always needs a look.
+        let replacement =
+            std::env::temp_dir().join(format!("unread-{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(&replacement, b"x\n").unwrap();
+        cursor.offset = 2;
+        assert!(cursor.has_unread_complete_line(&replacement));
+        // A missing file is never skipped.
+        std::fs::remove_file(&path).unwrap();
+        assert!(cursor.has_unread_complete_line(&path));
+        std::fs::remove_file(replacement).unwrap();
+    }
+    #[test]
     fn parser_health_is_durable_scoped_and_another_source_cannot_clear_failure() {
         let path = std::env::temp_dir().join(format!("parser-health-{}.db", uuid::Uuid::new_v4()));
         let store = ActivityStore::open(&path).unwrap();
@@ -1521,6 +1620,19 @@ impl ActivityStore {
         tx.execute("INSERT INTO activity_cursor VALUES(?1,?2,?3) ON CONFLICT(scope,source) DO UPDATE SET cursor=excluded.cursor",params![scope,source,raw])?;
         tx.execute("INSERT INTO activity_source_health VALUES(?1,?2,?3,?4,'observed',?5) ON CONFLICT(scope,source) DO UPDATE SET adapter=excluded.adapter,surface=excluded.surface,status=excluded.status,last_observed_at=excluded.last_observed_at",params![scope,source,adapter,surface,Utc::now().to_rfc3339()])?;
         tx.commit()
+    }
+    /// True when the last attempt on this source failed. Such a source must keep
+    /// being retried even if its cursor already sits at the end of the file.
+    pub fn source_failed(&self, scope: &str, source: &str) -> Result<bool, rusqlite::Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM activity_source_health WHERE scope=?1 AND source=?2",
+                params![scope, source],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some_and(|status| status == "capture_failure"))
     }
     pub fn parser_failed(
         &self,

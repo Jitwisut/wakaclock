@@ -17,6 +17,18 @@ if [ -r "$COMMON_ID" ]; then
   # shellcheck source=/dev/null
   . "$COMMON_ID"
 fi
+if [ -z "$TOOL_EVENT_ID" ] && [ -n "$CALL_ID" ]; then
+  # Same call-ID identity as git-sweep-before/after: a `cd` inside the call must
+  # not change it, otherwise the abort would never find its pending snapshot.
+  ABORT_MATERIAL="claude-code||${SESSION_ID}|${CALL_ID}"
+  if command -v shasum >/dev/null 2>&1; then
+    TOOL_EVENT_ID="claude-code-tool-$(printf '%s' "$ABORT_MATERIAL" | shasum -a 256 | cut -c1-40)"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    TOOL_EVENT_ID="claude-code-tool-$(printf '%s' "$ABORT_MATERIAL" | sha256sum | cut -c1-40)"
+  elif command -v cksum >/dev/null 2>&1; then
+    TOOL_EVENT_ID="claude-code-tool-$(printf '%s' "$ABORT_MATERIAL" | cksum | awk '{print $1":"$2}')"
+  fi
+fi
 if [ -z "$TOOL_EVENT_ID" ]; then
   if command -v atoaxis_tool_event_id >/dev/null 2>&1; then
     TOOL_EVENT_ID="$(atoaxis_tool_event_id claude-code "$CWD" "$SESSION_ID" "$CALL_ID" "$TOOL_NAME")"

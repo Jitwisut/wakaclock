@@ -136,9 +136,9 @@ function GoalOrb({ isLoading, todaySeconds }: { isLoading: boolean; todaySeconds
 /**
  * The overview's command-center hero: today's time as the headline number, the daily
  * quest as a goal orb, and Level/XP (derived from the all-time total, see
- * `lib/wakaclock/rpg.ts`). Today's value and its subtext are chosen exactly as the old
- * "Today" status tile chose them — measured active time when the API reports it, the
- * WakaTime-compatible `human_readable` otherwise.
+ * `lib/wakaclock/rpg.ts`). Today's headline is the WakaTime-compatible total (what
+ * WakaTime reports for the same day); measured active time, when the API reports it, sits
+ * beside it as a smaller label. Level/XP stay on active time.
  *
  * Fetches via the same query keys `StatusTiles` uses — React Query dedupes identical keys
  * against one cache entry, so this adds no second round trip for the same data.
@@ -151,25 +151,33 @@ export function CharacterSheetHero() {
   const reduced = useReducedMotion();
   const [now, setNow] = React.useState<Date | null>(null);
 
-  React.useEffect(() => setNow(new Date()), []);
-
   const statusBar = useQuery({
     queryKey: wakaclockKeys.statusBar(userId, timezone),
     queryFn: () => getStatusBar(),
     enabled: Boolean(userId),
     refetchInterval: 60_000,
+    // A tab left open overnight must show today's number as soon as it is looked at again.
+    refetchOnWindowFocus: true,
   });
+
+  // The date and greeting describe the data on screen, so they follow the last fetch
+  // rather than the moment the page was first opened.
+  const updatedAt = statusBar.dataUpdatedAt;
+  React.useEffect(() => setNow(new Date(updatedAt || Date.now())), [updatedAt]);
 
   const allTime = useQuery({
     queryKey: wakaclockKeys.allTime(userId, timezone),
     queryFn: () => getAllTime(userId),
     enabled: Boolean(userId),
+    refetchOnWindowFocus: true,
   });
 
   const activeAvailable = statusBar.data?.active_coverage === 'measured';
-  const todaySeconds = activeAvailable
-    ? (statusBar.data?.active_seconds ?? 0)
-    : (statusBar.data?.total_seconds ?? 0);
+  // The headline is the WakaTime-compatible total, the figure WakaTime itself reports for
+  // the day. Measured active time is a stricter count and is shown beside it.
+  const headlineSeconds =
+    statusBar.data?.wakatime_compatible_seconds ?? statusBar.data?.total_seconds;
+  const todaySeconds = headlineSeconds ?? 0;
 
   function onPointerMove(event: React.PointerEvent<HTMLElement>) {
     const hero = heroRef.current;
@@ -211,10 +219,10 @@ export function CharacterSheetHero() {
             <Skeleton className="mt-3 h-16 w-64 bg-white/10" />
           ) : (
             <p className={styles.todayValue}>
-              {activeAvailable ? (
-                <AnimatedDuration seconds={todaySeconds} />
-              ) : (
+              {headlineSeconds === undefined ? (
                 (statusBar.data?.human_readable ?? '0m')
+              ) : (
+                <AnimatedDuration seconds={todaySeconds} />
               )}
             </p>
           )}
@@ -226,7 +234,12 @@ export function CharacterSheetHero() {
             <HeartPulseIcon aria-hidden className="size-3.5" />
             <strong>{formatCompactNumber(statusBar.data?.heartbeat_count ?? 0)}</strong> heartbeats
           </span>
-          <span className={styles.chip}>{activeAvailable ? 'Active' : 'WakaTime-compatible'}</span>
+          <span className={styles.chip}>WakaTime-compatible</span>
+          {activeAvailable && (
+            <span className={styles.chip}>
+              Active {formatDurationShort(statusBar.data?.active_seconds ?? 0)}
+            </span>
+          )}
         </div>
 
         <div className={styles.level}>

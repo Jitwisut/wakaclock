@@ -420,6 +420,43 @@ fn sources(scope: &str) -> Vec<ActivitySource> {
     sources
 }
 
+/// Sources that were not visited this tick but still hold unread records older
+/// than a minute. Recently written files are excluded: a transcript being typed
+/// into right now is always a little ahead of its cursor and is not a backlog.
+/// Failed sources are already reported as parser failures, and a file that ends
+/// mid-line has nothing that could drain, so neither can hold `pending` up.
+fn unvisited_backlog(
+    store: &ActivityStore,
+    scope: &str,
+    sources: impl Iterator<Item = ActivitySource>,
+) -> u32 {
+    let mut count = 0;
+    for input in sources {
+        let identity = format!("{}\0{}", input.path.to_string_lossy(), "live");
+        let source = opaque(&if input.adapter == "codex" && !input.metadata_contract {
+            identity
+        } else {
+            format!("{}\0{}\0{}", input.adapter, input.surface, identity)
+        });
+        let Ok(cursor) = store.cursor(scope, &source) else {
+            continue;
+        };
+        if store.source_failed(scope, &source).unwrap_or(true) {
+            continue;
+        }
+        let quiet = fs::metadata(&input.path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(60));
+        if quiet && !cursor.file_identity.is_empty() && cursor.has_unread_complete_line(&input.path)
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub async fn run(
     once: bool,
     dry_run: bool,
@@ -657,15 +694,26 @@ async fn run_inner(
                 }
             }
         }
-        for input in paths {
-            let scan_identity = scan_source_identity(&input);
-            let path = input.path;
+        let mut remaining_paths = paths.into_iter();
+        while let Some(input) = remaining_paths.next() {
             if !dry_run
                 && date.is_none()
                 && (parser_batch_slots == 0 || began.elapsed() >= Duration::from_secs(10))
             {
+                // The budget ended before every source was visited. Say so when
+                // a transcript still holds unread bytes, instead of reporting
+                // "fresh" while a backlog drains.
+                if let Some(store) = &store {
+                    unread_sources += unvisited_backlog(
+                        store,
+                        &scope,
+                        std::iter::once(input).chain(remaining_paths.by_ref()),
+                    );
+                }
                 break;
             }
+            let scan_identity = scan_source_identity(&input);
+            let path = input.path;
             let identity = format!(
                 "{}\0{}",
                 path.to_string_lossy(),
@@ -696,6 +744,23 @@ async fn run_inner(
                 }
                 .elapsed()
                 .is_ok_and(|a| a > Duration::from_secs(86400))
+            {
+                scanned += 1;
+                continue;
+            }
+            // A live scan spends a parser slot only where a complete line is
+            // waiting. A file already read to its end (or ending in a writer's
+            // unterminated tail) has nothing to read, so it must not displace a
+            // busy transcript. Failed sources keep their retry, and any doubt
+            // answers "has work".
+            if date.is_none()
+                && !dry_run
+                && !previous.has_unread_complete_line(&path)
+                && !store
+                    .as_ref()
+                    .map(|s| s.source_failed(&scope, &source))
+                    .transpose()?
+                    .unwrap_or(false)
             {
                 scanned += 1;
                 continue;

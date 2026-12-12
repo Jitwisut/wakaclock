@@ -21,7 +21,14 @@ SESSION_ID="$(jq -r '.session_id // .sessionId // empty' <<<"$INPUT" 2>/dev/null
 CALL_ID="$(jq -r '.tool_use_id // .toolUseId // .call_id // .callId // .tool_call_id // empty' <<<"$INPUT" 2>/dev/null || true)"
 TOOL_NAME="$(jq -r '.tool_name // .toolName // empty' <<<"$INPUT" 2>/dev/null || true)"
 AI_MODEL="$(jq -r '.model // .model_name // .model_id // .context.model // empty' <<<"$INPUT" 2>/dev/null || true)"
-KEY_MATERIAL="${AGENT}|${CWD}|${SESSION_ID}|${CALL_ID:-${TOOL_NAME}}"
+# A shell call may `cd` between the Pre and Post hooks, so the working directory
+# cannot be part of the identity once the provider gave us a call ID. Without a
+# call ID the previous material is kept.
+if [ -n "$CALL_ID" ]; then
+  KEY_MATERIAL="${AGENT}||${SESSION_ID}|${CALL_ID}"
+else
+  KEY_MATERIAL="${AGENT}|${CWD}|${SESSION_ID}|${TOOL_NAME}"
+fi
 hash_material() {
   local material="$1"
   if command -v shasum >/dev/null 2>&1; then

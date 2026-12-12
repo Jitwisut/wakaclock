@@ -27,7 +27,7 @@
     "common/tests/test_activity_producer.py": "c015a5e09573e948f30bd10221861ddd4ad2ac97569e8e93219a7965e8e99032",
     "common/tests/test_context_producer.py": "83e8db10b4eff66d290562d47f509eec22fab46cdf7f0da32cc30fa062156ab5",
     "common/tests/test_metadata_producer.py": "9607d42f878b7316a4d59667ca35284b8f77576254246952761dd359d136204a",
-    "common/tests/test_tool_boundary_producer.py": "4bafe8c328010249119a48ce851c745893caaea25e6a69e4f52ca545b1a5cdb4",
+    "common/tests/test_tool_boundary_producer.py": "34015749f84a941f098d0f9d4c3b130e3ecd17b0529e4d341e6190c54ebed1b2",
     "common/tool-boundary-producer.py": "2fc4dddd238ab6d45035a57e486fe90184022343395250dcea4896d7281843f8",
     "common/tool-event-id.sh": "c69572798dd6b29e0fa806c3bf4ecf9f297c1694b244bbd70a13e22241310d49",
     "cursor/README.md": "2ce90249474816752af0c168354f1d38f8b2f53dcf3157efaefe121e0baa15f2",
@@ -79,14 +79,14 @@
     "plugins/atoaxis-heartbeat/hooks/hooks.json": "d65333292dbee5075c3903ba20db04bcbb24f79fdde64bf5e1919a93a94ad894",
     "plugins/atoaxis-heartbeat/scripts/anchor.sh": "94935d1d376757aeff9c7e0e9bdac5c3441c443dc1c33b3c29fea05e2a495035",
     "plugins/atoaxis-heartbeat/scripts/authorship-fingerprint.py": "23d9459d8ce0dc5ae4b76737c84436ce9cdf503a7221b8cd09b65ab978d8318f",
-    "plugins/atoaxis-heartbeat/scripts/git-sweep-after.sh": "91265bfe1bed68b01d6fb8897262d3b89485dbda76eb4fc3f7f5291b421d453a",
-    "plugins/atoaxis-heartbeat/scripts/git-sweep-before.sh": "3dd4dd044c15de40da1018f6df5a0f39af3f0054f6daea38c36c0a541c68e4a7",
+    "plugins/atoaxis-heartbeat/scripts/git-sweep-after.sh": "cd0cdd75f05aad9c6810c63d16ba4f33e443828ec2f287ea88b14c4c5c63377f",
+    "plugins/atoaxis-heartbeat/scripts/git-sweep-before.sh": "f80ca33f6020e419620cc52901f024a92252cdb651fda2b3ae3ea9adc6181982",
     "plugins/atoaxis-heartbeat/scripts/heartbeat-sweep.sh": "ecff4d0d982500eb36218176f17bcb1ee676f075ab2a51c49ab2a2267e9c1248",
     "plugins/atoaxis-heartbeat/scripts/heartbeat.sh": "bab7063489cc95b552f0811053aa159f7deab9913f56a166bcc880d9d1847ece",
     "plugins/atoaxis-heartbeat/scripts/session-end.sh": "f6193f78757217442b7ecf818c581869d8edea831f6bf47b657837f98a8d747b",
     "plugins/atoaxis-heartbeat/scripts/session-start.sh": "8af2443b68675798e9054277a6a19f652097653e3586e5672eee6b0a60d4e8fb",
-    "plugins/atoaxis-heartbeat/scripts/tool-abort.sh": "daca9bf4176c727367311ed0ad891bcc7b3131b47e767dc6ccb8f27118f747dd",
+    "plugins/atoaxis-heartbeat/scripts/tool-abort.sh": "1d8be5a0c8c9bf651ebfae99367f9351776ddcb3794ee19af82361990e205acb",
     "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "40aa515f747ee8a6dc8fffd17c545ef32cd2aa1caf6350e5e0d498f58f3dfa30"
   },
-  "digest": "f87161382701a5c70ab4f48ec600312e80e343944c705bb2ed7b55cc85f73b35"
+  "digest": "80914a5d5b1f9123085e42bf4723527aebd39036985e4b3676c24c092413b421"
 }
