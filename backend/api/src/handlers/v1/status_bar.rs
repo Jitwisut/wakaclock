@@ -192,16 +192,17 @@ pub async fn today(
     Ok(match result {
         Ok(row) => {
             let raw_intervals = raw_intervals.unwrap_or_default();
-            let raw_seconds: f64 = raw_intervals
-                .iter()
-                .map(|interval| interval.end - interval.start)
-                .sum();
+            // Evidence outside [start, end) belongs to the neighbouring day, exactly as
+            // `/durations` treats it; only the idle-gap decision looks across the edge.
+            let raw_seconds = seconds_within(&raw_intervals, start, end);
             // Bridged here too: the status bar and the dashboard must never disagree
             // about the same day. One sweep produces both the reported total and the
             // proven figure the evidence split needs.
-            let timeline = crate::services::activity_timeline::Timeline::build(
+            let timeline = crate::services::activity_timeline::Timeline::build_clipped(
                 &raw_intervals,
                 state.activity_timeline_service.bridge_config(),
+                start,
+                end,
             );
             let evidence = timeline
                 .evidence()
@@ -223,12 +224,12 @@ pub async fn today(
                 .iter()
                 .filter(|interval| {
                     matches!(interval.source.as_str(), "editor_active_v1" | "ai_tool_v1")
-                        && interval.end > interval.start
+                        && interval.end.min(end) > interval.start.max(start)
                 })
                 .map(|interval| CoveredInterval {
                     segment_id: interval.segment_id.clone(),
-                    start: interval.start,
-                    end: interval.end,
+                    start: interval.start.max(start),
+                    end: interval.end.min(end),
                     source: interval.source.clone(),
                 })
                 .collect::<Vec<_>>();
@@ -417,12 +418,67 @@ fn format_duration(secs: f64) -> String {
     }
 }
 
+/// Raw interval seconds that fall inside `[start, end)`. Evidence from the neighbouring
+/// day is not part of this day's total, which is how `/durations` clips it too.
+fn seconds_within(
+    intervals: &[crate::services::activity_timeline::ActivityInterval],
+    start: f64,
+    end: f64,
+) -> f64 {
+    intervals
+        .iter()
+        .map(|interval| (interval.end.min(end) - interval.start.max(start)).max(0.0))
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const WAKATIME_STATUSBAR_FIXTURE: &str =
         include_str!("../../../../../fixtures/wakatime-cli/api_statusbar_today_response.json");
+
+    #[test]
+    fn seconds_within_drops_the_part_of_a_session_outside_the_day() {
+        use crate::services::activity_timeline::ActivityInterval;
+        use wakaclock_core::heartbeat::ActorType;
+        let session = |start: f64, end: f64| ActivityInterval {
+            segment_id: "s".into(),
+            heartbeat_id: "s".into(),
+            start,
+            end,
+            source: "ai".into(),
+            actor_type: ActorType::AiVerified,
+            actor_confidence: ActorType::AiVerified.default_confidence(None, None),
+            entity: "file".into(),
+            project: None,
+            project_id: None,
+            branch: None,
+            language: None,
+            category: "coding".into(),
+            editor: "vscode".into(),
+            operating_system: "macos".into(),
+            machine: "test".into(),
+        };
+        // A session that began 172 s before midnight and ran 300 s in all.
+        assert_eq!(
+            seconds_within(&[session(-172.0, 128.0)], 0.0, 86_400.0),
+            128.0
+        );
+        // Fully inside, fully outside, and straddling the end of the day.
+        assert_eq!(
+            seconds_within(&[session(100.0, 400.0)], 0.0, 86_400.0),
+            300.0
+        );
+        assert_eq!(
+            seconds_within(&[session(-500.0, -200.0)], 0.0, 86_400.0),
+            0.0
+        );
+        assert_eq!(
+            seconds_within(&[session(86_300.0, 86_700.0)], 0.0, 86_400.0),
+            100.0
+        );
+    }
 
     #[test]
     fn grand_total_uses_wakatime_text_and_integer_units() {

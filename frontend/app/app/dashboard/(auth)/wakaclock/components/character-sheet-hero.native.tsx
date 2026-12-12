@@ -109,9 +109,9 @@ function GoalOrb({ isLoading, todaySeconds }: { isLoading: boolean; todaySeconds
 /**
  * The overview's command-center hero: today's time as the headline number, the daily
  * quest as a goal orb, and Level/XP (derived from the all-time total, see
- * `lib/wakaclock/rpg.ts`). Today's value and its subtext are chosen exactly as the old
- * "Today" status tile chose them — measured active time when the API reports it, the
- * WakaTime-compatible `human_readable` otherwise.
+ * `lib/wakaclock/rpg.ts`). Today's headline is the WakaTime-compatible total (what
+ * WakaTime reports for the same day); measured active time, when the API reports it, sits
+ * beside it as a smaller label. Level/XP stay on active time.
  *
  * Fetches via the same query keys `StatusTiles` uses — React Query dedupes identical keys
  * against one cache entry, so this adds no second round trip for the same data.
@@ -122,32 +122,37 @@ export function CharacterSheetHero() {
   const timezone = getBrowserTimezone();
   const [now, setNow] = React.useState<Date | null>(null);
 
-  React.useEffect(() => setNow(new Date()), []);
-
   const statusBar = useQuery({
     queryKey: wakaclockKeys.statusBar(userId, timezone),
     queryFn: () => getStatusBar(),
     enabled: Boolean(userId),
     refetchInterval: 60_000,
+    // A tab left open overnight must show today's number as soon as it is looked at again.
+    refetchOnWindowFocus: true,
   });
+
+  // The date and greeting describe the data on screen, so they follow the last fetch
+  // rather than the moment the page was first opened.
+  const updatedAt = statusBar.dataUpdatedAt;
+  React.useEffect(() => setNow(new Date(updatedAt || Date.now())), [updatedAt]);
 
   const allTime = useQuery({
     queryKey: wakaclockKeys.allTime(userId, timezone),
     queryFn: () => getAllTime(userId),
     enabled: Boolean(userId),
+    refetchOnWindowFocus: true,
   });
 
   const activeAvailable = statusBar.data?.active_coverage === 'measured';
-  const todaySeconds = activeAvailable
-    ? (statusBar.data?.active_seconds ?? 0)
-    : (statusBar.data?.total_seconds ?? 0);
+  // The headline is the WakaTime-compatible total, the figure WakaTime itself reports for
+  // the day. Measured active time is a stricter count and is shown beside it.
+  const headlineSeconds =
+    statusBar.data?.wakatime_compatible_seconds ?? statusBar.data?.total_seconds;
+  const todaySeconds = headlineSeconds ?? 0;
 
   return (
     <div className="grid grid-cols-1 border-y sm:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-      <section
-        aria-labelledby="today-heading"
-        className="flex min-w-0 flex-col gap-5 py-6 sm:pr-8"
-      >
+      <section aria-labelledby="today-heading" className="flex min-w-0 flex-col gap-5 py-6 sm:pr-8">
         <div className="cinema-label flex w-full flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2">
             <span aria-hidden className="bg-primary size-1.5" /> Refreshes every minute
@@ -171,10 +176,10 @@ export function CharacterSheetHero() {
             <Skeleton className="mt-2 h-12 w-48" />
           ) : (
             <p className="font-display mt-2 text-[length:clamp(3.5rem,6vw,5.25rem)] leading-[0.9] font-medium tracking-[-0.05em] tabular-nums">
-              {activeAvailable ? (
-                <AnimatedDuration seconds={todaySeconds} />
-              ) : (
+              {headlineSeconds === undefined ? (
                 (statusBar.data?.human_readable ?? '0m')
+              ) : (
+                <AnimatedDuration seconds={todaySeconds} />
               )}
             </p>
           )}
@@ -188,9 +193,12 @@ export function CharacterSheetHero() {
             </strong>{' '}
             heartbeats
           </span>
-          <span className="border-l pl-4">
-            {activeAvailable ? 'Active' : 'WakaTime-compatible'}
-          </span>
+          <span className="border-l pl-4">WakaTime-compatible</span>
+          {activeAvailable && (
+            <span className="border-l pl-4">
+              Active {formatDurationShort(statusBar.data?.active_seconds ?? 0)}
+            </span>
+          )}
         </div>
         <div className="mt-auto flex flex-col items-start gap-4 border-t pt-4">
           <div className="w-full max-w-md">

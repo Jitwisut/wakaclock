@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -258,6 +258,7 @@ describe('CharacterSheetHero', () => {
       active_seconds: 1800,
       heartbeat_count: 42,
       total_seconds: 2000,
+      wakatime_compatible_seconds: 3600,
       ...overrides,
     };
   }
@@ -278,15 +279,17 @@ describe('CharacterSheetHero', () => {
 
     wrap(<CharacterSheetHero />);
 
-    expect(await screen.findByText('30m', { selector: '.sr-only' })).toBeInTheDocument();
+    // The headline is the WakaTime-compatible total, not the stricter active time.
+    expect(await screen.findByText('1h', { selector: '.sr-only' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Good morning, dev/ })).toBeInTheDocument();
     expect(screen.getByText('42')).toBeInTheDocument();
-    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.getByText('WakaTime-compatible')).toBeInTheDocument();
+    expect(screen.getByText('Active 30m')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: "Today's quest progress" })).toHaveAttribute(
       'aria-valuenow',
-      '25'
+      '50'
     );
-    expect(screen.getByText('30m of 2h')).toBeInTheDocument();
+    expect(screen.getByText('1h of 2h')).toBeInTheDocument();
     expect(await screen.findByText('Level 4')).toBeInTheDocument();
   });
 
@@ -295,7 +298,12 @@ describe('CharacterSheetHero', () => {
     vi.setSystemTime(new Date(2026, 8, 28, 14, 0));
     store.username = null;
     api.getStatusBar.mockResolvedValue(
-      statusBar({ active_coverage: 'partial', human_readable: '3 hrs', total_seconds: 10800 })
+      statusBar({
+        active_coverage: 'partial',
+        human_readable: '3 hrs',
+        total_seconds: 10800,
+        wakatime_compatible_seconds: undefined,
+      })
     );
     api.getAllTime.mockResolvedValue({
       data: { days_with_activity: 1, since: null, total_seconds: 3600 },
@@ -303,7 +311,8 @@ describe('CharacterSheetHero', () => {
 
     wrap(<CharacterSheetHero />);
 
-    expect(await screen.findByText('3 hrs')).toBeInTheDocument();
+    expect(await screen.findByText('3h', { selector: '.sr-only' })).toBeInTheDocument();
+    expect(screen.queryByText(/^Active/)).not.toBeInTheDocument();
     expect(
       screen.getByRole('heading', { name: /^Good afternoon — you've coded today$/ })
     ).toBeInTheDocument();
@@ -332,8 +341,33 @@ describe('CharacterSheetHero', () => {
 
     wrap(<CharacterSheetHero />);
 
-    expect(await screen.findByText('0s', { selector: '.sr-only' })).toBeInTheDocument();
+    expect(await screen.findByText('0m', { selector: 'p' })).toBeInTheDocument();
     expect(await screen.findByText('Level 1')).toBeInTheDocument();
+  });
+
+  it('reloads on window focus and dates the page by the data it shows', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 8, 28, 23, 50));
+    api.getStatusBar.mockResolvedValueOnce(statusBar());
+    api.getStatusBar.mockResolvedValue(statusBar({ wakatime_compatible_seconds: 7200 }));
+    api.getAllTime.mockResolvedValue({ data: { days_with_activity: 1, since: null } });
+
+    wrap(<CharacterSheetHero />);
+
+    expect(await screen.findByText('1h', { selector: '.sr-only' })).toBeInTheDocument();
+    expect(screen.getByText(/Monday, 28 September|Monday, September 28/)).toBeInTheDocument();
+
+    // The tab stayed open past midnight; looking at it again must fetch the new day.
+    vi.setSystemTime(new Date(2026, 8, 29, 8, 5));
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+
+    expect(await screen.findByText('2h', { selector: '.sr-only' })).toBeInTheDocument();
+    expect(api.getStatusBar).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/Tuesday, 29 September|Tuesday, September 29/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Good morning/ })).toBeInTheDocument();
   });
 
   it('does not fetch before a user is known', () => {

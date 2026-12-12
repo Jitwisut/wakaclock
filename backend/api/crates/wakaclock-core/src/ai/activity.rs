@@ -140,6 +140,54 @@ impl ActivityCursor {
     pub fn observed_surface(&self) -> &str {
         &self.context.surface
     }
+
+    /// Whether reading this file could still produce progress. `false` only when it
+    /// is the very same file (same identity string the parsers build) and the bytes
+    /// past the cursor hold no complete line: nothing, or a writer's unterminated
+    /// tail the reader would rewind over anyway. Any doubt (unreadable file, new
+    /// identity, truncation, bytes that fail to read) answers `true`, so a caller
+    /// that skips on `false` can never skip unread records.
+    pub fn has_unread_complete_line(&self, path: &Path) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return true;
+        };
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            format!("{}:{}", metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let identity = format!("{:?}", metadata.created().ok());
+        if self.file_identity.is_empty()
+            || self.file_identity != identity
+            || self.offset > metadata.len()
+        {
+            return true;
+        }
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return true;
+        };
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return true;
+        }
+        // A complete record is at most a few MiB; past this bound, let the parser decide.
+        let mut remaining = 8 * 1024 * 1024u64;
+        let mut buffer = [0u8; 64 * 1024];
+        while remaining > 0 {
+            match file.read(&mut buffer) {
+                Ok(0) => return false,
+                Ok(read) => {
+                    if buffer[..read].contains(&b'\n') {
+                        return true;
+                    }
+                    remaining = remaining.saturating_sub(read as u64);
+                }
+                Err(_) => return true,
+            }
+        }
+        true
+    }
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActivityContext {
@@ -153,6 +201,9 @@ pub struct ActivityContext {
     calls: BTreeMap<String, PendingTool>,
     #[serde(default)]
     seen_messages: Vec<String>,
+    /// When each recent turn ended, oldest first. Absent in older cursors.
+    #[serde(default)]
+    ended_turns: Vec<(String, DateTime<Utc>)>,
 }
 impl ActivityContext {
     /// Track completed message/item IDs across streaming chunks and bounded
@@ -167,6 +218,34 @@ impl ActivityContext {
         }
         self.seen_messages.push(id.to_owned());
         true
+    }
+
+    /// Remember when a turn ended (FIFO cap 512), across bounded batches.
+    fn remember_turn_end(&mut self, turn: &str, at: DateTime<Utc>) {
+        if turn.is_empty() {
+            return;
+        }
+        self.ended_turns.retain(|(id, _)| id != turn);
+        if self.ended_turns.len() >= 512 {
+            self.ended_turns.remove(0);
+        }
+        self.ended_turns.push((turn.to_owned(), at));
+    }
+
+    /// A process Codex leaves running (a dev server, say) completes whenever it
+    /// dies, which can be hours after its turn. Only the part inside the turn is
+    /// AI work, so return the end to use when `end` falls after the turn's own
+    /// end. `None` means the provider's completion time stands.
+    fn clip_to_turn(
+        &self,
+        turn: Option<&str>,
+        start: Option<DateTime<Utc>>,
+        end: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let turn = turn.filter(|turn| !turn.is_empty())?;
+        let (_, turn_end) = self.ended_turns.iter().find(|(id, _)| id == turn)?;
+        let clipped = start.map_or(*turn_end, |start| start.max(*turn_end));
+        (clipped < end).then_some(clipped)
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,6 +332,8 @@ fn make(
         monitoring_only: c.monitoring_only,
     })
 }
+/// Above every other native tool-end revision (1 measured, 2 wrapper correction).
+const CLIPPED_TO_TURN_REVISION: u32 = 3;
 fn waits_for_user(tool: &str) -> bool {
     let name = tool.rsplit('.').next().unwrap_or(tool).to_ascii_lowercase();
     matches!(
@@ -372,7 +453,10 @@ fn parse_activity_bounded(
             "event_msg" => match p["type"].as_str().unwrap_or("") {
                 "task_started" | "task_complete" => {
                     let start = p["type"] == "task_started";
-                    let op = p["turn_id"].as_str().unwrap_or(&c.turn);
+                    let op = p["turn_id"].as_str().unwrap_or(&c.turn).to_owned();
+                    if !start {
+                        c.remember_turn_end(&op, at);
+                    }
                     emit(
                         &mut events,
                         make(
@@ -382,7 +466,7 @@ fn parse_activity_bounded(
                             } else {
                                 ActivityKind::TaskEnd
                             },
-                            op,
+                            &op,
                             at,
                             None,
                             true,
@@ -390,6 +474,11 @@ fn parse_activity_bounded(
                             (None, 1),
                         ),
                     );
+                }
+                // Bounds background tools only; an aborted turn adds no marker.
+                "turn_aborted" => {
+                    let turn = p["turn_id"].as_str().unwrap_or(&c.turn).to_owned();
+                    c.remember_turn_end(&turn, at);
                 }
                 "item_completed" => {
                     c.native_stream = true;
@@ -526,6 +615,15 @@ fn parse_activity_bounded(
                                 .as_str()
                                 .filter(|v| matches!(*v, "completed" | "failed" | "interrupted"))
                                 .map(str::to_owned);
+                            let start = start.filter(|s| *s <= end);
+                            // The event ID excludes time, so a clipped end needs its own
+                            // higher revision: replaying a transcript captured before this
+                            // rule then corrects the old end instead of conflicting with it.
+                            let (end, revision) =
+                                match c.clip_to_turn(p["turn_id"].as_str(), start, end) {
+                                    Some(clipped) => (clipped, CLIPPED_TO_TURN_REVISION),
+                                    None => (end, 1),
+                                };
                             emit(
                                 &mut events,
                                 make(
@@ -533,10 +631,10 @@ fn parse_activity_bounded(
                                     ActivityKind::ToolEnd,
                                     op,
                                     end,
-                                    start.filter(|s| *s <= end),
+                                    start,
                                     true,
                                     tool,
-                                    (status, 1),
+                                    (status, revision),
                                 ),
                             );
                         } else if typ == "AgentMessage" && c.remember_message(op) {
@@ -1057,6 +1155,57 @@ fn claude_activity_record(
 mod shared_tests {
     use super::*;
     #[test]
+    fn unread_check_skips_only_when_no_complete_line_is_waiting() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("unread-{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"{\"a\":1}\n").unwrap();
+        let mut cursor = parse_shared_activity_bounded(
+            "claude-code",
+            "cli",
+            false,
+            &path,
+            &ActivityCursor::default(),
+            Utc::now(),
+            100,
+        )
+        .unwrap()
+        .0
+        .cursor;
+        // No cursor yet: unknown file identity, so the parser must look.
+        assert!(ActivityCursor::default().has_unread_complete_line(&path));
+        // The fixture line is not a valid Claude record, so the parser stops at it;
+        // set the "fully read" state explicitly.
+        cursor.offset = std::fs::metadata(&path).unwrap().len();
+        assert!(!cursor.has_unread_complete_line(&path));
+        let append = |bytes: &[u8]| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap()
+        };
+        // A writer that stopped mid-line leaves nothing the reader could consume.
+        append(b"{\"b\":");
+        assert!(!cursor.has_unread_complete_line(&path));
+        // Once that line is finished it is unread work.
+        append(b"2}\n");
+        assert!(cursor.has_unread_complete_line(&path));
+        // Truncation is not "nothing to read": the parser must reset its cursor.
+        std::fs::write(&path, b"x\n").unwrap();
+        assert!(cursor.has_unread_complete_line(&path));
+        // Replacement by a new file (new inode) always needs a look.
+        let replacement =
+            std::env::temp_dir().join(format!("unread-{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(&replacement, b"x\n").unwrap();
+        cursor.offset = 2;
+        assert!(cursor.has_unread_complete_line(&replacement));
+        // A missing file is never skipped.
+        std::fs::remove_file(&path).unwrap();
+        assert!(cursor.has_unread_complete_line(&path));
+        std::fs::remove_file(replacement).unwrap();
+    }
+    #[test]
     fn parser_health_is_durable_scoped_and_another_source_cannot_clear_failure() {
         let path = std::env::temp_dir().join(format!("parser-health-{}.db", uuid::Uuid::new_v4()));
         let store = ActivityStore::open(&path).unwrap();
@@ -1521,6 +1670,19 @@ impl ActivityStore {
         tx.execute("INSERT INTO activity_cursor VALUES(?1,?2,?3) ON CONFLICT(scope,source) DO UPDATE SET cursor=excluded.cursor",params![scope,source,raw])?;
         tx.execute("INSERT INTO activity_source_health VALUES(?1,?2,?3,?4,'observed',?5) ON CONFLICT(scope,source) DO UPDATE SET adapter=excluded.adapter,surface=excluded.surface,status=excluded.status,last_observed_at=excluded.last_observed_at",params![scope,source,adapter,surface,Utc::now().to_rfc3339()])?;
         tx.commit()
+    }
+    /// True when the last attempt on this source failed. Such a source must keep
+    /// being retried even if its cursor already sits at the end of the file.
+    pub fn source_failed(&self, scope: &str, source: &str) -> Result<bool, rusqlite::Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM activity_source_health WHERE scope=?1 AND source=?2",
+                params![scope, source],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some_and(|status| status == "capture_failure"))
     }
     pub fn parser_failed(
         &self,
@@ -1990,6 +2152,201 @@ mod tests {
             .unwrap();
         assert!(correction.started_at.is_none());
         assert!(correction.revision > fallback.revision);
+        std::fs::remove_file(path).unwrap();
+    }
+    fn ms(at: &str) -> i64 {
+        DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis()
+    }
+    fn turn(at: &str, kind: &str, turn: &str) -> Value {
+        record(at, "event_msg", json!({"type":kind,"turn_id":turn}))
+    }
+    fn turn_tool(turn: &str, id: &str, start: &str, end: &str) -> Value {
+        let mut row = native(end, id, ms(start), ms(end), "CommandExecution");
+        row["payload"]["turn_id"] = json!(turn);
+        row
+    }
+    fn tool_end(batch: &ActivityBatch) -> BrokerActivityEventV2 {
+        let mut ends = batch
+            .events
+            .iter()
+            .filter(|e| e.kind == ActivityKind::ToolEnd);
+        let end = ends.next().unwrap().clone();
+        assert!(ends.next().is_none());
+        end
+    }
+    #[test]
+    fn a_tool_outliving_its_turn_ends_with_the_turn() {
+        for (kind, start, end, want_end, want_revision) in [
+            // Finished inside the turn: untouched.
+            ("task_complete", "18:00:05", "18:00:30", "18:00:30", 2),
+            // A dev server killed hours later.
+            ("task_complete", "18:00:05", "23:59:00", "18:01:00", 4),
+            ("turn_aborted", "18:00:05", "23:59:00", "18:01:00", 4),
+            // Started after the turn ended: a marker with no duration.
+            ("task_complete", "18:02:00", "18:30:00", "18:02:00", 4),
+        ] {
+            let day = |time: &str| format!("2026-10-06T{time}Z");
+            let path = file(&[
+                meta(),
+                turn(&day("18:00:00"), "task_started", "one"),
+                turn(&day("18:01:00"), kind, "one"),
+                // A later turn must not extend or shorten the first one's tools.
+                turn(&day("18:01:30"), "task_started", "two"),
+                turn(&day("18:01:40"), "task_complete", "two"),
+                turn_tool("one", "server", &day(start), &day(end)),
+            ]);
+            let b = parse_activity(&path, &ActivityCursor::default(), Utc::now()).unwrap();
+            let tool = tool_end(&b);
+            assert_eq!(tool.occurred_at.timestamp_millis(), ms(&day(want_end)));
+            assert_eq!(tool.started_at.unwrap().timestamp_millis(), ms(&day(start)));
+            assert_eq!(tool.revision, want_revision);
+            assert_eq!(
+                b.events
+                    .iter()
+                    .filter(|e| e.kind == ActivityKind::TaskEnd)
+                    .count(),
+                if kind == "turn_aborted" { 1 } else { 2 }
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    #[test]
+    fn a_tool_without_a_known_turn_end_keeps_its_measured_time() {
+        let mut unidentified = turn_tool(
+            "one",
+            "server",
+            "2026-10-06T18:00:05Z",
+            "2026-10-06T20:00:00Z",
+        );
+        unidentified["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turn_id");
+        for (ended, tool) in [
+            (
+                "other",
+                turn_tool(
+                    "one",
+                    "server",
+                    "2026-10-06T18:00:05Z",
+                    "2026-10-06T20:00:00Z",
+                ),
+            ),
+            ("one", unidentified),
+        ] {
+            let path = file(&[
+                meta(),
+                turn("2026-10-06T18:01:00Z", "task_complete", ended),
+                tool,
+            ]);
+            let b = parse_activity(&path, &ActivityCursor::default(), Utc::now()).unwrap();
+            let tool = tool_end(&b);
+            assert_eq!(
+                tool.occurred_at.timestamp_millis(),
+                ms("2026-10-06T20:00:00Z")
+            );
+            assert_eq!(tool.revision, 2);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    #[test]
+    fn turn_ends_survive_restart_stay_bounded_and_default_for_old_cursors() {
+        let path = file(&[
+            meta(),
+            turn("2026-10-06T18:01:00Z", "task_complete", "one"),
+            turn_tool(
+                "one",
+                "server",
+                "2026-10-06T18:00:05Z",
+                "2026-10-06T20:00:00Z",
+            ),
+        ]);
+        // One record per batch, with the cursor persisted between batches.
+        let mut cursor = ActivityCursor::default();
+        let mut last = None;
+        for _ in 0..3 {
+            let b = parse_activity_bounded(&path, &cursor, Utc::now(), 1).unwrap();
+            cursor = serde_json::from_slice(&serde_json::to_vec(&b.cursor).unwrap()).unwrap();
+            last = Some(b);
+        }
+        assert_eq!(
+            tool_end(&last.unwrap()).occurred_at.timestamp_millis(),
+            ms("2026-10-06T18:01:00Z")
+        );
+        std::fs::remove_file(path).unwrap();
+
+        let mut old = serde_json::to_value(&cursor).unwrap();
+        old["context"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ended_turns");
+        let old: ActivityCursor = serde_json::from_value(old).unwrap();
+        assert!(old.context.ended_turns.is_empty());
+
+        let mut context = ActivityContext::default();
+        for i in 0..600 {
+            context.remember_turn_end(&format!("turn-{i}"), Utc::now());
+        }
+        context.remember_turn_end("turn-599", Utc::now());
+        context.remember_turn_end("", Utc::now());
+        assert_eq!(context.ended_turns.len(), 512);
+        assert_eq!(context.ended_turns[0].0, "turn-88");
+    }
+    #[test]
+    fn replay_corrects_an_end_accepted_before_clipping() {
+        let path = file(&[
+            meta(),
+            turn("2026-10-06T18:01:00Z", "task_complete", "one"),
+            turn_tool(
+                "one",
+                "server",
+                "2026-10-06T18:00:05Z",
+                "2026-10-06T20:00:00Z",
+            ),
+        ]);
+        let replay = parse_activity(&path, &ActivityCursor::default(), Utc::now()).unwrap();
+        let clipped = tool_end(&replay);
+        // What the previous binary stored for the same operation.
+        let mut before = clipped.clone();
+        before.revision = 2;
+        before.occurred_at = DateTime::from_timestamp_millis(ms("2026-10-06T20:00:00Z")).unwrap();
+        let db = std::env::temp_dir().join(format!("clip-{}.db", uuid::Uuid::new_v4()));
+        let store = ActivityStore::open(&db).unwrap();
+        store
+            .commit(
+                "scope",
+                "source",
+                &ActivityBatch {
+                    events: vec![before],
+                    cursor: ActivityCursor::default(),
+                    records: 1,
+                    contracts: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        // Twice: the correction itself must also be idempotent.
+        store.commit("scope", "source", &replay).unwrap();
+        store.commit("scope", "source", &replay).unwrap();
+        assert_eq!(
+            store.evidence_revision("scope", &clipped.event_id).unwrap(),
+            Some(4)
+        );
+        assert_eq!(
+            store
+                .wire_revision("scope", &clipped.event_id, clipped.revision)
+                .unwrap(),
+            1
+        );
+        let sent: Vec<_> = store
+            .pending("scope")
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_id == clipped.event_id)
+            .collect();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1], clipped);
+        drop(store);
+        std::fs::remove_file(db).unwrap();
         std::fs::remove_file(path).unwrap();
     }
     #[test]
