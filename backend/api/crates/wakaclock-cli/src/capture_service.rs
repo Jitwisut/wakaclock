@@ -11,8 +11,8 @@ use std::{
 use wakaclock_core::{
     ai::{
         activity::{
-            opaque, parse_shared_activity_bounded, ActivityCursor, ActivityKind, ActivityStore,
-            BrokerActivityEventV2,
+            is_activity_revision_conflict, opaque, parse_shared_activity_bounded, ActivityBatch,
+            ActivityCursor, ActivityKind, ActivityStore, BrokerActivityEventV2,
         },
         AdapterRegistry, AiActivityParser, ClaudeCodeParser, CodexParser, DiscoveryContext,
         DiscoveryState,
@@ -457,6 +457,34 @@ fn unvisited_backlog(
     count
 }
 
+fn commit_source_batch(
+    store: &ActivityStore,
+    scope: &str,
+    source: &str,
+    input: &ActivitySource,
+    batch: &ActivityBatch,
+    live: bool,
+) -> Result<Option<&'static str>, Box<dyn std::error::Error>> {
+    let surface = if input.adapter == "codex" && !input.metadata_contract {
+        match batch.cursor.observed_surface() {
+            "codex-desktop" => "desktop",
+            _ => "unknown",
+        }
+    } else {
+        &input.surface
+    };
+    match store.commit_for_adapter(scope, source, batch, &input.adapter, surface) {
+        Ok(()) => Ok(None),
+        Err(error) if live && is_activity_revision_conflict(&error) => {
+            // The transaction rolled back the inbox and byte cursor. Mark the
+            // source for retry while the live scan continues its round robin.
+            store.parser_failed(scope, source, &input.adapter, surface)?;
+            Ok(Some("activity_revision_conflict"))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub async fn run(
     once: bool,
     dry_run: bool,
@@ -713,7 +741,7 @@ async fn run_inner(
                 break;
             }
             let scan_identity = scan_source_identity(&input);
-            let path = input.path;
+            let path = &input.path;
             let identity = format!(
                 "{}\0{}",
                 path.to_string_lossy(),
@@ -734,7 +762,7 @@ async fn run_inner(
             if previous.file_identity.is_empty()
                 && date.is_none()
                 && !dry_run
-                && match fs::metadata(&path).and_then(|metadata| metadata.modified()) {
+                && match fs::metadata(path).and_then(|metadata| metadata.modified()) {
                     Ok(modified) => modified,
                     Err(_) => {
                         errors += 1;
@@ -755,7 +783,7 @@ async fn run_inner(
             // answers "has work".
             if date.is_none()
                 && !dry_run
-                && !previous.has_unread_complete_line(&path)
+                && !previous.has_unread_complete_line(path)
                 && !store
                     .as_ref()
                     .map(|s| s.source_failed(&scope, &source))
@@ -792,7 +820,7 @@ async fn run_inner(
                     &input.adapter,
                     &input.surface,
                     input.metadata_contract,
-                    &path,
+                    path,
                     &previous,
                     now,
                     record_limit,
@@ -838,6 +866,25 @@ async fn run_inner(
                                 .unwrap_or(now - chrono::Duration::hours(24));
                             batch.events.retain(|e| e.occurred_at >= cutoff);
                         }
+                        if let Some(code) = store
+                            .as_ref()
+                            .map(|store| {
+                                commit_source_batch(
+                                    store,
+                                    &scope,
+                                    &source,
+                                    &input,
+                                    &batch,
+                                    date.is_none(),
+                                )
+                            })
+                            .transpose()?
+                            .flatten()
+                        {
+                            errors += 1;
+                            parser_failure_codes.insert(code.into());
+                            break;
+                        }
                         for e in &batch.events {
                             last_event = Some(
                                 last_event.map_or(e.occurred_at, |old: chrono::DateTime<Utc>| {
@@ -852,22 +899,6 @@ async fn run_inner(
                             unread_sources += 1;
                         }
                         previous = batch.cursor.clone();
-                        if let Some(store) = &store {
-                            store.commit_for_adapter(
-                                &scope,
-                                &source,
-                                &batch,
-                                &input.adapter,
-                                if input.adapter == "codex" && !input.metadata_contract {
-                                    match batch.cursor.observed_surface() {
-                                        "codex-desktop" => "desktop",
-                                        _ => "unknown",
-                                    }
-                                } else {
-                                    &input.surface
-                                },
-                            )?;
-                        }
                         if blocked.is_some() {
                             if let Some(store) = &store {
                                 store.parser_failed(
@@ -1189,6 +1220,70 @@ mod tests {
             monitoring_only: false,
         }
     }
+
+    #[test]
+    fn live_conflict_leaves_cursor_and_inbox_intact_and_allows_other_sources() {
+        let store = ActivityStore::open(Path::new(":memory:")).unwrap();
+        let input = ActivitySource {
+            adapter: "codex".into(),
+            surface: "unknown".into(),
+            path: PathBuf::from("synthetic.jsonl"),
+            metadata_contract: false,
+        };
+        let original = event(ActivityKind::TaskStart, None);
+        let batch = |offset, events| ActivityBatch {
+            events,
+            cursor: ActivityCursor {
+                offset,
+                ..ActivityCursor::default()
+            },
+            records: 1,
+            contracts: Default::default(),
+        };
+        let initial = batch(10, vec![original.clone()]);
+        assert_eq!(
+            commit_source_batch(&store, "test", "conflict", &input, &initial, true).unwrap(),
+            None
+        );
+
+        let mut rejected = original.clone();
+        rejected.occurred_at += chrono::Duration::seconds(1);
+        let mut unrelated = original.clone();
+        unrelated.event_id = "independent".into();
+        let conflicting = batch(20, vec![unrelated.clone(), rejected]);
+        let replay_error =
+            commit_source_batch(&store, "test", "conflict", &input, &conflicting, false)
+                .unwrap_err();
+        assert!(replay_error
+            .downcast_ref::<rusqlite::Error>()
+            .is_some_and(is_activity_revision_conflict));
+        assert!(!store.source_failed("test", "conflict").unwrap());
+        assert_eq!(
+            commit_source_batch(&store, "test", "conflict", &input, &conflicting, true).unwrap(),
+            Some("activity_revision_conflict")
+        );
+        assert!(store.source_failed("test", "conflict").unwrap());
+        assert_eq!(store.cursor("test", "conflict").unwrap().offset, 10);
+        assert_eq!(store.pending("test").unwrap(), vec![original]);
+
+        let next = batch(30, vec![unrelated.clone()]);
+        assert_eq!(
+            commit_source_batch(&store, "test", "independent", &input, &next, true).unwrap(),
+            None
+        );
+        assert_eq!(store.cursor("test", "independent").unwrap().offset, 30);
+        assert!(store.pending("test").unwrap().contains(&unrelated));
+        assert!(store.source_failed("test", "conflict").unwrap());
+
+        let repaired = batch(20, Vec::new());
+        assert_eq!(
+            commit_source_batch(&store, "test", "conflict", &input, &repaired, true).unwrap(),
+            None
+        );
+        assert_eq!(store.cursor("test", "conflict").unwrap().offset, 20);
+        assert!(!store.source_failed("test", "conflict").unwrap());
+    }
+
     #[test]
     fn markers_are_app_activity_not_fabricated_file_edits() {
         let config = Config::default();

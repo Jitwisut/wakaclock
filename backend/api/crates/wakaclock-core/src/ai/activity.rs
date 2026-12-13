@@ -204,8 +204,36 @@ pub struct ActivityContext {
     /// When each recent turn ended, oldest first. Absent in older cursors.
     #[serde(default)]
     ended_turns: Vec<(String, DateTime<Utc>)>,
+    /// Next expected ordinal and first child-local ordinal in a forked rollout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fork_history: Option<(u64, u64)>,
 }
 impl ActivityContext {
+    fn begin_fork(&mut self, header: &Value) -> Result<(), String> {
+        let p = &header["payload"];
+        let Some(parent) = p["forked_from_id"].as_str().filter(|id| !id.is_empty()) else {
+            return Ok(());
+        };
+        if !p["source"]["subagent"].is_object() || p["subagent_history_start_ordinal"].is_null() {
+            return Ok(());
+        }
+        if header["ordinal"] != 0
+            || p["parent_thread_id"] != parent
+            || p["session_id"] != parent
+            || !p["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != parent)
+        {
+            return Err("codex_fork_metadata_invalid".into());
+        }
+        let boundary = p["subagent_history_start_ordinal"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("codex_fork_metadata_invalid")?;
+        self.fork_history = Some((1, boundary));
+        Ok(())
+    }
+
     /// Track completed message/item IDs across streaming chunks and bounded
     /// batches (FIFO cap 512) so repeated `end_turn` / `AgentMessage` lines
     /// never conflict with an already-committed `MessageComplete` marker.
@@ -420,6 +448,18 @@ fn parse_activity_bounded(
         records += 1;
         let p = &r["payload"];
         let c = &mut cursor.context;
+        // Forked subagents can carry re-timestamped parent turns and tool calls.
+        // Count these lines against the budget without importing parent state.
+        if let Some((next, boundary)) = c.fork_history {
+            if r["ordinal"].as_u64() != Some(next) {
+                return Err("codex_fork_ordinal_invalid".into());
+            }
+            if next < boundary {
+                c.fork_history = Some((next + 1, boundary));
+                continue;
+            }
+            c.fork_history = None;
+        }
         let Some(at) = instant(&r["timestamp"]) else {
             continue;
         };
@@ -427,6 +467,9 @@ fn parse_activity_bounded(
             && cursor.capture_until.is_none_or(|until| at < until);
         match r["type"].as_str().unwrap_or("") {
             "session_meta" => {
+                if line.offset_before == 0 {
+                    c.begin_fork(&r)?;
+                }
                 c.session = p["session_id"]
                     .as_str()
                     .or(p["id"].as_str())
@@ -891,7 +934,14 @@ pub fn parse_shared_activity_bounded(
             break;
         };
         let parsed = if line.too_large {
-            Err("activity_record_too_large".to_string())
+            if adapter == "claude-code"
+                && !metadata_contract
+                && has_claude_metadata_prefix(&line.head)
+            {
+                Ok(Vec::new())
+            } else {
+                Err("activity_record_too_large".to_string())
+            }
         } else {
             serde_json::from_str::<Value>(&line.text)
                 .map_err(|_| "activity_invalid_json".to_string())
@@ -958,42 +1008,49 @@ pub fn parse_shared_activity_bounded(
         blocked,
     ))
 }
+const CLAUDE_METADATA_TYPES: &[&str] = &[
+    "system",
+    "summary",
+    "progress",
+    "file-history-snapshot",
+    "file-history-delta",
+    "queue-operation",
+    "last-prompt",
+    "custom-title",
+    "ai-title",
+    "agent-name",
+    "attachment",
+    "atis-latch",
+    "api-request",
+    "api-request-blob",
+    "api-request-shape",
+    "api-request-route",
+    "data-flow-records",
+    "data-flow-incomplete",
+    "relocated",
+    "mode",
+    "permission-mode",
+    "pr-link",
+    "frame-link",
+    "bridge-session",
+    "tools-used",
+    "cost-state",
+    "artifact-autoreact-ledger",
+    "artifact-comment-monitor",
+    "derived-from",
+    "session-owner",
+    "denial-counts",
+];
+
+fn has_claude_metadata_prefix(head: &str) -> bool {
+    // An oversized record must begin with a literal, allowlisted type field.
+    head.strip_prefix("{\"type\":\"")
+        .and_then(|rest| rest.split_once('"'))
+        .is_some_and(|(kind, _)| CLAUDE_METADATA_TYPES.contains(&kind))
+}
+
 fn is_claude_non_activity_metadata(kind: &str, record: &Value) -> bool {
-    if [
-        "system",
-        "summary",
-        "progress",
-        "file-history-snapshot",
-        "file-history-delta",
-        "queue-operation",
-        "last-prompt",
-        "custom-title",
-        "ai-title",
-        "agent-name",
-        "attachment",
-        "atis-latch",
-        "api-request",
-        "api-request-blob",
-        "api-request-shape",
-        "api-request-route",
-        "data-flow-records",
-        "data-flow-incomplete",
-        "relocated",
-        "mode",
-        "permission-mode",
-        "pr-link",
-        "frame-link",
-        "bridge-session",
-        "tools-used",
-        "cost-state",
-        "artifact-autoreact-ledger",
-        "artifact-comment-monitor",
-        "derived-from",
-        "session-owner",
-        "denial-counts",
-    ]
-    .contains(&kind)
-    {
+    if CLAUDE_METADATA_TYPES.contains(&kind) {
         return true;
     }
     // Skip future Claude Code session-metadata envelopes that carry a
@@ -1483,6 +1540,11 @@ mod shared_tests {
     }
 }
 
+/// Only this evidence conflict is source-local. Storage failures remain fatal.
+pub fn is_activity_revision_conflict(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::InvalidParameterName(code) if code == "activity_revision_conflict")
+}
+
 pub struct ActivityStore {
     conn: Connection,
 }
@@ -1889,6 +1951,84 @@ mod tests {
             json!({"type":"item_completed","started_at_ms":start,"completed_at_ms":end,"item":{"type":typ,"id":id,"status":"failed","command":"SECRET_COMMAND","content":"SECRET_RESPONSE"}}),
         )
     }
+    #[test]
+    fn codex_fork_ignores_copied_parent_activity_across_restarts() {
+        let at = "2026-12-12T16:40:33.673Z";
+        let mut rows = vec![
+            record(
+                at,
+                "session_meta",
+                json!({
+                    "id":"child", "session_id":"parent", "parent_thread_id":"parent",
+                    "forked_from_id":"parent", "source":{"subagent":{}},
+                    "subagent_history_start_ordinal":4, "cwd":"/child"
+                }),
+            ),
+            meta(),
+            record(
+                at,
+                "event_msg",
+                json!({"type":"task_started","turn_id":"copied"}),
+            ),
+            record(
+                at,
+                "response_item",
+                json!({"type":"function_call","name":"exec","call_id":"old"}),
+            ),
+            record(
+                at,
+                "event_msg",
+                json!({"type":"task_started","turn_id":"local"}),
+            ),
+            record(
+                at,
+                "event_msg",
+                json!({"type":"task_complete","turn_id":"local"}),
+            ),
+        ];
+        for (i, row) in rows.iter_mut().enumerate() {
+            row["ordinal"] = json!(i);
+        }
+        let path = file(&rows);
+        let mut cursor = ActivityCursor::default();
+        let mut events = vec![];
+        for _ in 0..3 {
+            let batch = parse_activity_bounded(&path, &cursor, Utc::now(), 2).unwrap();
+            assert_eq!(batch.records, 2);
+            cursor = serde_json::from_value(serde_json::to_value(batch.cursor).unwrap()).unwrap();
+            events.extend(batch.events);
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, ActivityKind::TaskStart);
+        assert_eq!(events[1].kind, ActivityKind::TaskEnd);
+        assert!(events.iter().all(|e| e.session_id == "parent"
+            && e.project_root == Path::new("/child")
+            && e.operation_id == opaque("parent\0local")));
+        assert!(cursor.context.calls.is_empty());
+        assert!(parse_activity(&path, &cursor, Utc::now())
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(path).unwrap();
+
+        rows[2]["ordinal"] = json!(99);
+        let path = file(&rows);
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), Utc::now())
+                .err()
+                .as_deref(),
+            Some("codex_fork_ordinal_invalid")
+        );
+        std::fs::remove_file(path).unwrap();
+
+        // A normal session with a similar field never loses its own activity.
+        rows[0]["payload"]["source"] = json!("cli");
+        let path = file(&rows);
+        let batch = parse_activity(&path, &ActivityCursor::default(), Utc::now()).unwrap();
+        assert_eq!(batch.events.len(), 4);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn bounded_live_reader_resumes_exactly_after_one_hundred_input_records() {
         let at = Utc::now();
@@ -2647,6 +2787,136 @@ mod tests {
             let err = claude_activity_record(&bad, &mut ctx, "cli").unwrap_err();
             assert_eq!(err, "activity_unknown_schema", "expected failure for {bad}");
         }
+    }
+
+    #[test]
+    fn oversized_claude_metadata_advances_only_after_a_complete_line() {
+        use std::io::Write;
+
+        let now = Utc::now();
+        let initial = ActivityCursor::default();
+        let assistant = json!({
+            "type": "assistant",
+            "sessionId": "s1",
+            "cwd": "/repo",
+            "timestamp": now,
+            "message": {
+                "id": "msg-1",
+                "stop_reason": "end_turn",
+                "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read"}]
+            }
+        });
+        let baseline = file(std::slice::from_ref(&assistant));
+        let path = file(&[]);
+        let large = "x".repeat(2 * 1024 * 1024);
+        let metadata =
+            format!(r#"{{"type":"api-request-blob","sessionId":"s1","body":"{large}"}}"#);
+        std::fs::write(&path, &metadata).unwrap();
+
+        let (partial, blocked) =
+            parse_shared_activity_bounded("claude-code", "cli", false, &path, &initial, now, 1)
+                .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(partial.records, 0);
+        assert_eq!(partial.cursor.offset, 0);
+        assert!(partial.events.is_empty());
+        let mut transcript = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(transcript, "\n{assistant}").unwrap();
+
+        let (skipped, blocked) = parse_shared_activity_bounded(
+            "claude-code",
+            "cli",
+            false,
+            &path,
+            &partial.cursor,
+            now,
+            1,
+        )
+        .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(skipped.records, 1);
+        assert_eq!(skipped.cursor.offset, metadata.len() as u64 + 1);
+        assert!(skipped.events.is_empty());
+        assert!(skipped.contracts.is_empty());
+
+        let (expected, blocked) =
+            parse_shared_activity("claude-code", "cli", false, &baseline, &initial, now).unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(expected.events.len(), 2);
+        let (resumed, blocked) =
+            parse_shared_activity("claude-code", "cli", false, &path, &skipped.cursor, now)
+                .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(resumed.records, 1);
+        assert_eq!(resumed.events, expected.events);
+        assert_eq!(resumed.contracts, expected.contracts);
+        assert_eq!(resumed.cursor.offset, path.metadata().unwrap().len());
+
+        let (eof, blocked) =
+            parse_shared_activity("claude-code", "cli", false, &path, &resumed.cursor, now)
+                .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(eof.records, 0);
+        assert!(eof.events.is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn oversized_claude_skip_requires_the_native_source_and_an_exact_leading_type() {
+        let path = file(&[]);
+        let large = "x".repeat(2 * 1024 * 1024);
+        let now = Utc::now();
+        let initial = ActivityCursor::default();
+        for (adapter, metadata_contract, prefix) in [
+            ("claude-code", false, r#"{"type":"assistant","body":"#),
+            ("claude-code", false, r#"{"type":"user","body":"#),
+            (
+                "claude-code",
+                false,
+                r#"{"type":"rate-limit-state","sessionId":"s1","body":"#,
+            ),
+            (
+                "claude-code",
+                false,
+                r#"{"type":"api-request-blob-extra","body":"#,
+            ),
+            (
+                "claude-code",
+                false,
+                r#"{"payload":{"type":"api-request-blob"},"body":"#,
+            ),
+            (
+                "claude-code",
+                false,
+                r#"{"sessionId":"s1","type":"api-request-blob","body":"#,
+            ),
+            (
+                "claude-code",
+                false,
+                r#"{ "type":"api-request-blob","body":"#,
+            ),
+            ("claude-code", true, r#"{"type":"api-request-blob","body":"#),
+            (
+                "antigravity",
+                false,
+                r#"{"type":"api-request-blob","body":"#,
+            ),
+        ] {
+            std::fs::write(&path, format!("{prefix}\"{large}\"}}\n")).unwrap();
+            let (batch, blocked) =
+                parse_shared_activity(adapter, "cli", metadata_contract, &path, &initial, now)
+                    .unwrap();
+            assert_eq!(blocked.as_deref(), Some("activity_record_too_large"));
+            assert_eq!(batch.records, 0);
+            assert_eq!(batch.cursor.offset, 0);
+            assert!(batch.events.is_empty());
+            assert!(batch.contracts.is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
