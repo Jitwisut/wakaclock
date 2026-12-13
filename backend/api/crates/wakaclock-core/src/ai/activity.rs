@@ -281,6 +281,9 @@ struct PendingTool {
     started: DateTime<Utc>,
     completed: Option<DateTime<Utc>>,
     tool: String,
+    // Legacy cursors do not prove the wrapper kind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wait_agent_function: bool,
     native_seen: bool,
     fallback_emitted: bool,
 }
@@ -524,9 +527,25 @@ fn parse_activity_bounded(
                     c.remember_turn_end(&turn, at);
                 }
                 "item_completed" => {
-                    c.native_stream = true;
                     let item = &p["item"];
                     let typ = item["type"].as_str().unwrap_or("");
+                    // Codex also reports a completed wait_agent wrapper as a
+                    // collaboration item. Its function_call_output owns the end.
+                    // Do not create a second interval or mark the wrapper native.
+                    if typ == "CollabAgentToolCall"
+                        && item["tool"] == "wait"
+                        && item["status"] == "completed"
+                        && item["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .and_then(|id| c.calls.get(id))
+                            .is_some_and(|call| {
+                                call.wait_agent_function && call.completed.is_none()
+                            })
+                    {
+                        continue;
+                    }
+                    c.native_stream = true;
                     // Unknown native variants must not silently look like a complete scan.
                     // Returning an opaque code leaves this batch's durable cursor unchanged.
                     if inspect
@@ -723,6 +742,8 @@ fn parse_activity_bounded(
                             PendingTool {
                                 started: at,
                                 completed: None,
+                                wait_agent_function: p["type"] == "function_call"
+                                    && tool == "wait_agent",
                                 tool: tool.clone(),
                                 native_seen: false,
                                 fallback_emitted: false,
@@ -2239,6 +2260,130 @@ mod tests {
         );
         std::fs::remove_file(path).unwrap();
     }
+
+    fn collab_wait_item(id: &str, tool: &str, status: &str) -> Value {
+        let completed_at = "2026-10-06T18:00:02Z";
+        record(
+            completed_at,
+            "event_msg",
+            json!({
+                "type": "item_completed",
+                "started_at_ms": ms("2026-10-06T18:00:01Z"),
+                "completed_at_ms": ms(completed_at),
+                "item": {"type": "CollabAgentToolCall", "id": id, "tool": tool, "status": status}
+            }),
+        )
+    }
+
+    #[test]
+    fn codex_collab_wait_leaves_wrapper_activity_unchanged_across_restart() {
+        let started_at = "2026-10-06T18:00:01Z";
+        let output_at = "2026-10-06T18:00:03Z";
+        let wrapper = record(
+            started_at,
+            "response_item",
+            json!({"type":"function_call","call_id":"call-wait","name":"wait_agent"}),
+        );
+        let native = collab_wait_item("call-wait", "wait", "completed");
+        let output = record(
+            output_at,
+            "response_item",
+            json!({"type":"function_call_output","call_id":"call-wait"}),
+        );
+        let later = record(
+            "2026-10-06T18:00:04Z",
+            "response_item",
+            json!({"type":"message","role":"assistant","id":"later-message"}),
+        );
+        let after_native = format!("{}\n{wrapper}\n{native}\n", meta()).len() as u64;
+        let path = file(&[
+            meta(),
+            wrapper.clone(),
+            native,
+            output.clone(),
+            later.clone(),
+        ]);
+        let baseline = file(&[meta(), wrapper, output, later]);
+        let now = instant(&json!("2026-10-06T18:00:40Z")).unwrap();
+
+        let opened = parse_activity_bounded(&path, &ActivityCursor::default(), now, 2).unwrap();
+        assert_eq!(opened.records, 2);
+        let cursor = serde_json::from_slice(&serde_json::to_vec(&opened.cursor).unwrap()).unwrap();
+        let skipped = parse_activity_bounded(&path, &cursor, now, 1).unwrap();
+        assert_eq!(skipped.records, 1);
+        assert_eq!(skipped.cursor.offset, after_native);
+        assert!(skipped.events.is_empty());
+        let resumed = parse_activity(&path, &skipped.cursor, now).unwrap();
+        assert_eq!(resumed.records, 2);
+        assert_eq!(resumed.cursor.offset, path.metadata().unwrap().len());
+
+        let expected = parse_activity(&baseline, &ActivityCursor::default(), now).unwrap();
+        let mut events = opened.events;
+        events.extend(resumed.events);
+        assert_eq!(events, expected.events);
+        assert_eq!(events.len(), 3);
+        let end = events
+            .iter()
+            .find(|event| event.kind == ActivityKind::ToolEnd)
+            .unwrap();
+        assert_eq!(end.tool.as_deref(), Some("wait_agent"));
+        assert_eq!(end.started_at, instant(&json!(started_at)));
+        assert_eq!(Some(end.occurred_at), instant(&json!(output_at)));
+        assert!(parse_activity(&path, &resumed.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_collab_wait_requires_an_exact_open_wrapper() {
+        let now = instant(&json!("2026-10-06T18:00:40Z")).unwrap();
+        let wrapper = |kind, name| {
+            record(
+                "2026-10-06T18:00:00Z",
+                "response_item",
+                json!({"type":kind,"call_id":"call-wait","name":name}),
+            )
+        };
+        let wait_wrapper = || wrapper("function_call", "wait_agent");
+        let completed_wait = || collab_wait_item("call-wait", "wait", "completed");
+        let output = record(
+            "2026-10-06T18:00:01Z",
+            "response_item",
+            json!({"type":"function_call_output","call_id":"call-wait"}),
+        );
+        for mut rows in [
+            vec![
+                wait_wrapper(),
+                collab_wait_item("wrong-id", "wait", "completed"),
+            ],
+            vec![
+                wait_wrapper(),
+                collab_wait_item("call-wait", "spawn", "completed"),
+            ],
+            vec![
+                wait_wrapper(),
+                collab_wait_item("call-wait", "wait", "failed"),
+            ],
+            vec![wrapper("function_call", "another_tool"), completed_wait()],
+            vec![wrapper("custom_tool_call", "wait_agent"), completed_wait()],
+            vec![wait_wrapper(), output, completed_wait()],
+            vec![completed_wait()],
+        ] {
+            rows.insert(0, meta());
+            let path = file(&rows);
+            assert_eq!(
+                parse_activity(&path, &ActivityCursor::default(), now)
+                    .err()
+                    .as_deref(),
+                Some("unsupported_native_item"),
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
     #[test]
     fn wrapper_fallback_is_revised_when_native_arrives_late() {
         use std::io::Write;
