@@ -8,8 +8,10 @@
 use crate::ai::{normalize_identity_model, normalize_identity_provider};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::Instant;
 
 /// Maximum size for an opaque producer identifier or a privacy-safe display hint.
 /// The broker contract hashes the usage id, but the API still accepts legacy provider
@@ -283,11 +285,264 @@ pub fn parse_codex_usage_str(contents: &str) -> Vec<AiUsageRecord> {
     records
 }
 
+/// Only sanitized rollout metadata crosses a live usage checkpoint. The legacy
+/// whole-file parser remains responsible for old token_count-only and generic logs.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct CodexUsageCursor {
+    pub file_identity: Option<String>,
+    pub byte_offset: u64,
+    skipping_long_line: bool,
+    session: Option<String>,
+    provider: Option<String>,
+    project: Option<String>,
+    turn: Option<String>,
+    model: Option<String>,
+    prompts: u32,
+    prompt_chars: u64,
+    fork_local_start: Option<u64>,
+    invalid_fork: bool,
+    recent_usage: VecDeque<(String, String)>,
+}
+
+impl CodexUsageCursor {
+    pub fn for_file(file_identity: Option<String>) -> Self {
+        Self {
+            file_identity,
+            ..Self::default()
+        }
+    }
+}
+
+const CODEX_USAGE_READ_BYTES: u64 = 4 * 1024 * 1024;
+const CODEX_USAGE_MAX_LINE_BYTES: usize = 1024 * 1024;
+
+fn codex_usage_line_maybe_relevant(line: &[u8]) -> bool {
+    const KINDS: [&[u8]; 4] = [
+        b"token_usage_record",
+        b"session_meta",
+        b"turn_context",
+        b"user_message",
+    ];
+    KINDS
+        .iter()
+        .any(|kind| line.windows(kind.len()).any(|window| window == *kind))
+}
+
+/// Read a bounded tranche of an append-only Codex rollout. A partial line
+/// is retried from its original byte offset. Huge non-usage records (including
+/// compactions) can be skipped across successive passes without buffering them.
+pub fn parse_native_codex_usage_batch(
+    path: &Path,
+    cursor: &mut CodexUsageCursor,
+    deadline: Instant,
+    eligible: impl Fn(DateTime<Utc>) -> bool,
+) -> io::Result<Vec<AiUsageRecord>> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(cursor.byte_offset))?;
+    let mut bytes = Vec::new();
+    file.take(CODEX_USAGE_READ_BYTES).read_to_end(&mut bytes)?;
+    let mut records = Vec::new();
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let complete = line.ends_with(b"\n");
+        let too_long = cursor.skipping_long_line || line.len() > CODEX_USAGE_MAX_LINE_BYTES;
+        if !complete && !too_long {
+            break;
+        }
+        cursor.byte_offset += line.len() as u64;
+        cursor.skipping_long_line = !complete;
+        if too_long || !codex_usage_line_maybe_relevant(line) {
+            continue;
+        }
+        if let Ok(event) = serde_json::from_slice(line) {
+            if let Some(record) = native_codex_usage_record(cursor, &event, &eligible) {
+                records.push(record);
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn native_codex_usage_record(
+    cursor: &mut CodexUsageCursor,
+    event: &serde_json::Value,
+    eligible: impl Fn(DateTime<Utc>) -> bool,
+) -> Option<AiUsageRecord> {
+    let payload = &event["payload"];
+    let kind = event["type"].as_str()?;
+    if cursor.invalid_fork {
+        return None;
+    }
+    if kind != "session_meta"
+        && cursor.fork_local_start.is_some_and(|boundary| {
+            event["ordinal"]
+                .as_u64()
+                .is_none_or(|ordinal| ordinal < boundary)
+        })
+    {
+        return None;
+    }
+    match kind {
+        // A fork can contain its parent's rollout records. Accept only the
+        // owning session and its own native per-response records.
+        "session_meta" => {
+            if cursor.session.is_none() {
+                cursor.session = payload["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= MAX_USAGE_IDENTIFIER_BYTES)
+                    .map(str::to_owned);
+                if let Some(parent) = payload["forked_from_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                {
+                    if !payload["subagent_history_start_ordinal"].is_null() {
+                        let boundary = payload["subagent_history_start_ordinal"]
+                            .as_u64()
+                            .filter(|ordinal| *ordinal > 0);
+                        cursor.invalid_fork = boundary.is_none()
+                            || event["ordinal"] != 0
+                            || payload["parent_thread_id"] != parent
+                            || payload["session_id"] != parent
+                            || cursor.session.as_deref() == Some(parent);
+                        cursor.fork_local_start = boundary;
+                    }
+                }
+                cursor.provider = normalize_identity_provider(payload["model_provider"].as_str());
+                cursor.project = payload["cwd"].as_str().and_then(sanitize_project_hint);
+            }
+        }
+        "turn_context" => {
+            cursor.turn = payload["turn_id"]
+                .as_str()
+                .filter(|id| id.len() <= MAX_USAGE_IDENTIFIER_BYTES)
+                .map(str::to_owned);
+            cursor.model = normalize_identity_model(payload["model"].as_str());
+        }
+        "event_msg" if payload["type"] == "user_message" => {
+            if first_timestamp_value(event).is_some_and(&eligible) {
+                if let Some(prompt) = payload["message"].as_str() {
+                    cursor.prompts = cursor.prompts.saturating_add(1);
+                    cursor.prompt_chars = cursor
+                        .prompt_chars
+                        .saturating_add(prompt.chars().count() as u64);
+                }
+            }
+        }
+        "token_usage_record" => {
+            let session = cursor.session.as_deref()?;
+            if payload["thread_id"].as_str() != Some(session) {
+                // Do not pair copied parent prompts with a child response.
+                cursor.prompts = 0;
+                cursor.prompt_chars = 0;
+                return None;
+            }
+            let response = payload["response_id"].as_str()?;
+            let id = codex_usage_id(&format!("{session}:response:{response}"));
+            let at = first_timestamp_value(event)?;
+            let tokens = codex_usage_tokens(&payload["usage"])?;
+            let signature = tokens.signature(at);
+            let replay = cursor.recent_usage.iter().find(|(seen, _)| seen == &id);
+            if replay.is_some_and(|(_, hash)| hash == &signature) {
+                return None;
+            }
+            let (prompts, prompt_chars) = if replay.is_some() {
+                // A changed provider payload keeps the same ID so the existing
+                // queue quarantines it. Never consume the next human prompt.
+                (0, 0)
+            } else {
+                (
+                    std::mem::take(&mut cursor.prompts),
+                    std::mem::take(&mut cursor.prompt_chars),
+                )
+            };
+            if !eligible(at) {
+                return None;
+            }
+            if replay.is_none() {
+                if cursor.recent_usage.len() >= 128 {
+                    cursor.recent_usage.pop_front();
+                }
+                cursor.recent_usage.push_back((id.clone(), signature));
+            }
+            return Some(AiUsageRecord {
+                usage_event_id: id,
+                ai_session_id: session.to_string(),
+                collector_id: None,
+                occurred_at: at,
+                agent: "codex".into(),
+                provider: cursor.provider.clone(),
+                model: if payload["turn_id"].as_str() == cursor.turn.as_deref() {
+                    cursor.model.clone()
+                } else {
+                    None
+                },
+                prompt_count: prompts,
+                prompt_character_count: (prompts > 0).then_some(prompt_chars),
+                input_tokens: tokens.input,
+                output_tokens: tokens.output,
+                cache_read_tokens: tokens.cache_read,
+                cache_write_tokens: tokens.cache_write,
+                token_source: TokenSource::Transcript,
+                project_hint: cursor.project.clone(),
+            });
+        }
+        _ => {}
+    }
+    None
+}
+
+fn codex_usage_id(identity: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "codex-rollout-usage-v2:{:x}",
+        Sha256::digest(identity.as_bytes())
+    )
+}
+
+struct CodexUsageTokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+}
+
+impl CodexUsageTokens {
+    fn signature(&self, at: DateTime<Utc>) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(at.timestamp_micros().to_le_bytes());
+        for count in [self.input, self.output, self.cache_read, self.cache_write] {
+            hash.update([u8::from(count.is_some())]);
+            hash.update(count.unwrap_or_default().to_le_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    }
+}
+
+fn codex_usage_tokens(usage: &serde_json::Value) -> Option<CodexUsageTokens> {
+    let cache_read = first_u64_value(usage, &["cached_input_tokens"]);
+    let cache_write = first_u64_value(usage, &["cache_write_input_tokens"]);
+    let input = first_u64_value(usage, &["input_tokens"]).and_then(|total| {
+        total
+            .checked_sub(cache_read.unwrap_or(0))?
+            .checked_sub(cache_write.unwrap_or(0))
+    });
+    let output = first_u64_value(usage, &["output_tokens"]);
+    (input.is_some() || output.is_some() || cache_read.is_some() || cache_write.is_some())
+        .then_some(CodexUsageTokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        })
+}
+
 /// Native rollout envelopes carry identity in session_meta and model in turn_context.
 /// Prefer response usage over its token_count mirror within the same turn. Never use
 /// thread/turn cumulative totals, or reasoning output already included in output_tokens.
 fn parse_codex_rollout_usage(contents: &str) -> Vec<AiUsageRecord> {
-    use sha2::{Digest, Sha256};
     let events: Vec<serde_json::Value> = contents
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -370,22 +625,11 @@ fn parse_codex_rollout_usage(contents: &str) -> Vec<AiUsageRecord> {
         if !usage.is_object() || !seen.insert(identity.clone()) {
             continue;
         }
-        let cache_read = first_u64_value(usage, &["cached_input_tokens"]);
-        let cache_write = first_u64_value(usage, &["cache_write_input_tokens"]);
-        let input = first_u64_value(usage, &["input_tokens"]).and_then(|total| {
-            total
-                .checked_sub(cache_read.unwrap_or(0))?
-                .checked_sub(cache_write.unwrap_or(0))
-        });
-        let output = first_u64_value(usage, &["output_tokens"]);
-        if input.is_none() && output.is_none() && cache_read.is_none() && cache_write.is_none() {
+        let Some(tokens) = codex_usage_tokens(usage) else {
             continue;
-        }
+        };
         records.push(AiUsageRecord {
-            usage_event_id: format!(
-                "codex-rollout-usage-v2:{:x}",
-                Sha256::digest(identity.as_bytes())
-            ),
+            usage_event_id: codex_usage_id(&identity),
             ai_session_id: session.to_string(),
             collector_id: None,
             occurred_at: at,
@@ -399,10 +643,10 @@ fn parse_codex_rollout_usage(contents: &str) -> Vec<AiUsageRecord> {
             },
             prompt_count: prompts,
             prompt_character_count: (prompts > 0).then_some(prompt_chars),
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: cache_read,
-            cache_write_tokens: cache_write,
+            input_tokens: tokens.input,
+            output_tokens: tokens.output,
+            cache_read_tokens: tokens.cache_read,
+            cache_write_tokens: tokens.cache_write,
             token_source: TokenSource::Transcript,
             project_hint: project.clone(),
         });
@@ -810,6 +1054,106 @@ fn disagrees_with_iterations(usage: &TranscriptUsage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn native_usage_test_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "wakaclock-codex-usage-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ))
+    }
+
+    fn read_native_test_batch(
+        path: &Path,
+        cursor: &mut CodexUsageCursor,
+        eligible: impl Fn(DateTime<Utc>) -> bool,
+    ) -> Vec<AiUsageRecord> {
+        parse_native_codex_usage_batch(
+            path,
+            cursor,
+            Instant::now() + std::time::Duration::from_secs(3),
+            eligible,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn live_codex_usage_survives_an_oversized_record_partial_append_and_restart() {
+        use std::io::Write;
+        let path = native_usage_test_path();
+        let meta = r#"{"type":"session_meta","payload":{"id":"current","cwd":"/private/project","model_provider":"openai"}}"#;
+        let context = r#"{"type":"turn_context","payload":{"turn_id":"turn","model":"gpt-5.5"}}"#;
+        let old = r#"{"type":"token_usage_record","timestamp":"2026-12-11T08:59:59Z","payload":{"thread_id":"current","turn_id":"turn","response_id":"old","usage":{"input_tokens":990}}}"#;
+        let prompt = r#"{"type":"event_msg","timestamp":"2026-12-11T09:00:01Z","payload":{"type":"user_message","message":"fixture prompt"}}"#;
+        let usage = r#"{"type":"token_usage_record","timestamp":"2026-12-11T09:00:02Z","payload":{"thread_id":"current","turn_id":"turn","response_id":"first","usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":5}}}"#;
+        let mirror = r#"{"type":"event_msg","timestamp":"2026-12-11T09:00:03Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":5}}}}"#;
+        let cutoff: DateTime<Utc> = "2026-12-11T09:00:00Z".parse().unwrap();
+        let oversized = "x".repeat(CODEX_USAGE_READ_BYTES as usize + 1024);
+        std::fs::write(
+            &path,
+            format!("{meta}\n{context}\n{old}\n{oversized}\n{prompt}\n{usage}"),
+        )
+        .unwrap();
+
+        let mut cursor = CodexUsageCursor::default();
+        assert!(read_native_test_batch(&path, &mut cursor, |at| at >= cutoff).is_empty());
+        assert!(cursor.skipping_long_line);
+        let json = serde_json::to_string(&cursor).unwrap();
+        assert!(!json.contains("fixture prompt"));
+        let mut cursor: CodexUsageCursor = serde_json::from_str(&json).unwrap();
+        assert!(read_native_test_batch(&path, &mut cursor, |at| at >= cutoff).is_empty());
+        assert!(!cursor.skipping_long_line);
+        assert_eq!(cursor.prompts, 1);
+        let offset = cursor.byte_offset;
+        assert!(read_native_test_batch(&path, &mut cursor, |at| at >= cutoff).is_empty());
+        assert_eq!(cursor.byte_offset, offset);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "\n{mirror}\n{usage}").unwrap();
+        let json = serde_json::to_string(&cursor).unwrap();
+        assert!(!json.contains("fixture prompt"));
+        let mut cursor: CodexUsageCursor = serde_json::from_str(&json).unwrap();
+        let records = read_native_test_batch(&path, &mut cursor, |at| at >= cutoff);
+        let expected = parse_codex_usage_str(&format!("{meta}\n{context}\n{prompt}\n{usage}"));
+        assert_eq!(records, expected);
+        assert_eq!(records[0].prompt_count, 1);
+        assert_eq!(records[0].input_tokens, Some(20));
+        assert_eq!(records[0].cache_read_tokens, Some(80));
+        assert!(read_native_test_batch(&path, &mut cursor, |at| at >= cutoff).is_empty());
+
+        let changed = usage.replace("\"output_tokens\":5", "\"output_tokens\":7");
+        writeln!(file, "{changed}").unwrap();
+        let changed = read_native_test_batch(&path, &mut cursor, |at| at >= cutoff);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].usage_event_id, records[0].usage_event_id);
+        assert_eq!(changed[0].output_tokens, Some(7));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn live_codex_usage_skips_the_forked_parent_prefix() {
+        let path = native_usage_test_path();
+        let lines = [
+            r#"{"ordinal":0,"type":"session_meta","payload":{"id":"child","forked_from_id":"parent","parent_thread_id":"parent","session_id":"parent","subagent_history_start_ordinal":4}}"#,
+            r#"{"ordinal":1,"type":"turn_context","payload":{"turn_id":"parent-turn","model":"gpt-5.5"}}"#,
+            r#"{"ordinal":2,"type":"token_usage_record","timestamp":"2026-12-11T09:00:01Z","payload":{"thread_id":"parent","turn_id":"parent-turn","response_id":"parent","usage":{"input_tokens":99}}}"#,
+            r#"{"ordinal":3,"type":"event_msg","timestamp":"2026-12-11T09:00:02Z","payload":{"type":"user_message","message":"parent prompt"}}"#,
+            r#"{"ordinal":4,"type":"turn_context","payload":{"turn_id":"child-turn","model":"gpt-6"}}"#,
+            r#"{"ordinal":5,"type":"event_msg","timestamp":"2026-12-11T09:00:03Z","payload":{"type":"user_message","message":"child prompt"}}"#,
+            r#"{"ordinal":6,"type":"token_usage_record","timestamp":"2026-12-11T09:00:04Z","payload":{"thread_id":"child","turn_id":"child-turn","response_id":"response","usage":{"input_tokens":10}}}"#,
+        ];
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let records = read_native_test_batch(&path, &mut CodexUsageCursor::default(), |_| true);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].ai_session_id, "child");
+        assert_eq!(records[0].model.as_deref(), Some("gpt-6"));
+        assert_eq!(records[0].prompt_count, 1);
+        assert_eq!(records[0].prompt_character_count, Some(12));
+        std::fs::remove_file(path).unwrap();
+    }
 
     fn record(id: &str, extra: &str) -> String {
         format!(

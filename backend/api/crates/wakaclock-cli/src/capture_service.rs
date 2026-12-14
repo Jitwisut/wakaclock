@@ -552,6 +552,7 @@ async fn run_inner(
     // fresh --once process. Context/boundary slots must never consume all spool
     // capacity. Alternating 3/4 leaves 2/1 parser batches under the same total 5.
     let mut producer_slots = 3usize;
+    let mut codex_usage_scan_after = None;
     loop {
         interval.tick().await;
         if !dry_run && wakaclock_core::runtime::paused("capture") {
@@ -705,6 +706,17 @@ async fn run_inner(
             }
         }
         paths.sort_by(|a, b| a.adapter.cmp(&b.adapter).then(a.path.cmp(&b.path)));
+        let live_codex_usage =
+            !dry_run && date.is_none() && transcript.is_none() && config.api_key.is_some();
+        let codex_usage_paths = if live_codex_usage {
+            paths
+                .iter()
+                .filter(|source| source.adapter == "codex" && !source.metadata_contract)
+                .map(|source| source.path.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let scan_checkpoint = dir.join(format!("capture-scan-cursor-{scope}.metadata"));
         if !dry_run && date.is_none() {
             if scan_checkpoint.is_symlink() {
@@ -1073,6 +1085,20 @@ async fn run_inner(
         let state = json!({"schema_version":2,"checked_at":now,"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if scanned==0{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&scanned>0{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":incomplete,"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
         if !dry_run {
             save(&dir.join("capture-state.json"), &state)?;
+        }
+        // Run after capture and the existing Antigravity slot, even if they
+        // spent their whole budget. Usage failures never change activity status.
+        if live_codex_usage
+            && crate::run_live_codex_usage(
+                &api,
+                &scope,
+                &codex_usage_paths,
+                &mut codex_usage_scan_after,
+            )
+            .await
+            .is_err()
+        {
+            eprintln!("Warning: live Codex usage sync was deferred");
         }
         if once || dry_run || date.is_some() {
             return Ok(state);

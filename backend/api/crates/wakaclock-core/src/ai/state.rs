@@ -4,7 +4,7 @@ use crate::ai::revision::{
     prove_alias, AliasEvidence, AttributionRetentionPolicy, AttributionRevision, RevisionCandidate,
     RevisionWriteOutcome,
 };
-use crate::ai::usage::AiUsageRecord;
+use crate::ai::usage::{AiUsageRecord, CodexUsageCursor};
 use crate::error::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -110,7 +110,20 @@ impl AiAttributionState {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        Self::initialize(Connection::open(path)?)
+    }
+
+    pub fn open_for_transcript_dry_run() -> Result<Self, AppError> {
+        let path = Self::db_path();
+        if !path.try_exists()? {
+            return Self::initialize(Connection::open_in_memory()?);
+        }
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        Ok(Self { conn })
+    }
+
+    fn initialize(conn: Connection) -> Result<Self, AppError> {
         // Hooks are independent CLI processes. Wait briefly for another hook's
         // activity-cursor transaction instead of dropping the heartbeat on SQLITE_BUSY.
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
@@ -156,6 +169,28 @@ impl AiAttributionState {
                 error_code     TEXT,
                 created_at     INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS codex_usage_activation (
+                scope TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS codex_usage_cursors (
+                scope TEXT NOT NULL,
+                source TEXT NOT NULL,
+                cursor_json TEXT NOT NULL,
+                PRIMARY KEY (scope, source)
+            );
+
+            -- Keep the actual timer for scoped records separate. Old binaries
+            -- see their parked row in pending_usage but cannot deliver it.
+            CREATE TABLE IF NOT EXISTS pending_usage_scope (
+                usage_event_id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                next_retry_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_usage_scope_due
+                ON pending_usage_scope(scope, next_retry_at);
 
             CREATE TABLE IF NOT EXISTS usage_dead_letters (
                 usage_event_id TEXT PRIMARY KEY,
@@ -569,9 +604,77 @@ impl AiAttributionState {
                 "DELETE FROM pending_usage WHERE usage_event_id = ?1",
                 params![usage_event_id],
             )?;
+            tx.execute(
+                "DELETE FROM pending_usage_scope WHERE usage_event_id = ?1",
+                params![usage_event_id],
+            )?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Establish the first live scan boundary for this destination and account.
+    pub fn codex_usage_activation(
+        &self,
+        scope: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
+        let now_json = serde_json::to_string(&now)?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO codex_usage_activation (scope, started_at) VALUES (?1, ?2)",
+            params![scope, now_json],
+        )?;
+        let activation: String = self.conn.query_row(
+            "SELECT started_at FROM codex_usage_activation WHERE scope = ?1",
+            [scope],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&activation)?)
+    }
+
+    pub fn load_codex_usage_cursor(
+        &self,
+        scope: &str,
+        source: &str,
+    ) -> Result<Option<CodexUsageCursor>, AppError> {
+        let cursor: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT cursor_json FROM codex_usage_cursors WHERE scope = ?1 AND source = ?2",
+                params![scope, source],
+                |row| row.get(0),
+            )
+            .optional()?;
+        cursor
+            .map(|json| serde_json::from_str(&json).map_err(AppError::from))
+            .transpose()
+    }
+
+    pub fn save_codex_usage_cursor(
+        &self,
+        scope: &str,
+        source: &str,
+        cursor: &CodexUsageCursor,
+    ) -> Result<(), AppError> {
+        self.conn.execute(
+            "INSERT INTO codex_usage_cursors (scope, source, cursor_json) VALUES (?1, ?2, ?3)
+             ON CONFLICT(scope, source) DO UPDATE SET cursor_json = excluded.cursor_json",
+            params![scope, source, serde_json::to_string(cursor)?],
+        )?;
+        Ok(())
+    }
+
+    /// Respect the existing source preference, including periods when the
+    /// user turned off log reading and later enabled it again.
+    pub fn source_enabled_since(&self, parser_id: &str) -> Result<Option<i64>, AppError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT updated_at FROM ai_source_preferences WHERE parser_id = ?1 AND enabled = 1",
+                [parser_id],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Persist usage before attempting delivery. A repeated identical record is
@@ -584,6 +687,24 @@ impl AiAttributionState {
         &self,
         records: &[AiUsageRecord],
         collector: &str,
+    ) -> Result<usize, AppError> {
+        self.enqueue_usage_with_scope(records, collector, None)
+    }
+
+    pub fn enqueue_live_codex_usage(
+        &self,
+        records: &[AiUsageRecord],
+        collector: &str,
+        scope: &str,
+    ) -> Result<usize, AppError> {
+        self.enqueue_usage_with_scope(records, collector, Some(scope))
+    }
+
+    fn enqueue_usage_with_scope(
+        &self,
+        records: &[AiUsageRecord],
+        collector: &str,
+        scope: Option<&str>,
     ) -> Result<usize, AppError> {
         let mut scoped = records.to_vec();
         for record in &mut scoped {
@@ -605,10 +726,18 @@ impl AiAttributionState {
                 );
             }
         }
-        self.enqueue_pending_usage(&scoped)
+        self.enqueue_usage(&scoped, scope)
     }
 
     pub fn enqueue_pending_usage(&self, records: &[AiUsageRecord]) -> Result<usize, AppError> {
+        self.enqueue_usage(records, None)
+    }
+
+    fn enqueue_usage(
+        &self,
+        records: &[AiUsageRecord],
+        scope: Option<&str>,
+    ) -> Result<usize, AppError> {
         let now = chrono::Utc::now().timestamp();
         // Validate and insert the complete batch under one SQLite transaction.
         // Conflicting records are quarantined in the same transaction, so an
@@ -682,12 +811,24 @@ impl AiAttributionState {
                 }
                 continue;
             }
-            inserted += tx.execute(
+            let added = tx.execute(
                 "INSERT OR IGNORE INTO pending_usage
                  (usage_event_id, record_json, next_retry_at, attempt, error_code, created_at)
-                 VALUES (?1, ?2, 0, 0, NULL, ?3)",
-                params![&record.usage_event_id, record_json, now],
+                 VALUES (?1, ?2, ?3, 0, NULL, ?4)",
+                params![
+                    &record.usage_event_id,
+                    record_json,
+                    if scope.is_some() { i64::MAX } else { 0 },
+                    now
+                ],
             )?;
+            if let Some(scope) = scope.filter(|_| added > 0) {
+                tx.execute(
+                    "INSERT INTO pending_usage_scope (usage_event_id, scope) VALUES (?1, ?2)",
+                    params![&record.usage_event_id, scope],
+                )?;
+            }
+            inserted += added;
         }
         tx.commit()?;
         Ok(inserted)
@@ -720,13 +861,32 @@ impl AiAttributionState {
     /// Return only records whose retry timer has elapsed. Ordering by creation
     /// and ID makes batch retries deterministic across watcher restarts.
     pub fn pending_usage_due(&self, now: i64) -> Result<Vec<PendingUsage>, AppError> {
-        let mut statement = self.conn.prepare(
-            "SELECT record_json, attempt, next_retry_at
-             FROM pending_usage
-             WHERE next_retry_at <= ?1
-             ORDER BY created_at, usage_event_id",
-        )?;
-        let rows = statement.query_map(params![now], |row| {
+        self.pending_usage_due_for_scope(now, None, i64::MAX)
+    }
+
+    pub fn pending_usage_due_for_scope(
+        &self,
+        now: i64,
+        scope: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<PendingUsage>, AppError> {
+        let query = if scope.is_some() {
+            "SELECT pending.record_json, pending.attempt, owner.next_retry_at
+             FROM pending_usage_scope AS owner
+             JOIN pending_usage AS pending USING (usage_event_id)
+             WHERE owner.next_retry_at <= ?1 AND owner.scope = ?2
+             ORDER BY pending.created_at, pending.usage_event_id
+             LIMIT ?3"
+        } else {
+            "SELECT pending.record_json, pending.attempt, pending.next_retry_at
+             FROM pending_usage AS pending
+             LEFT JOIN pending_usage_scope AS owner USING (usage_event_id)
+             WHERE pending.next_retry_at <= ?1 AND owner.scope IS ?2
+             ORDER BY pending.created_at, pending.usage_event_id
+             LIMIT ?3"
+        };
+        let mut statement = self.conn.prepare(query)?;
+        let rows = statement.query_map(params![now, scope, limit], |row| {
             let record_json: String = row.get(0)?;
             let record = serde_json::from_str::<AiUsageRecord>(&record_json).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -752,7 +912,9 @@ impl AiAttributionState {
             .query_row(
                 "SELECT
                     (SELECT COUNT(*) FROM pending_usage),
-                    (SELECT COUNT(*) FROM pending_usage WHERE next_retry_at <= ?1),
+                    (SELECT COUNT(*) FROM pending_usage AS pending
+                     LEFT JOIN pending_usage_scope AS owner USING (usage_event_id)
+                     WHERE COALESCE(owner.next_retry_at, pending.next_retry_at) <= ?1),
                     (SELECT COUNT(*) FROM pending_usage WHERE attempt > 0),
                     (SELECT COUNT(*) FROM usage_dead_letters),
                     (SELECT COUNT(*) FROM usage_conflicts)",
@@ -782,9 +944,15 @@ impl AiAttributionState {
         for usage_event_id in usage_event_ids {
             tx.execute(
                 "UPDATE pending_usage
-                 SET attempt = attempt + 1, next_retry_at = ?2, error_code = ?3
+                 SET attempt = attempt + 1,
+                     next_retry_at = CASE WHEN next_retry_at = ?4 THEN ?4 ELSE ?2 END,
+                     error_code = ?3
                  WHERE usage_event_id = ?1",
-                params![usage_event_id, next_retry_at, code],
+                params![usage_event_id, next_retry_at, code, i64::MAX],
+            )?;
+            tx.execute(
+                "UPDATE pending_usage_scope SET next_retry_at = ?2 WHERE usage_event_id = ?1",
+                params![usage_event_id, next_retry_at],
             )?;
         }
         tx.commit()?;
@@ -822,6 +990,10 @@ impl AiAttributionState {
             )?;
             tx.execute(
                 "DELETE FROM pending_usage WHERE usage_event_id = ?1",
+                params![usage_event_id],
+            )?;
+            tx.execute(
+                "DELETE FROM pending_usage_scope WHERE usage_event_id = ?1",
                 params![usage_event_id],
             )?;
             moved += 1;
@@ -1428,6 +1600,117 @@ mod tests {
             "wakaclock-core-ai-state-test-{}-{name}.sqlite3",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn live_codex_usage_checkpoint_and_scoped_retry_survive_reopen() {
+        let path = temp_db_path("live-codex-usage");
+        let activation: chrono::DateTime<chrono::Utc> = "2026-12-11T09:00:00Z".parse().unwrap();
+        let collector = uuid::Uuid::new_v4().to_string();
+        let mut record = sample_usage("live-codex-response");
+        record.agent = "codex".to_string();
+
+        {
+            let state = AiAttributionState::open_at(&path).unwrap();
+            assert_eq!(
+                state
+                    .codex_usage_activation("account-a", activation)
+                    .unwrap(),
+                activation
+            );
+            let mut cursor = CodexUsageCursor::for_file(Some("test-file".to_string()));
+            cursor.byte_offset = 17;
+            state
+                .save_codex_usage_cursor("account-a", "source", &cursor)
+                .unwrap();
+            assert!(state.load_cursor("codex:source").unwrap().is_none());
+            assert_eq!(
+                state
+                    .enqueue_live_codex_usage(&[record.clone()], &collector, "account-a")
+                    .unwrap(),
+                1
+            );
+        }
+
+        {
+            let mut state = AiAttributionState::open_at(&path).unwrap();
+            assert_eq!(
+                state
+                    .codex_usage_activation("account-a", chrono::Utc::now())
+                    .unwrap(),
+                activation
+            );
+            assert_eq!(
+                state
+                    .load_codex_usage_cursor("account-a", "source")
+                    .unwrap()
+                    .unwrap()
+                    .byte_offset,
+                17
+            );
+            assert!(state
+                .load_codex_usage_cursor("account-b", "source")
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                state
+                    .enqueue_live_codex_usage(&[record.clone()], &collector, "account-a")
+                    .unwrap(),
+                0
+            );
+
+            let now = chrono::Utc::now().timestamp();
+            assert_eq!(
+                state
+                    .pending_usage_due_for_scope(now, Some("account-a"), 10)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(state
+                .pending_usage_due_for_scope(now, Some("account-b"), 10)
+                .unwrap()
+                .is_empty());
+            assert!(state.pending_usage_due(now).unwrap().is_empty());
+
+            let ids = [record.usage_event_id.clone()];
+            state.mark_usage_retry(&ids, now + 60, "network").unwrap();
+            assert!(state
+                .pending_usage_due_for_scope(now, Some("account-a"), 10)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                state
+                    .pending_usage_due_for_scope(now + 60, Some("account-a"), 10)
+                    .unwrap()[0]
+                    .attempt,
+                1
+            );
+            // The query used by pre-scope binaries must still leave this row parked.
+            let legacy_due: i64 = state
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pending_usage WHERE next_retry_at <= ?1",
+                    [now + 60],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_due, 0);
+            assert_eq!(state.usage_queue_status(now + 60).unwrap().eligible, 1);
+
+            state.mark_usage_delivered(&ids).unwrap();
+            assert!(state
+                .pending_usage_due_for_scope(now + 60, Some("account-a"), 10)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                state
+                    .enqueue_live_codex_usage(&[record], &collector, "account-a")
+                    .unwrap(),
+                0
+            );
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     fn sample_event(id: &str) -> AiEditEvent {

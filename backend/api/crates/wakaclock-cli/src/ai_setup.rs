@@ -10,6 +10,7 @@
 //! AtoAxis marker is left byte-for-byte unchanged.
 
 use crate::agent_service;
+use chrono::{DateTime, Utc};
 use fs2::FileExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -33,6 +34,7 @@ const BUNDLE_ENV: &str = "WAKACLOCK_AGENT_BUNDLE";
 /// the broker or the ordinary heartbeat stream.
 pub(crate) const DISABLED_ADAPTERS_ENV: &str = "WAKACLOCK_DISABLED_AI_ADAPTERS";
 const HOOK_CONSENT_FILENAME: &str = "agent-hook-consent.json";
+const CODEX_USAGE_CONSENT_FILENAME: &str = "codex-usage-consent.json";
 const HOOK_AUDIT_FILENAME: &str = "agent-hook-audit.jsonl";
 const LEGACY_SETUP_STATE_FILENAME: &str = "ai-setup.json";
 const OBSERVER_CONFIG_FILENAME: &str = "ai-observer.toml";
@@ -415,6 +417,146 @@ pub(crate) fn has_enabled_consent() -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodexUsageGrant {
+    Legacy,
+    Since(DateTime<Utc>),
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CodexUsageConsentMarker {
+    Legacy,
+    Denied,
+    Granted(DateTime<Utc>),
+}
+
+/// A legacy grant remains valid if there is no newer Codex usage marker.
+/// Malformed consent or marker data always blocks the live reader.
+pub(crate) fn codex_usage_grant() -> Option<CodexUsageGrant> {
+    let home = dirs::home_dir()?;
+    if is_adapter_disabled("codex") {
+        return None;
+    }
+    codex_usage_grant_at(&home, Utc::now()).ok().flatten()
+}
+
+fn codex_usage_grant_at(
+    home: &Path,
+    now: DateTime<Utc>,
+) -> Result<Option<CodexUsageGrant>, Box<dyn Error>> {
+    let consent = codex_hook_consent(home, &read_hook_consent_file(home)?);
+    let marker = read_codex_usage_marker(home, now)?;
+    let (grant, transition) = reconcile_codex_usage_consent(consent, marker, now);
+    if transition.is_none() {
+        return Ok(grant);
+    }
+
+    // A direct edit can deny or restore consent without going through setup.
+    // Serialize marker transitions with setup and re-read the user's choice.
+    let _lock = acquire_setup_lock(home)?;
+    let consent = codex_hook_consent(home, &read_hook_consent_file(home)?);
+    let marker = read_codex_usage_marker(home, now)?;
+    let (grant, transition) = reconcile_codex_usage_consent(consent, marker, now);
+    if let Some(next) = transition {
+        write_codex_usage_marker(home, next)?;
+    }
+    Ok(grant)
+}
+
+fn reconcile_codex_usage_consent(
+    consent: Option<HookConsent>,
+    marker: Option<CodexUsageConsentMarker>,
+    now: DateTime<Utc>,
+) -> (Option<CodexUsageGrant>, Option<CodexUsageConsentMarker>) {
+    use CodexUsageConsentMarker as Marker;
+
+    match (consent, marker) {
+        (Some(HookConsent::Enabled), None) => (Some(CodexUsageGrant::Legacy), Some(Marker::Legacy)),
+        (Some(HookConsent::Enabled), Some(Marker::Legacy)) => (Some(CodexUsageGrant::Legacy), None),
+        (Some(HookConsent::Enabled), Some(Marker::Granted(at))) => {
+            (Some(CodexUsageGrant::Since(at)), None)
+        }
+        (Some(HookConsent::Enabled), Some(Marker::Denied)) => (
+            Some(CodexUsageGrant::Since(now)),
+            Some(Marker::Granted(now)),
+        ),
+        (_, Some(Marker::Legacy | Marker::Granted(_))) | (Some(HookConsent::Denied), None) => {
+            (None, Some(Marker::Denied))
+        }
+        _ => (None, None),
+    }
+}
+
+fn codex_hook_consent(home: &Path, file: &HookConsentFile) -> Option<HookConsent> {
+    file.get("codex")
+        .copied()
+        .or_else(|| legacy_hook_consent(home, "codex"))
+}
+
+fn read_hook_consent_file(home: &Path) -> Result<HookConsentFile, Box<dyn Error>> {
+    match fs::read(consent_path(home)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HookConsentFile::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn codex_usage_marker_path(home: &Path) -> PathBuf {
+    home.join(".wakaclock").join(CODEX_USAGE_CONSENT_FILENAME)
+}
+
+fn read_codex_usage_marker(
+    home: &Path,
+    now: DateTime<Utc>,
+) -> Result<Option<CodexUsageConsentMarker>, Box<dyn Error>> {
+    let path = codex_usage_marker_path(home);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= 256 => {}
+        Ok(_) => return Err("invalid Codex usage consent marker".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let marker = serde_json::from_slice(&fs::read(path)?)?;
+    if matches!(marker, CodexUsageConsentMarker::Granted(at) if at.timestamp() <= 0 || at > now) {
+        return Err("invalid Codex usage consent timestamp".into());
+    }
+    Ok(Some(marker))
+}
+
+fn write_codex_usage_marker(
+    home: &Path,
+    marker: CodexUsageConsentMarker,
+) -> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+
+    let path = codex_usage_marker_path(home);
+    fs::create_dir_all(home.join(".wakaclock"))?;
+    let staging = path.with_extension(format!("stage-{}", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        let mut file = options.open(&staging)?;
+        serde_json::to_writer(&mut file, &marker)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&staging, path)?;
+        #[cfg(unix)]
+        fs::File::open(home.join(".wakaclock"))?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
+}
+
 fn has_enabled_consent_at(home: &Path) -> bool {
     // A new per-adapter record overrides the legacy aggregate state. This is
     // important after uninstall: a denied adapter must not be resurrected by a
@@ -468,20 +610,22 @@ fn setup_overall(
 }
 
 fn effective_consent(home: &Path, id: &str) -> Option<HookConsent> {
-    hook_consent(home, id).or_else(|| {
-        fs::read_to_string(home.join(".wakaclock").join(LEGACY_SETUP_STATE_FILENAME))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| value.get("adapters").cloned())
-            .and_then(|adapters| adapters.get(id).cloned())
-            .and_then(|adapter| {
-                adapter
-                    .get("consented")
-                    .and_then(serde_json::Value::as_bool)
-            })
-            .filter(|consented| *consented)
-            .map(|_| HookConsent::Enabled)
-    })
+    hook_consent(home, id).or_else(|| legacy_hook_consent(home, id))
+}
+
+fn legacy_hook_consent(home: &Path, id: &str) -> Option<HookConsent> {
+    fs::read_to_string(home.join(".wakaclock").join(LEGACY_SETUP_STATE_FILENAME))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("adapters").cloned())
+        .and_then(|adapters| adapters.get(id).cloned())
+        .and_then(|adapter| {
+            adapter
+                .get("consented")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .filter(|consented| *consented)
+        .map(|_| HookConsent::Enabled)
 }
 
 fn observer_config_path(home: &Path) -> PathBuf {
@@ -536,11 +680,37 @@ fn hook_consent(home: &Path, id: &str) -> Option<HookConsent> {
 }
 
 fn set_hook_consent(home: &Path, id: &str, consent: HookConsent) -> Result<(), Box<dyn Error>> {
+    set_hook_consent_at(home, id, consent, Utc::now())
+}
+
+fn set_hook_consent_at(
+    home: &Path,
+    id: &str,
+    consent: HookConsent,
+    now: DateTime<Utc>,
+) -> Result<(), Box<dyn Error>> {
     let path = consent_path(home);
-    let mut file = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<HookConsentFile>(&text).ok())
-        .unwrap_or_default();
+    let mut file = if id == "codex" {
+        read_hook_consent_file(home)?
+    } else {
+        read_hook_consent_file(home).unwrap_or_default()
+    };
+    if id == "codex" {
+        match consent {
+            HookConsent::Denied => write_codex_usage_marker(home, CodexUsageConsentMarker::Denied)?,
+            HookConsent::Enabled => {
+                let marker = read_codex_usage_marker(home, now)?;
+                if codex_hook_consent(home, &file) != Some(HookConsent::Enabled)
+                    || marker == Some(CodexUsageConsentMarker::Denied)
+                {
+                    // Persist the boundary before exposing the new grant.
+                    write_codex_usage_marker(home, CodexUsageConsentMarker::Granted(now))?;
+                } else if marker.is_none() {
+                    write_codex_usage_marker(home, CodexUsageConsentMarker::Legacy)?;
+                }
+            }
+        }
+    }
     file.insert(id.to_string(), consent);
     write_text_atomically(
         &path,
@@ -2161,6 +2331,136 @@ command = "/keep/me.sh"
             .contains("enabled = false"));
         assert!(has_enabled_consent_at(&home));
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn usage_consent_is_specific_to_codex_and_fails_closed() {
+        let home = std::env::temp_dir().join(format!("usage-consent-{}", uuid::Uuid::new_v4()));
+        let now = Utc::now();
+        assert_eq!(codex_usage_grant_at(&home, now).unwrap(), None);
+        assert!(!codex_usage_marker_path(&home).exists());
+        set_hook_consent_at(&home, "claude-code", HookConsent::Enabled, now).unwrap();
+        assert!(has_enabled_consent_at(&home));
+        assert_eq!(codex_usage_grant_at(&home, now).unwrap(), None);
+        let legacy = home.join(".wakaclock").join(LEGACY_SETUP_STATE_FILENAME);
+        fs::write(legacy, r#"{"adapters":{"codex":{"consented":true}}}"#).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, now).unwrap(),
+            Some(CodexUsageGrant::Legacy)
+        );
+        set_hook_consent_at(&home, "codex", HookConsent::Enabled, now).unwrap();
+        assert_eq!(
+            read_codex_usage_marker(&home, now).unwrap(),
+            Some(CodexUsageConsentMarker::Legacy)
+        );
+        fs::write(codex_usage_marker_path(&home), "{").unwrap();
+        assert!(codex_usage_grant_at(&home, now).is_err());
+        assert!(set_hook_consent_at(&home, "codex", HookConsent::Enabled, now).is_err());
+        fs::remove_file(codex_usage_marker_path(&home)).unwrap();
+        set_hook_consent_at(&home, "codex", HookConsent::Denied, now).unwrap();
+        assert_eq!(codex_usage_grant_at(&home, now).unwrap(), None);
+        fs::write(consent_path(&home), "{").unwrap();
+        assert!(codex_usage_grant_at(&home, now).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn usage_consent_records_only_real_codex_grant_transitions() {
+        let home = std::env::temp_dir().join(format!("usage-transition-{}", uuid::Uuid::new_v4()));
+        let first: DateTime<Utc> = "2026-12-14T09:00:00.123456Z".parse().unwrap();
+        let later = first + chrono::Duration::minutes(5);
+        let latest = later + chrono::Duration::minutes(5);
+        set_hook_consent_at(&home, "codex", HookConsent::Enabled, first).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, first).unwrap(),
+            Some(CodexUsageGrant::Since(first))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let actual = fs::metadata(codex_usage_marker_path(&home))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(actual, 0o600);
+        }
+        set_hook_consent_at(&home, "claude-code", HookConsent::Enabled, later).unwrap();
+        set_hook_consent_at(&home, "claude-code", HookConsent::Denied, later).unwrap();
+        set_hook_consent_at(&home, "codex", HookConsent::Enabled, later).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, later).unwrap(),
+            Some(CodexUsageGrant::Since(first))
+        );
+
+        set_hook_consent_at(&home, "codex", HookConsent::Denied, later).unwrap();
+        assert_eq!(codex_usage_grant_at(&home, later).unwrap(), None);
+        set_hook_consent_at(&home, "codex", HookConsent::Enabled, latest).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, latest).unwrap(),
+            Some(CodexUsageGrant::Since(latest))
+        );
+        assert!(codex_usage_grant_at(&home, later).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn observed_manual_codex_reenable_establishes_a_new_cutoff() {
+        let home =
+            std::env::temp_dir().join(format!("usage-manual-grant-{}", uuid::Uuid::new_v4()));
+        let first: DateTime<Utc> = "2026-12-14T09:00:00Z".parse().unwrap();
+        let denied = first + chrono::Duration::minutes(5);
+        let observed = denied + chrono::Duration::minutes(5);
+        set_hook_consent_at(&home, "claude-code", HookConsent::Enabled, first).unwrap();
+        let legacy = home.join(".wakaclock").join(LEGACY_SETUP_STATE_FILENAME);
+        fs::write(legacy, r#"{"adapters":{"codex":{"consented":true}}}"#).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, first).unwrap(),
+            Some(CodexUsageGrant::Legacy)
+        );
+
+        fs::write(
+            consent_path(&home),
+            r#"{"codex":"denied","claude-code":"enabled"}"#,
+        )
+        .unwrap();
+        assert_eq!(codex_usage_grant_at(&home, denied).unwrap(), None);
+        fs::write(consent_path(&home), r#"{"claude-code":"enabled"}"#).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, observed).unwrap(),
+            Some(CodexUsageGrant::Since(observed))
+        );
+        set_hook_consent_at(&home, "claude-code", HookConsent::Denied, observed).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, observed + chrono::Duration::minutes(10)).unwrap(),
+            Some(CodexUsageGrant::Since(observed))
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn loss_of_an_observed_legacy_grant_closes_its_collection_window() {
+        let home = std::env::temp_dir().join(format!("usage-legacy-loss-{}", uuid::Uuid::new_v4()));
+        let first: DateTime<Utc> = "2026-12-14T09:00:00Z".parse().unwrap();
+        let observed = first + chrono::Duration::minutes(5);
+        let reenabled = first + chrono::Duration::minutes(10);
+        fs::create_dir_all(home.join(".wakaclock")).unwrap();
+        let path = home.join(".wakaclock").join(LEGACY_SETUP_STATE_FILENAME);
+        let config = r#"{"adapters":{"codex":{"consented":true}}}"#;
+        fs::write(&path, config).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, first).unwrap(),
+            Some(CodexUsageGrant::Legacy)
+        );
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(codex_usage_grant_at(&home, observed).unwrap(), None);
+        fs::write(&path, config).unwrap();
+        assert_eq!(
+            codex_usage_grant_at(&home, reenabled).unwrap(),
+            Some(CodexUsageGrant::Since(reenabled))
+        );
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -6184,6 +6184,20 @@ mod measurement_repair_cli_tests {
 
 type ResolvedRepairRange = (NaiveDate, NaiveDate, f64, f64, Tz);
 
+fn seed_old_transcript_cursor(
+    state: &AiAttributionState,
+    parser: &dyn wakaclock_core::ai::AiActivityParser,
+    key: &str,
+    cursor: &ParserCursor,
+    file_len: u64,
+    dry_run: bool,
+) -> Result<(), AppError> {
+    if !dry_run {
+        state.save_cursor(key, &parser.seed_at_head(cursor, file_len))?;
+    }
+    Ok(())
+}
+
 struct AiSyncOptions {
     dry_run: bool,
     verbose: bool,
@@ -6215,12 +6229,6 @@ async fn run_ai_sync(
                 format!("AI transcript sync is not supported for adapter `{agent}`").into(),
             );
         }
-        if !AiAttributionState::open()?.source_enabled(agent)? {
-            return Err(format!(
-                "reading `{agent}` logs is turned off; run `wakaclock ai sources enable {agent}`"
-            )
-            .into());
-        }
     }
     let _sync_lock = if dry_run || lease_already_held {
         None
@@ -6233,7 +6241,19 @@ async fn run_ai_sync(
             }
         }
     };
-    let mut state = AiAttributionState::open()?;
+    let mut state = if dry_run {
+        AiAttributionState::open_for_transcript_dry_run()?
+    } else {
+        AiAttributionState::open()?
+    };
+    if let Some(agent) = agent_filter {
+        if !state.source_enabled(agent)? {
+            return Err(format!(
+                "reading `{agent}` logs is turned off; run `wakaclock ai sources enable {agent}`"
+            )
+            .into());
+        }
+    }
     let context = ai_discovery_context()?;
     let mut first_delivery_error: Option<AppError> = None;
     let check_deadline = || -> Result<(), Box<dyn Error>> {
@@ -6361,10 +6381,20 @@ async fn run_ai_sync(
                 .and_then(|modified| std::time::SystemTime::now().duration_since(modified).ok())
                 .is_some_and(|age| age > Duration::from_secs(24 * 60 * 60));
             if !from_start && is_first_cursor && is_old {
-                let seeded = parser.seed_at_head(&cursor, file_len);
-                state.save_cursor(&cursor_key, &seeded)?;
+                seed_old_transcript_cursor(
+                    &state,
+                    parser.as_ref(),
+                    &cursor_key,
+                    &cursor,
+                    file_len,
+                    dry_run,
+                )?;
                 if verbose {
-                    println!("  old transcript seeded at EOF ({file_len} bytes)");
+                    if dry_run {
+                        println!("  old transcript skipped ({file_len} bytes)");
+                    } else {
+                        println!("  old transcript seeded at EOF ({file_len} bytes)");
+                    }
                 }
                 continue;
             }
@@ -6385,27 +6415,28 @@ async fn run_ai_sync(
             };
             // Start this parser's read outcomes from zero (see `record_read_outcomes`).
             wakaclock_core::ai::sqlite_source::take_read_outcomes();
-            let batch =
-                match catch_parser_panic(|| parser.parse_since(&parse_context, Some(&cursor))) {
-                    Ok(batch) => batch,
-                    Err(error) => {
-                        eprintln!(
+            let batch = match catch_parser_panic(|| {
+                parser.parse_since(&parse_context, Some(&cursor))
+            }) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    eprintln!(
                         "  {id}: transcript parse failed — skipping this agent this cycle ({error})"
                     );
+                    if !dry_run {
                         agent_service::record_scan(false, None, Some(&format!("{id}: {error}")));
-                        if !dry_run {
-                            if error == PARSER_PANICKED {
-                                let _ = state.record_sync_event(
-                                    id,
-                                    SyncEventKind::ParserPanic,
-                                    Utc::now().timestamp(),
-                                );
-                            }
-                            record_read_outcomes(&state, id);
+                        if error == PARSER_PANICKED {
+                            let _ = state.record_sync_event(
+                                id,
+                                SyncEventKind::ParserPanic,
+                                Utc::now().timestamp(),
+                            );
                         }
-                        break;
+                        record_read_outcomes(&state, id);
                     }
-                };
+                    break;
+                }
+            };
             // A database read cut short by this slot's deadline is still counted.
             if !dry_run && deadline.is_some_and(|limit| Instant::now() >= limit) {
                 record_read_outcomes(&state, id);
@@ -6912,6 +6943,61 @@ mod ai_usage_ack_tests {
         // Reset cursor (new file, rotated identity, or --from-start) always rescans.
         assert!(usage_scan_needed(false, 0, 1_024));
         assert!(usage_scan_needed(false, 0, 0));
+    }
+
+    #[test]
+    fn dry_run_never_creates_an_eof_checkpoint_for_an_old_transcript() {
+        let db_path =
+            std::env::temp_dir().join(format!("wakaclock-dry-run-{}.sqlite3", Uuid::new_v4()));
+        let state = AiAttributionState::open_at(&db_path).unwrap();
+        let parser = wakaclock_core::ai::CodexParser::new();
+        let cursor = ParserCursor {
+            source_path: "fixture.jsonl".into(),
+            file_identity: None,
+            byte_offset: 0,
+            last_record_id: None,
+            last_record_time: None,
+            context: None,
+        };
+
+        seed_old_transcript_cursor(&state, &parser, "codex:fixture", &cursor, 40, true).unwrap();
+        assert!(state.load_cursor("codex:fixture").unwrap().is_none());
+        seed_old_transcript_cursor(&state, &parser, "codex:fixture", &cursor, 40, false).unwrap();
+        assert_eq!(
+            state
+                .load_cursor("codex:fixture")
+                .unwrap()
+                .unwrap()
+                .byte_offset,
+            40
+        );
+        drop(state);
+        fs::remove_file(db_path).unwrap();
+    }
+
+    #[test]
+    fn codex_usage_cutoff_excludes_the_disabled_interval_and_keeps_legacy_activation() {
+        use ai_setup::CodexUsageGrant;
+        let activation: chrono::DateTime<Utc> = "2026-12-14T09:00:00Z".parse().unwrap();
+        let gap = activation + ChronoDuration::minutes(2);
+        let reenabled = activation + ChronoDuration::minutes(4);
+        let source_enabled = activation + ChronoDuration::minutes(6);
+
+        assert_eq!(
+            codex_usage_cutoff(activation, CodexUsageGrant::Legacy, None),
+            activation
+        );
+        let cutoff = codex_usage_cutoff(activation, CodexUsageGrant::Since(reenabled), None);
+        assert!(gap < cutoff);
+        assert_eq!(reenabled, cutoff);
+        assert_eq!(
+            codex_usage_cutoff(
+                activation,
+                CodexUsageGrant::Since(reenabled),
+                Some(source_enabled)
+            ),
+            source_enabled
+        );
     }
 
     #[test]
@@ -8043,6 +8129,168 @@ fn prepare_handoff(
         already_acknowledged,
         _lock: handoff_lock,
     })
+}
+
+const CODEX_USAGE_SCAN_BUDGET: Duration = Duration::from_millis(500);
+const CODEX_USAGE_DELIVERY_BUDGET: Duration = Duration::from_millis(750);
+const CODEX_USAGE_SOURCE_BATCHES: usize = 2;
+const CODEX_USAGE_DELIVERY_BATCH: i64 = 200;
+
+fn codex_usage_cutoff(
+    activation: chrono::DateTime<Utc>,
+    grant: ai_setup::CodexUsageGrant,
+    enabled_at: Option<chrono::DateTime<Utc>>,
+) -> chrono::DateTime<Utc> {
+    let granted_at = match grant {
+        ai_setup::CodexUsageGrant::Legacy => activation,
+        ai_setup::CodexUsageGrant::Since(at) => at,
+    };
+    activation
+        .max(granted_at)
+        .max(enabled_at.unwrap_or(activation))
+}
+
+/// Live context comes from the already-discovered Codex paths. Each tick starts
+/// after the last attempted path so a busy or unreadable file cannot monopolize
+/// the slot. The durable byte cursor is independent of capture and edit sync.
+pub(crate) async fn run_live_codex_usage(
+    api: &ApiClient,
+    scope: &str,
+    paths: &[PathBuf],
+    scan_after: &mut Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    use wakaclock_core::ai::usage::{parse_native_codex_usage_batch, CodexUsageCursor};
+
+    let Some(grant) = ai_setup::codex_usage_grant() else {
+        return Ok(());
+    };
+    if !load_observer_config().enabled {
+        return Ok(());
+    }
+    let Some(_lock) = AiSyncLock::acquire()? else {
+        return Ok(());
+    };
+    let mut state = AiAttributionState::open()?;
+    let runtime = wakaclock_core::runtime::read()?;
+    if !runtime.desired.get("capture").copied().unwrap_or(true) || !state.source_enabled("codex")? {
+        return Ok(());
+    }
+    let deadline = Instant::now() + CODEX_USAGE_SCAN_BUDGET;
+    let cutoff = codex_usage_cutoff(
+        state.codex_usage_activation(scope, Utc::now())?,
+        grant,
+        state
+            .source_enabled_since("codex")?
+            .and_then(|at| chrono::DateTime::from_timestamp(at, 0)),
+    );
+    let eligible = |at: chrono::DateTime<Utc>| {
+        at >= cutoff
+            && !runtime.intervals.iter().any(|interval| {
+                interval.component == "capture"
+                    && at.timestamp() >= interval.started_at
+                    && interval.ended_at.is_none_or(|end| at.timestamp() < end)
+            })
+    };
+
+    let first = scan_after
+        .as_ref()
+        .map_or(0, |after| paths.partition_point(|path| path <= after));
+    let (before, after) = paths.split_at(first);
+    let mut batches = 0;
+    let mut collector = None;
+    for path in after.iter().chain(before) {
+        if Instant::now() >= deadline || batches >= CODEX_USAGE_SOURCE_BATCHES {
+            break;
+        }
+        *scan_after = Some(path.clone());
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if !metadata.is_file()
+            || metadata
+                .modified()
+                .map(chrono::DateTime::<Utc>::from)
+                .is_ok_and(|modified| modified < cutoff)
+        {
+            continue;
+        }
+
+        // A new grant starts with fresh prompt and turn context. Previously
+        // authorized pending records retain their existing delivery scope.
+        let source = match grant {
+            ai_setup::CodexUsageGrant::Legacy => {
+                wakaclock_core::ai::activity::opaque(&path.to_string_lossy())
+            }
+            ai_setup::CodexUsageGrant::Since(granted_at) => wakaclock_core::ai::activity::opaque(
+                &format!("{}\0{}", path.to_string_lossy(), granted_at.to_rfc3339()),
+            ),
+        };
+        let file_identity = transcript_identity(path);
+        let mut cursor = match state.load_codex_usage_cursor(scope, &source)? {
+            Some(cursor)
+                if cursor.file_identity == file_identity
+                    && cursor.byte_offset <= metadata.len() =>
+            {
+                cursor
+            }
+            _ => CodexUsageCursor::for_file(file_identity),
+        };
+        if cursor.byte_offset == metadata.len() {
+            continue;
+        }
+        let old_offset = cursor.byte_offset;
+        let records = match parse_native_codex_usage_batch(path, &mut cursor, deadline, eligible) {
+            Ok(records) => records,
+            Err(_) => {
+                eprintln!("Warning: a Codex usage source could not be read");
+                continue;
+            }
+        };
+        batches += 1;
+        if cursor.byte_offset == old_offset {
+            continue;
+        }
+        // A pause racing the read must not commit newly collected usage. A
+        // retry uses the old cursor and checks the updated pause intervals.
+        if wakaclock_core::runtime::read()?.generation != runtime.generation {
+            return Ok(());
+        }
+        if !records.is_empty() {
+            let collector = match &mut collector {
+                Some(collector) => collector,
+                empty @ None => empty.insert(Queue::open()?.device_id()?),
+            };
+            if ai_setup::codex_usage_grant() != Some(grant) {
+                return Ok(());
+            }
+            state.enqueue_live_codex_usage(&records, collector, scope)?;
+        }
+        // Enqueue first. If the process stops before saving the cursor, the
+        // stable IDs make the next parse safe to retry against the durable queue.
+        state.save_codex_usage_cursor(scope, &source, &cursor)?;
+    }
+
+    if !wakaclock_core::runtime::paused("delivery") {
+        let pending = state.pending_usage_due_for_scope(
+            Utc::now().timestamp(),
+            Some(scope),
+            CODEX_USAGE_DELIVERY_BATCH,
+        )?;
+        if ai_setup::codex_usage_grant() != Some(grant) {
+            return Ok(());
+        }
+        if let Ok(result) = tokio::time::timeout(
+            CODEX_USAGE_DELIVERY_BUDGET,
+            flush_pending_usage_batch(&mut state, api, &pending, false),
+        )
+        .await
+        {
+            if result?.is_some() {
+                eprintln!("Warning: Codex usage delivery deferred");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parsers whose edits are counted keep a fixed slot each, in this order, with the
