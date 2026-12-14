@@ -660,7 +660,10 @@ pub(crate) fn prune_settled_payloads() -> Result<usize, AppError> {
 }
 
 pub(crate) fn health(api: &ApiClient) -> Result<serde_json::Value, AppError> {
-    let mut total = serde_json::json!({"pending":0,"ready":0,"unavailable":0,"retry_pending":0,"materialized":0,"aborted":0,"clock_unconfirmed":0});
+    let mut total = serde_json::json!({
+        "pending":0,"ready":0,"unavailable":0,"unavailable_total":0,"acknowledged":0,
+        "retry_pending":0,"materialized":0,"aborted":0,"clock_unconfirmed":0
+    });
     let store = BrokerStore::open()?;
     for scope in crate::producer_handoff::verified_scopes(api)? {
         let health = store.tool_boundary_health(&scope)?;

@@ -27,8 +27,8 @@
     "common/tests/test_activity_producer.py": "c015a5e09573e948f30bd10221861ddd4ad2ac97569e8e93219a7965e8e99032",
     "common/tests/test_context_producer.py": "83e8db10b4eff66d290562d47f509eec22fab46cdf7f0da32cc30fa062156ab5",
     "common/tests/test_metadata_producer.py": "9607d42f878b7316a4d59667ca35284b8f77576254246952761dd359d136204a",
-    "common/tests/test_tool_boundary_producer.py": "34015749f84a941f098d0f9d4c3b130e3ecd17b0529e4d341e6190c54ebed1b2",
-    "common/tool-boundary-producer.py": "2fc4dddd238ab6d45035a57e486fe90184022343395250dcea4896d7281843f8",
+    "common/tests/test_tool_boundary_producer.py": "054132bc8932ca0a772357687c1de5730aa6b2dd1b4e45f3b5ef3fa8e4df58a1",
+    "common/tool-boundary-producer.py": "f59772584875b463335e059b84ed0ac97509c18fae4d1c6bc806ac299001c92f",
     "common/tool-event-id.sh": "c69572798dd6b29e0fa806c3bf4ecf9f297c1694b244bbd70a13e22241310d49",
     "cursor/README.md": "2ce90249474816752af0c168354f1d38f8b2f53dcf3157efaefe121e0baa15f2",
     "cursor/hooks/hooks.json": "a9bb1edba8e4b3440fa7e3166188f9f857607cf4259bddc172608083553b9e48",
@@ -74,7 +74,7 @@
     "plugins/atoaxis-heartbeat/common/emit-event.sh": "966cdc164393b790ee51152f965c588ef60d4840a1101598836ae2a2dbfd7d86",
     "plugins/atoaxis-heartbeat/common/metadata-producer.py": "2263e1e52efe52e56a90839268d76ed4548443aae68935e1d6b8158c63b67228",
     "plugins/atoaxis-heartbeat/common/session-event.sh": "2517fda0fb6f4dae188109f88d316c4be430e3d3a4f728e6b5e04069e22ada4a",
-    "plugins/atoaxis-heartbeat/common/tool-boundary-producer.py": "2fc4dddd238ab6d45035a57e486fe90184022343395250dcea4896d7281843f8",
+    "plugins/atoaxis-heartbeat/common/tool-boundary-producer.py": "f59772584875b463335e059b84ed0ac97509c18fae4d1c6bc806ac299001c92f",
     "plugins/atoaxis-heartbeat/common/tool-event-id.sh": "c69572798dd6b29e0fa806c3bf4ecf9f297c1694b244bbd70a13e22241310d49",
     "plugins/atoaxis-heartbeat/hooks/hooks.json": "d65333292dbee5075c3903ba20db04bcbb24f79fdde64bf5e1919a93a94ad894",
     "plugins/atoaxis-heartbeat/scripts/anchor.sh": "94935d1d376757aeff9c7e0e9bdac5c3441c443dc1c33b3c29fea05e2a495035",
@@ -88,5 +88,5 @@
     "plugins/atoaxis-heartbeat/scripts/tool-abort.sh": "1d8be5a0c8c9bf651ebfae99367f9351776ddcb3794ee19af82361990e205acb",
     "plugins/atoaxis-heartbeat/tests/heartbeat.test.sh": "40aa515f747ee8a6dc8fffd17c545ef32cd2aa1caf6350e5e0d498f58f3dfa30"
   },
-  "digest": "80914a5d5b1f9123085e42bf4723527aebd39036985e4b3676c24c092413b421"
+  "digest": "7b7768ac598103de208574f31e58ba7360d8d34e8e350ff29bb620d77f567f09"
 }

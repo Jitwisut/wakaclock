@@ -179,6 +179,49 @@ class BoundaryTests(unittest.TestCase):
             self.assertIsNone(record["metadata"]["snapshot"])
             self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_measurement_unavailable")
 
+    def test_claude_diagnostics_allowlist_and_never_retry_other_errors(self):
+        generic = "tool_boundary_measurement_unavailable"
+        cases = [
+            (ValueError(code), code)
+            for code in producer.CLAUDE_MEASUREMENT_CODES - {producer.FILE_CHANGED_DURING_SCAN}
+        ] + [
+            (OSError("PRIVATE_ERROR_SENTINEL"), generic),
+            (ValueError("tool_boundary_scan_failed PRIVATE_ERROR_SENTINEL"), generic),
+            (ValueError("tool_boundary_scan_failed", "PRIVATE_ERROR_SENTINEL"), generic),
+            (producer.BudgetExceeded(), "tool_boundary_budget_exceeded"),
+        ]
+        for failure, code in cases:
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                with patch.object(producer, "capture", side_effect=failure) as capture:
+                    file, record = producer.retain("before", self.input(home, "claude-code"), "cli", home)
+                capture.assert_called_once()
+                self.assertIsNone(record["metadata"]["snapshot"])
+                self.assertEqual(record["metadata"]["numstat"], {})
+                self.assertEqual(record["metadata"]["measurement_error"], code)
+                self.assertNotIn("PRIVATE_ERROR_SENTINEL", file.read_text())
+
+    def test_claude_symlink_failure_is_specific_and_does_not_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            root = home / "link"
+            root.symlink_to(home, target_is_directory=True)
+            with patch.object(producer, "capture", wraps=producer.capture) as capture:
+                _, record = producer.retain("before", self.input(root, "claude-code"), "cli", home)
+            capture.assert_called_once()
+            self.assertIsNone(record["metadata"]["snapshot"])
+            self.assertEqual(record["metadata"]["measurement_error"], "producer_symlink_refused")
+
+    def test_other_adapters_do_not_retry_detected_mutation(self):
+        for adapter in ("codex", "cursor", "gemini-cli", "kilo-code"):
+            with self.subTest(adapter=adapter), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                with patch.object(producer, "capture", side_effect=producer.FileChangedDuringScan()) as capture:
+                    _, record = producer.retain("before", self.input(home, adapter), "cli", home)
+                capture.assert_called_once()
+                self.assertIsNone(record["metadata"]["snapshot"])
+                self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_measurement_unavailable")
+
     def test_before_evidence_survives_spool_ack_and_later_git_initialization(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp); root = home / "repo"; root.mkdir(); self.bind(home)
@@ -391,6 +434,108 @@ class FastScanTests(unittest.TestCase):
             with patch.object(producer, "git_hashes", side_effect=lambda r, n, d: calls.append(list(n)) or real(r, n, d)):
                 self.capture(root, cache)
             self.assertEqual(len(calls[0]), 2)  # Only the files the stopped scan never hashed.
+
+    def test_claude_retries_real_mutation_with_fresh_snapshot_and_same_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, home = self.repo(tmp), Path(tmp)
+            input = dict(self.input(root), agent="claude-code")
+            _, before = producer.retain("before", input, "cli", home, deadline=time.monotonic() + 10)
+            target = root / "tracked.ts"
+            target.write_text("before hash\n")
+            deadline = time.monotonic() + 10
+            original = producer.git_hashes
+            calls = []
+
+            def mutate_after_hash(root_, names, deadline_):
+                calls.append(deadline_)
+                hashes = original(root_, names, deadline_)
+                if len(calls) == 1:
+                    target.write_text("settled\nsecond line\n")
+                    (root / "new.txt").write_text("only present on retry\n")
+                return hashes
+
+            with patch.object(producer, "git_hashes", side_effect=mutate_after_hash):
+                _, after = producer.retain("after", input, "cli", home, deadline=deadline)
+            self.assertEqual(calls, [deadline, deadline])
+            self.assertIsNone(after["metadata"]["measurement_error"])
+            self.assertEqual(after["metadata"]["snapshot"]["started_at"], after["observed_at"])
+            self.assertNotIn("new.txt", before["metadata"]["snapshot"]["files"])
+            files = after["metadata"]["snapshot"]["files"]
+            self.assertIn("new.txt", files)
+            self.assertEqual(files["tracked.ts"]["line_count"], 2)
+            self.assertEqual(files["tracked.ts"]["content_hash"],
+                             self.git(root, "hash-object", "--", "tracked.ts").decode().strip())
+            self.assertEqual(after["metadata"]["numstat"]["tracked.ts"], {"added": 2, "deleted": 1})
+            self.assertEqual(len(primary_files((home / ".wakaclock/native-producer-spool").rglob("*.json"))), 2)
+
+    def test_claude_persistent_mutation_leaves_no_partial_stat_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, home = self.repo(tmp), Path(tmp)
+            input = dict(self.input(root), agent="claude-code")
+            target = root / "tracked.ts"
+            deadline = time.monotonic() + 10
+            cache_dir = home / ".wakaclock/tool-boundary-evidence"
+            original = producer.git_hashes
+            paths = []
+
+            def mutate_after_hash(root_, names, deadline_):
+                self.assertEqual(deadline_, deadline)
+                self.assertEqual(list(cache_dir.rglob("stat-cache/*.json")), [])
+                paths.extend(names)
+                hashes = original(root_, names, deadline_)
+                if target.name in names:
+                    with target.open("a") as file:
+                        file.write("PRIVATE_MUTATION_SENTINEL\n")
+                return hashes
+
+            with patch.object(producer, "HASH_BATCH_FILES", 1), patch.object(
+                    producer, "git_hashes", side_effect=mutate_after_hash):
+                file, record = producer.retain("before", input, "cli", home, deadline=deadline)
+            self.assertEqual(paths, ["blob.bin", "tracked.ts", "blob.bin", "tracked.ts"])
+            self.assertEqual(list(cache_dir.rglob("stat-cache/*.json")), [])
+            self.assertIsNone(record["metadata"]["snapshot"])
+            self.assertEqual(record["metadata"]["numstat"], {})
+            self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_file_changed_during_scan")
+            self.assertNotIn("PRIVATE_MUTATION_SENTINEL", file.read_text())
+            self.assertEqual(len(primary_files((home / ".wakaclock/native-producer-spool").rglob("*.json"))), 1)
+
+    def test_claude_does_not_start_retry_after_deadline_expires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            input = dict(self.input(home), agent="claude-code")
+            deadline = 11
+            with patch.object(producer, "capture", side_effect=producer.FileChangedDuringScan()) as capture, patch.object(
+                    producer.time, "monotonic", return_value=deadline):
+                _, record = producer.retain("after", input, "cli", home, deadline=deadline)
+            capture.assert_called_once()
+            self.assertIsNone(record["metadata"]["snapshot"])
+            self.assertEqual(record["metadata"]["numstat"], {})
+            self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_budget_exceeded")
+
+    def test_claude_budget_stop_on_retry_discards_completed_batches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, home = self.repo(tmp), Path(tmp)
+            input = dict(self.input(root), agent="claude-code")
+            deadline = time.monotonic() + 10
+            original = producer.git_hashes
+            attempts = []
+
+            def stop_second_batch(root_, names, deadline_):
+                attempts.extend(names)
+                if len(attempts) == 2:
+                    raise producer.FileChangedDuringScan()
+                if len(attempts) == 4:
+                    raise producer.BudgetExceeded()
+                return original(root_, names, deadline_)
+
+            with patch.object(producer, "HASH_BATCH_FILES", 1), patch.object(
+                    producer, "git_hashes", side_effect=stop_second_batch):
+                _, record = producer.retain("before", input, "cli", home, deadline=deadline)
+            self.assertEqual(attempts, ["blob.bin", "tracked.ts", "blob.bin", "tracked.ts"])
+            self.assertEqual(list((home / ".wakaclock/tool-boundary-evidence").rglob("stat-cache/*.json")), [])
+            self.assertIsNone(record["metadata"]["snapshot"])
+            self.assertEqual(record["metadata"]["numstat"], {})
+            self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_budget_exceeded")
 
     def test_claude_hook_identity_ignores_a_cd_between_before_and_after(self):
         scripts = ROOT / "plugins/atoaxis-heartbeat/scripts"

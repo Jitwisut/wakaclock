@@ -45,11 +45,38 @@ STAT_CACHE_VERSION = 1
 MAX_STAT_CACHE = 16 * 1024 * 1024
 HASH_BATCH_FILES = 256
 HASH_BATCH_BYTES = 64 * 1024 * 1024
+FILE_CHANGED_DURING_SCAN = "tool_boundary_file_changed_during_scan"
+CLAUDE_MEASUREMENT_CODES = {
+    FILE_CHANGED_DURING_SCAN,
+    "producer_symlink_refused",
+    "tool_boundary_file_invalid",
+    "tool_boundary_file_limit",
+    "tool_boundary_git_failed",
+    "tool_boundary_git_hash_invalid",
+    "tool_boundary_path_invalid",
+    "tool_boundary_scan_failed",
+    "tool_boundary_workspace_missing",
+}
 
 
 class BudgetExceeded(ValueError):
     def __init__(self):
         super().__init__("tool_boundary_budget_exceeded")
+
+
+class FileChangedDuringScan(ValueError):
+    def __init__(self):
+        super().__init__(FILE_CHANGED_DURING_SCAN)
+
+
+def measurement_error_code(error, adapter):
+    if isinstance(error, BudgetExceeded):
+        return "tool_boundary_budget_exceeded"
+    if adapter == "claude-code" and isinstance(error, ValueError) and len(error.args) == 1:
+        code = error.args[0]
+        if isinstance(code, str) and code in CLAUDE_MEASUREMENT_CODES:
+            return code
+    return "tool_boundary_measurement_unavailable"
 
 
 def hook_deadline(input):
@@ -90,7 +117,7 @@ def relative(raw):
     return value
 
 
-def fingerprint(path, racy_after=None, stats=None):
+def fingerprint(path, racy_after=None, stats=None, deadline=None):
     # O_NOFOLLOW closes the final-component race; ancestors must also be safe.
     # With racy_after set, Git supplies the content hash: only a file modified
     # after that instant (which is read again after hashing) keeps the SHA-256
@@ -107,6 +134,8 @@ def fingerprint(path, racy_after=None, stats=None):
         sha, newlines, last, binary = hashlib.sha256() if digest else None, 0, b"", False
         with os.fdopen(fd, "rb", closefd=False) as stream:
             while chunk := stream.read(65536):
+                if deadline is not None:
+                    remaining(deadline)
                 if sha is not None:
                     sha.update(chunk)
                 newlines = min(4294967295, newlines + chunk.count(b"\n"))
@@ -116,7 +145,7 @@ def fingerprint(path, racy_after=None, stats=None):
                     break
         final = os.fstat(fd)
         if (first.st_size, first.st_mtime_ns, first.st_ino) != (final.st_size, final.st_mtime_ns, final.st_ino):
-            raise ValueError("tool_boundary_file_changed_during_scan")
+            raise FileChangedDuringScan()
         return {"size": first.st_size, "modified_ns": max(0, first.st_mtime_ns),
                 "content_hash": sha.hexdigest() if sha is not None else None,
                 "line_count": None if binary else min(4294967295, newlines + int(bool(last) and last != b"\n")),
@@ -254,31 +283,35 @@ def safe_ancestors(path, verified):
     verified.update(unchecked)
 
 
-def measure_batch(root, batch, files, cache, scan_ns, deadline):
+def measure_batch(root, batch, files, cache, scan_ns, deadline, file_deadline):
     remaining(deadline)
     measured = []
     for name, tracked, changed in batch:
         stats = []
-        value = fingerprint(root / name, racy_after=scan_ns - RACY_NS, stats=stats)
+        value = fingerprint(root / name, racy_after=scan_ns - RACY_NS, stats=stats, deadline=file_deadline)
         measured.append((name, tracked, changed, value, stats[0]))
     hashes = git_hashes(root, [row[0] for row in measured], deadline)
     for name, tracked, changed, value, first in measured:
         # Reject a file changing between byte counting and Git hashing. A racy
         # file is re-read byte for byte; any other write changes its stat.
         if value["content_hash"] is not None:
-            if fingerprint(root / name) != value:
-                raise ValueError("tool_boundary_file_changed_during_scan")
+            if fingerprint(root / name, deadline=file_deadline) != value:
+                raise FileChangedDuringScan()
         else:
             now = lstat_or_none(root / name)
             if now is None or stat_key(now) != stat_key(first):
-                raise ValueError("tool_boundary_file_changed_during_scan")
+                if now is not None and stat.S_ISLNK(now.st_mode):
+                    raise ValueError("producer_symlink_refused")
+                if now is not None and not stat.S_ISREG(now.st_mode):
+                    raise ValueError("tool_boundary_file_invalid")
+                raise FileChangedDuringScan()
         value["content_hash"] = hashes[name]
         value["tracked"], value["dirty_before"] = tracked, changed
         files[name] = value
         cache.put(name, stat_key(first), value["content_hash"], value["line_count"], scan_ns)
 
 
-def capture(input, observed, previous=None, deadline=None, cache_dir=None):
+def capture(input, observed, previous=None, deadline=None, cache_dir=None, *, retry=False):
     observed_root = input.get("workspace_root") or input.get("cwd")
     if not observed_root:
         raise ValueError("tool_boundary_workspace_missing")
@@ -331,6 +364,9 @@ def capture(input, observed, previous=None, deadline=None, cache_dir=None):
     scan_ns = time.time_ns()
     cache = StatCache(cache_dir, "git" if discovered else "sha256", root,
                       attributes_context(root) if discovered else None)
+    is_claude = input["agent"] == "claude-code"
+    file_deadline = deadline if is_claude else None
+    save_partial = not is_claude
     files, pending, verified, complete = {}, [], {root}, False
     try:
         for count, name in enumerate(candidates):
@@ -359,7 +395,7 @@ def capture(input, observed, previous=None, deadline=None, cache_dir=None):
                 pending.append((name, tracked, changed, info.st_size))
             else:
                 stats = []
-                value = fingerprint(path, stats=stats)
+                value = fingerprint(path, stats=stats, deadline=file_deadline)
                 value["tracked"], value["dirty_before"] = tracked, changed
                 files[name] = value
                 cache.put(name, stat_key(stats[0]), value["content_hash"], value["line_count"], scan_ns)
@@ -368,14 +404,20 @@ def capture(input, observed, previous=None, deadline=None, cache_dir=None):
             batch.append((name, tracked, changed))
             size += length
             if len(batch) >= HASH_BATCH_FILES or size >= HASH_BATCH_BYTES:
-                measure_batch(root, batch, files, cache, scan_ns, deadline)
+                measure_batch(root, batch, files, cache, scan_ns, deadline, file_deadline)
                 batch, size = [], 0
         if batch:
-            measure_batch(root, batch, files, cache, scan_ns, deadline)
+            measure_batch(root, batch, files, cache, scan_ns, deadline, file_deadline)
+        if is_claude:
+            remaining(deadline)
         complete = True
+    except BudgetExceeded:
+        # A first-attempt budget stop can keep its completed batches as before.
+        save_partial = not retry
+        raise
     finally:
-        # Hashes finished before a budget stop still speed up the next boundary.
-        cache.save(complete)
+        if complete or save_partial:
+            cache.save(complete)
     return {"tool_event_id": input["tool_event_id"], "agent": input["agent"],
             "provider": input.get("provider"), "model": input.get("model"),
             "session_id": input.get("session_id"), "tool": input.get("tool"),
@@ -512,13 +554,23 @@ def retain(phase, input, surface, home, activity_id=None, deadline=None):
     snapshot, counters, error = None, {}, None
     try:
         if phase != "abort":
-            snapshot = capture(input, observed, previous, deadline, cache_dir / "stat-cache")
+            if adapter == "claude-code" and deadline is None:
+                deadline = hook_deadline(input)
+            stat_cache = cache_dir / "stat-cache"
+            try:
+                snapshot = capture(input, observed, previous, deadline, stat_cache)
+            except FileChangedDuringScan:
+                if adapter != "claude-code":
+                    raise
+                # Rebuild the full snapshot using the original evidence and budget.
+                remaining(deadline)
+                snapshot = capture(input, observed, previous, deadline, stat_cache, retry=True)
             if phase == "after":
                 counters = freeze_numstat(snapshot, deadline)
-    except BudgetExceeded:
-        snapshot, counters, error = None, {}, "tool_boundary_budget_exceeded"
-    except (OSError, ValueError, UnicodeError):
-        snapshot, counters, error = None, {}, "tool_boundary_measurement_unavailable"
+                if adapter == "claude-code":
+                    remaining(deadline)
+    except (OSError, ValueError) as failure:
+        snapshot, counters, error = None, {}, measurement_error_code(failure, adapter)
     metadata = {"boundary_version": 1, "phase": phase, "input": input,
                 "snapshot": snapshot, "numstat": counters, "measurement_error": error}
     encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()

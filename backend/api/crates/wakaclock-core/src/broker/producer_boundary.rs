@@ -76,6 +76,18 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AppError> {
             ON broker_tool_boundaries(payload_pruned,received_at);
         CREATE TABLE IF NOT EXISTS broker_retention_runs (
             name TEXT PRIMARY KEY NOT NULL, ran_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS broker_tool_boundary_loss_acknowledgements (
+            scope_id TEXT NOT NULL, pair_id TEXT NOT NULL,
+            before_observation_id TEXT NOT NULL, before_payload_hash TEXT NOT NULL,
+            before_semantic_hash TEXT NOT NULL,
+            after_observation_id TEXT NOT NULL, after_payload_hash TEXT NOT NULL,
+            after_semantic_hash TEXT NOT NULL,
+            failed_phase TEXT NOT NULL CHECK(failed_phase IN ('before','after')),
+            activity_start_id TEXT NOT NULL, activity_end_id TEXT NOT NULL,
+            backup_hash TEXT NOT NULL,
+            acknowledged_at INTEGER NOT NULL, rolled_back_at INTEGER,
+            PRIMARY KEY(scope_id,pair_id)
         );",
     )?;
     Ok(())
@@ -392,10 +404,56 @@ impl BrokerStore {
                 |r| r.get(0),
             )?)
         };
+        // Count both in one read. A receipt whose exact retained evidence no
+        // longer matches leaves the original failure actionable.
+        let (unavailable_total, acknowledged): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(a.pair_id)
+             FROM broker_tool_pairs p
+             LEFT JOIN broker_tool_boundary_loss_acknowledgements a
+               ON a.scope_id=p.scope_id AND a.pair_id=p.pair_id
+               AND a.rolled_back_at IS NULL
+               AND p.last_error_code='producer_measurement_unavailable'
+               AND p.batch_json IS NULL AND p.next_event_index=0
+               AND EXISTS(SELECT 1 FROM broker_tool_boundaries b
+                   WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id AND b.phase='before'
+                     AND b.observation_id=a.before_observation_id
+                     AND b.payload_hash=a.before_payload_hash AND b.semantic_hash=a.before_semantic_hash
+                     AND b.payload_pruned=0
+                     AND CASE WHEN json_valid(b.observation_json) THEN
+                       CASE a.failed_phase
+                         WHEN 'before' THEN
+                           json_type(b.observation_json,'$.metadata.snapshot')='null'
+                           AND json_extract(b.observation_json,'$.metadata.measurement_error')=
+                             'tool_boundary_measurement_unavailable'
+                         WHEN 'after' THEN
+                           json_type(b.observation_json,'$.metadata.snapshot')='object'
+                           AND json_type(b.observation_json,'$.metadata.measurement_error')='null'
+                       END ELSE 0 END)
+               AND EXISTS(SELECT 1 FROM broker_tool_boundaries b
+                   WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id AND b.phase='after'
+                     AND b.observation_id=a.after_observation_id
+                     AND b.payload_hash=a.after_payload_hash AND b.semantic_hash=a.after_semantic_hash
+                     AND b.payload_pruned=0
+                     AND CASE WHEN json_valid(b.observation_json) THEN
+                       CASE a.failed_phase
+                         WHEN 'after' THEN
+                           json_type(b.observation_json,'$.metadata.snapshot')='null'
+                           AND json_extract(b.observation_json,'$.metadata.measurement_error')=
+                             'tool_boundary_measurement_unavailable'
+                         WHEN 'before' THEN
+                           json_type(b.observation_json,'$.metadata.snapshot')='object'
+                           AND json_type(b.observation_json,'$.metadata.measurement_error')='null'
+                       END ELSE 0 END)
+             WHERE p.scope_id=?1 AND p.status='unavailable'",
+            [scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         Ok(serde_json::json!({
             "pending":count("status='pending'")?,
             "ready":count("status='pending' AND (SELECT COUNT(*) FROM broker_tool_boundaries b WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id)=2")?,
-            "unavailable":count("status='unavailable'")?,
+            "unavailable":unavailable_total-acknowledged,
+            "unavailable_total":unavailable_total,
+            "acknowledged":acknowledged,
             "retry_pending":count("status='pending' AND last_error_code IS NOT NULL")?,
             "materialized":count("status='materialized'")?,
             "aborted":count("status='aborted'")?,
@@ -566,6 +624,65 @@ mod tests {
         );
         drop(store);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn acknowledgement_counts_only_exact_unavailable_evidence_and_respects_rollback() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize(&conn).unwrap();
+        let mut store = BrokerStore { conn };
+        let before_json = r#"{"metadata":{"snapshot":{},"measurement_error":null}}"#;
+        let after_json = r#"{"metadata":{"snapshot":null,"measurement_error":"tool_boundary_measurement_unavailable"}}"#;
+        for scope in ["owner-a", "owner-b"] {
+            let mut before = receipt(scope, "start", "before");
+            before.observation_json = before_json;
+            store.accept_tool_boundary(before).unwrap();
+            let mut after = receipt(scope, "end", "after");
+            after.observation_json = after_json;
+            after.unavailable = true;
+            store.accept_tool_boundary(after).unwrap();
+        }
+        let check = |store: &BrokerStore, unresolved, acknowledged| {
+            let health = store.tool_boundary_health("owner-a").unwrap();
+            assert_eq!(health["unavailable_total"], 1);
+            assert_eq!(health["unavailable"], unresolved);
+            assert_eq!(health["acknowledged"], acknowledged);
+            assert_eq!(
+                store.tool_boundary_health("owner-b").unwrap()["unavailable"],
+                1
+            );
+        };
+        check(&store, 1, 0);
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO broker_tool_boundary_loss_acknowledgements VALUES(
+                'owner-a','pair','start','hash','semantic','end','wrong','semantic',
+                'after','activity-start','activity-end','backup',1,NULL
+            );",
+            )
+            .unwrap();
+        check(&store, 1, 0);
+        store
+            .conn
+            .execute_batch(
+                "UPDATE broker_tool_boundary_loss_acknowledgements
+             SET after_payload_hash='hash',failed_phase='before'",
+            )
+            .unwrap();
+        check(&store, 1, 0);
+        store
+            .conn
+            .execute_batch(
+                "UPDATE broker_tool_boundary_loss_acknowledgements SET failed_phase='after'",
+            )
+            .unwrap();
+        check(&store, 0, 1);
+        store
+            .conn
+            .execute_batch("UPDATE broker_tool_boundary_loss_acknowledgements SET rolled_back_at=2")
+            .unwrap();
+        check(&store, 1, 0);
     }
 
     #[test]
