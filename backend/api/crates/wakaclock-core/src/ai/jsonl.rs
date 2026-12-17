@@ -1,27 +1,20 @@
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Shared incremental JSONL reader for the per-agent parsers (`codex.rs`, `claude.rs`).
 /// Resumes from a byte offset rather than re-parsing the whole file on every cycle, and
 /// never fails the whole read on one oversized line (plan.md 8.4: "Cap individual
 /// record size and batch work").
-pub(super) const OVERSIZED_HEAD_BYTES: usize = 256;
-
 pub(super) struct JsonlCursorReader {
     reader: BufReader<File>,
     offset: u64,
 }
 
 pub(super) struct LineRead {
-    /// Empty when `too_large` is true — the caller should emit a warning and skip it
-    /// rather than attempt to parse a truncated/oversized line as JSON.
+    /// Empty when `too_large` is true.
     pub text: String,
     pub too_large: bool,
-    /// The first bytes of an oversized line (lossy UTF-8, at most
-    /// `OVERSIZED_HEAD_BYTES`) so a caller can recognise the record's outer
-    /// `type` and decide whether skipping it is safe. Empty otherwise.
-    pub head: String,
     /// Byte offset at which this complete line started. Callers that need to
     /// resume a multi-record operation can rewind to this boundary without
     /// ever seeking into the middle of a JSONL record.
@@ -45,33 +38,53 @@ impl JsonlCursorReader {
     pub(super) fn next_line(&mut self, max_bytes: usize) -> io::Result<Option<LineRead>> {
         let start_offset = self.offset;
         let mut buf = Vec::new();
-        let read = self.reader.read_until(b'\n', &mut buf)?;
-        if read == 0 {
-            return Ok(None);
+        let mut bytes = 0usize;
+        loop {
+            let available = self.reader.fill_buf()?;
+            if available.is_empty() {
+                if bytes != 0 {
+                    self.reader.seek(SeekFrom::Start(start_offset))?;
+                }
+                return Ok(None);
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let content_len = newline.unwrap_or(available.len());
+            let keep = content_len.min(max_bytes.saturating_sub(buf.len()));
+            buf.extend_from_slice(&available[..keep]);
+            bytes += content_len;
+            self.reader
+                .consume(content_len + usize::from(newline.is_some()));
+            if newline.is_some() {
+                break;
+            }
         }
-        if buf.last() != Some(&b'\n') {
-            // Partial line with no trailing newline yet: rewind so the next call (once
-            // the writer finishes the line) reads it from the start rather than
-            // treating this as a valid record.
-            self.reader.seek_relative(-(read as i64))?;
-            return Ok(None);
-        }
-        self.offset = start_offset + read as u64;
-        buf.pop();
-        let too_large = buf.len() > max_bytes;
-        let (text, head) = if too_large {
-            let head = &buf[..buf.len().min(OVERSIZED_HEAD_BYTES)];
-            (String::new(), String::from_utf8_lossy(head).into_owned())
+        self.offset = start_offset + bytes as u64 + 1;
+        let too_large = bytes > max_bytes;
+        let text = if too_large {
+            String::new()
         } else {
-            (String::from_utf8_lossy(&buf).into_owned(), String::new())
+            String::from_utf8_lossy(&buf).into_owned()
         };
         Ok(Some(LineRead {
             text,
             too_large,
-            head,
             offset_before: start_offset,
             offset_after: self.offset,
         }))
+    }
+
+    /// Stream a complete oversized record into a type that ignores large fields.
+    pub(super) fn decode_oversized<T: serde::de::DeserializeOwned>(
+        &mut self,
+        line: &LineRead,
+    ) -> io::Result<Option<T>> {
+        debug_assert!(line.too_large && line.offset_after == self.offset);
+        self.reader.seek(SeekFrom::Start(line.offset_before))?;
+        let parsed = serde_json::from_reader(
+            (&mut self.reader).take(line.offset_after - line.offset_before),
+        );
+        self.reader.seek(SeekFrom::Start(self.offset))?;
+        Ok(parsed.ok())
     }
 }
 

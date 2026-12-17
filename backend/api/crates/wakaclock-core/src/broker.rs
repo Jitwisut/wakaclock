@@ -58,6 +58,67 @@ pub fn scoped_storage_event_id(event_id: &str, session_id: Option<&str>) -> Stri
     }
 }
 
+fn matches_scoped_transcript_retry(
+    conn: &Connection,
+    event: &BrokerEventV1,
+    storage_event_id: &str,
+    scope_id: Option<&str>,
+    stored_hash: &str,
+    previous: Option<&BrokerEventV1>,
+) -> Result<bool, AppError> {
+    let Some(scope_id) = scope_id else {
+        return Ok(false);
+    };
+    if !matches!(event.agent.as_str(), "antigravity" | "claude-code")
+        || event.source != AiEventSource::Transcript
+        || event.event_type != BrokerEventType::FileChange
+        || event
+            .session_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+    {
+        return Ok(false);
+    }
+
+    let stored: Option<(Option<f64>, bool)> = conn
+        .query_row(
+            "SELECT json_extract(normalized_payload_json, '$.active_seconds'), normalized_payload_json IS NULL AND status='processed'
+             FROM broker_events WHERE event_id = ?1 AND scope_id = ?2",
+            params![storage_event_id, scope_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((stored_active_seconds, pruned)) = stored else {
+        return Ok(false);
+    };
+
+    // A retry after the activity cursor advances can carry a different derived
+    // duration. Keep the accepted row and require its hash to match every other field.
+    let mut replay = event.clone();
+    replay.active_seconds = if pruned {
+        // A processed receipt keeps its full hash after payload expiry. Try
+        // the original adjacent cursor delta only as a candidate for that hash.
+        // Never store the candidate or infer equality from timestamps.
+        let Some(prior) = previous.filter(|p| {
+            event.agent == "claude-code"
+                && p.agent == event.agent
+                && p.session_id == event.session_id
+                && p.source == AiEventSource::Transcript
+        }) else {
+            return Ok(false);
+        };
+        let gap = event.occurred_at.timestamp_millis() as f64 / 1000.0
+            - prior.occurred_at.timestamp_millis() as f64 / 1000.0;
+        if !(0.0..=crate::heartbeat::MAX_ACTIVITY_GAP_SECONDS).contains(&gap) {
+            return Ok(false);
+        }
+        Some(gap)
+    } else {
+        stored_active_seconds
+    };
+    Ok(replay.payload_hash()? == stored_hash)
+}
+
 /// Pick the SQLite key for an incoming event while keeping the public event id
 /// stable. The first event for a session keeps the legacy key; if that key is
 /// already occupied by another/unknown session, the new row is namespaced. This
@@ -1473,7 +1534,7 @@ impl BrokerStore {
         // tool id would both tentatively select the legacy key before insertion.
         let mut storage_sessions: HashMap<String, Option<String>> =
             HashMap::with_capacity(normalized.len());
-        for event in normalized {
+        for (index, event) in normalized.iter().enumerate() {
             let hash = event.payload_hash()?;
             let mut storage_event_id = storage_event_id_for_ingest(&tx, event)?;
             if let Some(scope) = scope_id {
@@ -1520,7 +1581,16 @@ impl BrokerStore {
                 )
                 .optional()?;
             if let Some(payload_hash) = payload_hash {
-                if payload_hash != hash {
+                if payload_hash != hash
+                    && !matches_scoped_transcript_retry(
+                        &tx,
+                        event,
+                        &storage_event_id,
+                        scope_id,
+                        &payload_hash,
+                        index.checked_sub(1).map(|i| &normalized[i]),
+                    )?
+                {
                     return Err(AppError::Conflict(format!(
                         "broker event_id already exists with a different payload: {}",
                         event.event_id
@@ -3109,6 +3179,125 @@ mod tests {
             "prompt": "must not be accepted"
         });
         assert!(serde_json::from_value::<BrokerEventV1>(value).is_err());
+    }
+
+    #[test]
+    fn antigravity_retry_preserves_accepted_duration_and_allows_new_edits() {
+        assert_scoped_retry("antigravity");
+    }
+
+    #[test]
+    fn claude_retry_preserves_accepted_duration_and_rejects_different_evidence() {
+        assert_scoped_retry("claude-code");
+    }
+
+    #[test]
+    fn pruned_claude_receipt_still_requires_the_full_accepted_hash() {
+        let path = temp_db("claude-pruned");
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        let scope = "a".repeat(64);
+        let mut first = sample_event("before");
+        first.agent = "claude-code".into();
+        first.source = AiEventSource::Transcript;
+        let first = first.normalize().unwrap();
+        let mut last = first.clone();
+        last.event_id = "after".into();
+        last.occurred_at += chrono::Duration::seconds(2);
+        last.active_seconds = Some(2.0);
+        store
+            .ingest_normalized_batch_scoped(&[first.clone(), last.clone()], Some(&scope))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE broker_events SET normalized_payload_json=NULL,status='processed'",
+                [],
+            )
+            .unwrap();
+        last.active_seconds = Some(0.0);
+        assert_eq!(
+            store
+                .ingest_normalized_batch_scoped(&[first.clone(), last.clone()], Some(&scope))
+                .unwrap(),
+            vec![BrokerIngestOutcome::Duplicate; 2]
+        );
+        last.lines_added = Some(33);
+        assert!(matches!(
+            store.ingest_normalized_batch_scoped(&[first, last], Some(&scope)),
+            Err(AppError::Conflict(_))
+        ));
+        drop(store);
+        fs::remove_file(path).unwrap();
+    }
+
+    fn assert_scoped_retry(agent: &str) {
+        let path = temp_db(&format!("{agent}-retry"));
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        let scope = "a".repeat(64);
+        let mut first = sample_event("antigravity-edit");
+        first.agent = agent.into();
+        first.source = AiEventSource::Transcript;
+        first.active_seconds = Some(4.0);
+        let first = first.normalize().unwrap();
+        assert_eq!(
+            store
+                .ingest_normalized_batch_scoped(std::slice::from_ref(&first), Some(&scope))
+                .unwrap(),
+            vec![BrokerIngestOutcome::Accepted]
+        );
+        let claimed = store
+            .claim_ready_scoped(1, Some(std::slice::from_ref(&scope)))
+            .unwrap();
+        let storage_id = &claimed[0].event_id;
+        store.mark_processed(storage_id).unwrap();
+
+        let mut retry = first.clone();
+        retry.active_seconds = Some(0.0);
+        let mut new_edit = first.clone();
+        new_edit.event_id = "antigravity-new-edit".into();
+        new_edit.entity = "/workspace/src/example.ts".into();
+        assert_eq!(
+            store
+                .ingest_normalized_batch_scoped(&[retry.clone(), new_edit.clone()], Some(&scope))
+                .unwrap(),
+            vec![
+                BrokerIngestOutcome::Duplicate,
+                BrokerIngestOutcome::Accepted
+            ]
+        );
+        let retained: (String, String) = store
+            .conn
+            .query_row(
+                "SELECT payload_hash, status FROM broker_events WHERE event_id=?1",
+                [storage_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            retained,
+            (first.payload_hash().unwrap(), "processed".into())
+        );
+        let ready = store
+            .claim_ready_scoped(2, Some(std::slice::from_ref(&scope)))
+            .unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].event.entity, new_edit.entity);
+
+        let mut conflicting = retry.clone();
+        conflicting.lines_added = Some(3);
+        assert!(matches!(
+            store.ingest_normalized_batch_scoped(&[conflicting], Some(&scope)),
+            Err(AppError::Conflict(_))
+        ));
+        assert_eq!(
+            store
+                .ingest_normalized_batch_scoped(&[retry], Some(&"b".repeat(64)))
+                .unwrap(),
+            vec![BrokerIngestOutcome::Accepted]
+        );
+
+        drop(store);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

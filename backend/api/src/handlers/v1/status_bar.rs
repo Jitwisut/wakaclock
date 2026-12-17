@@ -2,14 +2,13 @@
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::date_range::ResolvedRange;
-use crate::services::activity_timeline::{total_seconds, union_ranges};
+use crate::services::activity_timeline::total_seconds;
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 use chrono::Datelike;
-use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -127,12 +126,6 @@ pub struct CoveredInterval {
     pub source: String,
 }
 
-#[derive(Row, Deserialize)]
-struct TotalsRow {
-    heartbeat_count: u64,
-    last_heartbeat_at: Option<f64>,
-}
-
 #[derive(Debug, Deserialize)]
 pub struct StatusBarQuery {
     pub timezone: Option<String>,
@@ -163,147 +156,97 @@ pub async fn today(
     let timezone = range.timezone.to_string();
     let wakatime_range = wakatime_range(&range, start, end);
 
-    let raw_intervals = state
+    let (raw_intervals, row, ai_session_seconds) = state
         .activity_timeline_service
-        .intervals(user_id, start, end)
-        .await;
-    let ai_session_ranges = state
-        .activity_timeline_service
-        .ai_session_intervals(user_id, start, end)
+        .status_bar_inputs(user_id, start, end)
         .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, %user_id, "AI session duration unavailable for status bar");
-            Vec::new()
-        });
-    let result = state
-        .clickhouse
-        .get_client()
-        .query(
-            "SELECT uniqExact(ifNull(heartbeat_id, concat(entity, ':', toString(time)))) AS heartbeat_count,
-                    maxOrNull(time) AS last_heartbeat_at
-             FROM wakaclock.heartbeats_canonical WHERE user_id = ? AND time >= ? AND time < ?",
-        )
-        .bind(user_id)
-        .bind(start)
-        .bind(end)
-        .fetch_one::<TotalsRow>()
-        .await;
+        .map_err(status_bar_unavailable)?;
+    // Evidence outside [start, end) belongs to the neighbouring day, exactly as
+    // `/durations` treats it; only the idle-gap decision looks across the edge.
+    let raw_seconds = seconds_within(&raw_intervals, start, end);
+    // Bridged here too: the status bar and the dashboard must never disagree
+    // about the same day. One sweep produces both the reported total and the
+    // proven figure the evidence split needs.
+    let timeline = crate::services::activity_timeline::Timeline::build_clipped(
+        &raw_intervals,
+        state.activity_timeline_service.bridge_config(),
+        start,
+        end,
+    );
+    let evidence = timeline
+        .evidence()
+        .with_ai_session_seconds(ai_session_seconds);
+    let total =
+        timeline.primary_seconds(state.activity_timeline_service.bridge_config().primary_mode);
+    let canonical = timeline.bridged;
+    let wakatime_total = total_seconds(&canonical);
+    let covered_intervals = canonical
+        .iter()
+        .map(|interval| CoveredInterval {
+            segment_id: interval.segment_id.clone(),
+            start: interval.start,
+            end: interval.end,
+            source: interval.source.clone(),
+        })
+        .collect::<Vec<_>>();
+    let active_intervals = raw_intervals
+        .iter()
+        .filter(|interval| {
+            matches!(interval.source.as_str(), "editor_active_v1" | "ai_tool_v1")
+                && interval.end.min(end) > interval.start.max(start)
+        })
+        .map(|interval| CoveredInterval {
+            segment_id: interval.segment_id.clone(),
+            start: interval.start.max(start),
+            end: interval.end.min(end),
+            source: interval.source.clone(),
+        })
+        .collect::<Vec<_>>();
+    let last = canonical.last();
+    Ok(Json(StatusBarResponse {
+        human_readable: format_duration(total),
+        total_seconds: total,
+        confirmed_seconds: total,
+        queued_seconds: 0.0,
+        buffered_seconds: 0.0,
+        heartbeat_count: row.heartbeat_count,
+        timezone: timezone.clone(),
+        last_heartbeat_at: row.last_heartbeat_at,
+        agent_health: None,
+        covered_intervals,
+        active_intervals,
+        last_increment_seconds: last.map(|interval| interval.end - interval.start),
+        last_increment_source: last.map(|interval| interval.source.clone()),
+        discarded_seconds: (raw_seconds - total).max(0.0),
+        comparable_seconds: evidence.comparable_seconds,
+        ai_measured_seconds: evidence.ai_measured_seconds,
+        ai_additional_seconds: evidence.ai_additional_seconds,
+        calculation_version: evidence.calculation_version,
+        active_seconds: Some(timeline.active_seconds),
+        active_human_seconds: Some(timeline.active_human_seconds),
+        active_human_only_seconds: Some(
+            (timeline.active_human_seconds - timeline.active_overlap_seconds).max(0.0),
+        ),
+        active_ai_only_seconds: Some(
+            (timeline.active_ai_seconds - timeline.active_overlap_seconds).max(0.0),
+        ),
+        active_ai_seconds: Some(timeline.active_ai_seconds),
+        active_overlap_seconds: Some(timeline.active_overlap_seconds),
+        active_coverage: Some(timeline.active_coverage),
+        wakatime_compatible_seconds: Some(wakatime_total),
+        queue_owner_id: owner_id,
+        evidence,
+        data: wakatime_data(total, wakatime_range),
+        cached_at: chrono::Utc::now().to_rfc3339(),
+    }))
+}
 
-    Ok(match result {
-        Ok(row) => {
-            let raw_intervals = raw_intervals.unwrap_or_default();
-            // Evidence outside [start, end) belongs to the neighbouring day, exactly as
-            // `/durations` treats it; only the idle-gap decision looks across the edge.
-            let raw_seconds = seconds_within(&raw_intervals, start, end);
-            // Bridged here too: the status bar and the dashboard must never disagree
-            // about the same day. One sweep produces both the reported total and the
-            // proven figure the evidence split needs.
-            let timeline = crate::services::activity_timeline::Timeline::build_clipped(
-                &raw_intervals,
-                state.activity_timeline_service.bridge_config(),
-                start,
-                end,
-            );
-            let evidence = timeline
-                .evidence()
-                .with_ai_session_seconds(union_ranges(&ai_session_ranges));
-            let total = timeline
-                .primary_seconds(state.activity_timeline_service.bridge_config().primary_mode);
-            let canonical = timeline.bridged;
-            let wakatime_total = total_seconds(&canonical);
-            let covered_intervals = canonical
-                .iter()
-                .map(|interval| CoveredInterval {
-                    segment_id: interval.segment_id.clone(),
-                    start: interval.start,
-                    end: interval.end,
-                    source: interval.source.clone(),
-                })
-                .collect::<Vec<_>>();
-            let active_intervals = raw_intervals
-                .iter()
-                .filter(|interval| {
-                    matches!(interval.source.as_str(), "editor_active_v1" | "ai_tool_v1")
-                        && interval.end.min(end) > interval.start.max(start)
-                })
-                .map(|interval| CoveredInterval {
-                    segment_id: interval.segment_id.clone(),
-                    start: interval.start.max(start),
-                    end: interval.end.min(end),
-                    source: interval.source.clone(),
-                })
-                .collect::<Vec<_>>();
-            let last = canonical.last();
-            Json(StatusBarResponse {
-                human_readable: format_duration(total),
-                total_seconds: total,
-                confirmed_seconds: total,
-                queued_seconds: 0.0,
-                buffered_seconds: 0.0,
-                heartbeat_count: row.heartbeat_count,
-                timezone: timezone.clone(),
-                last_heartbeat_at: row.last_heartbeat_at,
-                agent_health: None,
-                covered_intervals,
-                active_intervals,
-                last_increment_seconds: last.map(|interval| interval.end - interval.start),
-                last_increment_source: last.map(|interval| interval.source.clone()),
-                discarded_seconds: (raw_seconds - total).max(0.0),
-                comparable_seconds: evidence.comparable_seconds,
-                ai_measured_seconds: evidence.ai_measured_seconds,
-                ai_additional_seconds: evidence.ai_additional_seconds,
-                calculation_version: evidence.calculation_version,
-                active_seconds: Some(timeline.active_seconds),
-                active_human_seconds: Some(timeline.active_human_seconds),
-                active_human_only_seconds: Some(
-                    (timeline.active_human_seconds - timeline.active_overlap_seconds).max(0.0),
-                ),
-                active_ai_only_seconds: Some(
-                    (timeline.active_ai_seconds - timeline.active_overlap_seconds).max(0.0),
-                ),
-                active_ai_seconds: Some(timeline.active_ai_seconds),
-                active_overlap_seconds: Some(timeline.active_overlap_seconds),
-                active_coverage: Some(timeline.active_coverage),
-                wakatime_compatible_seconds: Some(wakatime_total),
-                queue_owner_id: owner_id,
-                evidence,
-                data: wakatime_data(total, wakatime_range),
-                cached_at: chrono::Utc::now().to_rfc3339(),
-            })
-        }
-        Err(_) => Json(StatusBarResponse {
-            total_seconds: 0.0,
-            confirmed_seconds: 0.0,
-            queued_seconds: 0.0,
-            buffered_seconds: 0.0,
-            human_readable: "0m".to_string(),
-            heartbeat_count: 0,
-            timezone,
-            last_heartbeat_at: None,
-            agent_health: None,
-            covered_intervals: vec![],
-            active_intervals: vec![],
-            last_increment_seconds: None,
-            last_increment_source: None,
-            discarded_seconds: 0.0,
-            comparable_seconds: None,
-            ai_measured_seconds: None,
-            ai_additional_seconds: None,
-            calculation_version: None,
-            active_seconds: None,
-            active_human_seconds: None,
-            active_human_only_seconds: None,
-            active_ai_only_seconds: None,
-            active_ai_seconds: None,
-            active_overlap_seconds: None,
-            active_coverage: None,
-            wakatime_compatible_seconds: None,
-            queue_owner_id: owner_id,
-            evidence: crate::services::activity_timeline::EvidenceSplit::default(),
-            data: wakatime_data(0.0, wakatime_range),
-            cached_at: chrono::Utc::now().to_rfc3339(),
-        }),
-    })
+fn status_bar_unavailable(error: anyhow::Error) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::warn!(%error, "Status bar read failed");
+    app_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Status bar temporarily unavailable",
+    )
 }
 
 /// Derived only from the server-resolved `user_id`, never from request input.
@@ -437,6 +380,16 @@ mod tests {
 
     const WAKATIME_STATUSBAR_FIXTURE: &str =
         include_str!("../../../../../fixtures/wakatime-cli/api_statusbar_today_response.json");
+
+    #[test]
+    fn read_failure_reports_unavailable_without_false_zero_or_database_details() {
+        let (status, Json(body)) = status_bar_unavailable(anyhow::anyhow!("private query"));
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({"error":"Status bar temporarily unavailable"})
+        );
+    }
 
     #[test]
     fn seconds_within_drops_the_part_of_a_session_outside_the_day() {

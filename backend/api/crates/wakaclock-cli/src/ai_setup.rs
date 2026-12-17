@@ -871,53 +871,88 @@ fn run_bundle_uninstaller(
     }
 }
 
-fn remove_codex_managed_hooks(config: &str) -> String {
-    let markers = [
-        "# AtoAxis managed AI attribution hook",
-        "# AtoAxis managed AI shell sweep hooks",
-        "# AtoAxis managed AI shell failure cleanup",
-    ];
-    let mut result = Vec::new();
-    let mut in_managed = false;
-    let mut blank_run = 0u8;
-    for line in config.lines() {
-        let trimmed = line.trim();
-        if markers.iter().any(|marker| trimmed.starts_with(marker)) {
-            in_managed = true;
-            blank_run = 0;
-            continue;
+fn codex_hook_sections(marker: &str) -> &'static [(&'static str, &'static str)] {
+    match marker {
+        "# AtoAxis managed AI attribution hook" => &[("PostToolUse", "heartbeat-hook.sh")],
+        "# AtoAxis managed AI shell sweep hooks" => &[
+            ("PreToolUse", "git-sweep-before.sh"),
+            ("PostToolUse", "git-sweep-after.sh"),
+        ],
+        "# AtoAxis managed AI shell failure cleanup" => &[("PostToolUseFailure", "tool-abort.sh")],
+        _ => &[],
+    }
+}
+
+// Consume only the generated entries for a marker. A subsequent hook may
+// have the same event name and need not be separated by whitespace or comments.
+fn codex_managed_end(lines: &[&str], start: usize) -> Option<usize> {
+    let sections = codex_hook_sections(lines[start].trim());
+    if sections.is_empty() {
+        return None;
+    }
+    let mut end = start + 1;
+    for &(event, script) in sections {
+        if lines.get(end)?.trim() != format!("[[hooks.{event}]]") {
+            return None;
         }
-        if in_managed {
-            if trimmed.starts_with('[') && !trimmed.starts_with("[[hooks.") {
-                in_managed = false;
-                result.push(line);
-                continue;
+        end += 1;
+        let mut found = false;
+        while let Some(line) = lines.get(end) {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                break;
             }
-            if trimmed.is_empty() {
-                blank_run = blank_run.saturating_add(1);
-                if blank_run >= 2 {
-                    in_managed = false;
+            if line.starts_with('[') && line != format!("[[hooks.{event}.hooks]]") {
+                break;
+            }
+            if line.starts_with("command = ") {
+                let parsed: toml::Value = toml::from_str(line).ok()?;
+                let command = parsed.get("command")?.as_str()?;
+                if found || Path::new(command).file_name()? != script {
+                    return None;
                 }
-                continue;
-            }
-            if blank_run >= 2 {
-                in_managed = false;
-            } else if trimmed.starts_with("[[hooks.")
-                || trimmed.starts_with("type =")
-                || trimmed.starts_with("matcher =")
-                || trimmed.starts_with("command =")
-                || trimmed.starts_with("timeout =")
+                found = true;
+            } else if line != format!("[[hooks.{event}.hooks]]")
+                && !line.starts_with("matcher = ")
+                && !line.starts_with("type = ")
+                && !line.starts_with("timeout = ")
             {
-                continue;
+                return None;
             }
+            end += 1;
         }
-        result.push(line);
+        if !found {
+            return None;
+        }
+        while lines.get(end).is_some_and(|line| line.trim().is_empty()) {
+            end += 1;
+        }
+        // A user-added nested command relies on this hook's parent table.
+        if lines[end..]
+            .iter()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .is_some_and(|line| line == format!("[[hooks.{event}.hooks]]"))
+        {
+            return None;
+        }
     }
-    let mut output = result.join("\n");
-    if config.ends_with('\n') && !output.is_empty() {
-        output.push('\n');
+    Some(end)
+}
+
+fn remove_codex_managed_hooks(config: &str) -> String {
+    let lines: Vec<_> = config.split_inclusive('\n').collect();
+    let mut result = String::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if let Some(end) = codex_managed_end(&lines, index) {
+            index = end;
+        } else {
+            result.push_str(lines[index]);
+            index += 1;
+        }
     }
-    output
+    result
 }
 
 fn selected_ids(
@@ -1374,6 +1409,7 @@ fn verify_runtime_resources(root: &Path, runtime: AdapterRuntime) -> Result<(), 
             "codex/git-sweep-before.sh",
             "codex/git-sweep-after.sh",
             "codex/tool-abort.sh",
+            "common/tool-boundary-producer.py",
         ],
         AdapterRuntime::GeminiCli => &[
             "gemini-cli/gemini-extension.json",
@@ -1623,6 +1659,54 @@ fn run_external_with_timeout_env(
     ))
 }
 
+/// Codex copies the plugin root into its cache. Bundle the shared scripts
+/// inside that root so the installed hooks never depend on adjacent assets.
+fn prepare_codex_marketplace(bundle: &Path, home: &Path) -> Result<PathBuf, String> {
+    let codex = bundle.join("codex");
+    let common = bundle.join("common");
+    let mut expected = bundle_files(&codex)?;
+    for (path, checksum) in bundle_files(&common)? {
+        expected.insert(format!("common/{path}"), checksum);
+    }
+    let parent = home.join(".wakaclock/codex-marketplaces");
+    let target = parent.join(bundle_digest(&expected)?);
+    fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+    if target.symlink_metadata().is_ok() {
+        if !target
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+            || bundle_files(&target)? != expected
+        {
+            return Err("Codex marketplace files do not match the verified bundle".into());
+        }
+        return Ok(target);
+    }
+    let staging = parent.join(format!(".staging-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&staging).map_err(|error| error.to_string())?;
+    let result = (|| {
+        copy_tree(&codex, &staging).map_err(|error| error.to_string())?;
+        copy_tree(&common, &staging.join("common")).map_err(|error| error.to_string())?;
+        if bundle_files(&staging)? != expected {
+            return Err("Codex marketplace staging did not match verified resources".into());
+        }
+        match fs::rename(&staging, &target) {
+            Ok(()) => Ok(()),
+            Err(_)
+                if target.symlink_metadata().is_ok_and(|m| m.is_dir())
+                    && bundle_files(&target)? == expected =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    })();
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result?;
+    Ok(target)
+}
+
 fn configure_codex(bundle: &Path, home: &Path) -> Result<Option<String>, String> {
     let hook_dir = bundle.join("codex");
     for name in [
@@ -1656,23 +1740,8 @@ fn configure_codex(bundle: &Path, home: &Path) -> Result<Option<String>, String>
     {
         let executable = resolve_and_probe_executable(&["codex".to_string()], Some("--version"))
             .ok_or("Codex executable disappeared before plugin setup")?;
-        run_external(
-            &executable,
-            &[
-                "plugin",
-                "marketplace",
-                "add",
-                // The descriptor is under the Codex-specific bundle root;
-                // passing the parent would resolve Claude's marketplace first.
-                &hook_dir.display().to_string(),
-            ],
-            home,
-        )?;
-        run_external(
-            &executable,
-            &["plugin", "add", "atoaxis-heartbeat@atoaxis-local", "--json"],
-            home,
-        )?;
+        let marketplace = prepare_codex_marketplace(bundle, home)?;
+        install_codex_marketplace(&executable, home, &marketplace)?;
         return Ok(Some(
             "installed Codex plugin from the local marketplace".into(),
         ));
@@ -1688,6 +1757,180 @@ fn configure_codex(bundle: &Path, home: &Path) -> Result<Option<String>, String>
     } else {
         Ok(Some("Codex managed hooks already configured".into()))
     }
+}
+
+fn write_codex_config(path: &Path, content: &str) -> io::Result<()> {
+    use std::io::Write;
+    let staging = path.with_extension(format!("atoaxis-{}", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&staging)?;
+    let result = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&staging, path));
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
+}
+
+fn install_codex_marketplace(
+    executable: &Path,
+    home: &Path,
+    marketplace: &Path,
+) -> Result<(), String> {
+    const NAME: &str = "atoaxis-local";
+    const PLUGIN: &str = "atoaxis-heartbeat@atoaxis-local";
+    let config_path = home.join(".codex/config.toml");
+    if config_path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Err("Codex config is a symlink".into());
+    }
+    let snapshot = match fs::read_to_string(&config_path) {
+        Ok(config) => Some(config),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let existing = snapshot.as_deref().unwrap_or_default();
+    let config: toml::Value = toml::from_str(existing).map_err(|error| error.to_string())?;
+    let was_installed = config
+        .get("plugins")
+        .and_then(|plugins| plugins.get(PLUGIN))
+        .is_some();
+    let expected = marketplace
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let previous = config
+        .get("marketplaces")
+        .and_then(|sources| sources.get(NAME))
+        .map(|entry| {
+            entry
+                .get("source")
+                .and_then(toml::Value::as_str)
+                .map(PathBuf::from)
+                .ok_or("AtoAxis Codex marketplace has no local source")
+        })
+        .transpose()?;
+    let replaced = previous
+        .as_ref()
+        .filter(|path| path.canonicalize().unwrap_or_else(|_| (*path).clone()) != expected);
+    if let Some(old) = replaced {
+        let canonical_home = home.canonicalize().map_err(|error| error.to_string())?;
+        if ![home.to_path_buf(), canonical_home].iter().any(|base| {
+            old.starts_with(base.join(".wakaclock/agent-plugins"))
+                || old.starts_with(base.join(".wakaclock/codex-marketplaces"))
+        }) {
+            return Err(
+                "refusing to replace a marketplace outside the AtoAxis managed directories".into(),
+            );
+        }
+    }
+    let add_marketplace = |path: &Path| {
+        run_external(
+            executable,
+            &["plugin", "marketplace", "add", &path.display().to_string()],
+            home,
+        )
+    };
+    let install = || run_external(executable, &["plugin", "add", PLUGIN, "--json"], home);
+    let migrate = || -> Result<(), String> {
+        if replaced.is_some() {
+            run_external(executable, &["plugin", "marketplace", "remove", NAME], home)?;
+        }
+        add_marketplace(marketplace)?;
+        install()?;
+        // Re-read after the native installer has written the plugin registration.
+        // Running the old inline and new plugin hooks together would double-capture tools.
+        let installed = fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
+        let config: toml::Value = toml::from_str(&installed).map_err(|error| error.to_string())?;
+        let installed_path = config
+            .get("marketplaces")
+            .and_then(|sources| sources.get(NAME))
+            .and_then(|entry| entry.get("source"))
+            .and_then(toml::Value::as_str)
+            .and_then(|path| fs::canonicalize(path).ok());
+        let enabled = config
+            .get("plugins")
+            .and_then(|plugins| plugins.get(PLUGIN))
+            .and_then(|plugin| plugin.get("enabled"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        if installed_path.as_ref() != Some(&expected) || !enabled {
+            return Err(
+                "Codex did not register the requested AtoAxis marketplace and plugin".into(),
+            );
+        }
+        let updated = remove_codex_managed_hooks(&installed);
+        if updated
+            .lines()
+            .any(|line| !codex_hook_sections(line.trim()).is_empty())
+        {
+            return Err("Codex managed hook contains unrecognized user changes".into());
+        }
+        if updated != installed {
+            toml::from_str::<toml::Value>(&updated).map_err(|error| error.to_string())?;
+            write_codex_config(&config_path, &updated).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    };
+    let Err(error) = migrate() else {
+        return Ok(());
+    };
+
+    // Installer success alone does not commit the migration. Undo cache changes
+    // and restore the original inline hooks even if package restoration fails.
+    if !was_installed {
+        let _ = run_external(executable, &["plugin", "remove", PLUGIN], home);
+    }
+    if previous.is_none() || replaced.is_some() {
+        let _ = run_external(executable, &["plugin", "marketplace", "remove", NAME], home);
+    }
+    let package = if let Some(old) = replaced {
+        add_marketplace(old).and_then(|()| if was_installed { install() } else { Ok(()) })
+    } else {
+        Ok(())
+    };
+    // A fresh installation may have created the file. Do not remove it if
+    // another writer added settings during the external CLI calls.
+    let unrelated_settings = |mut value: toml::Value| {
+        for (table, key) in [("marketplaces", NAME), ("plugins", PLUGIN)] {
+            if let Some(entries) = value.get_mut(table).and_then(toml::Value::as_table_mut) {
+                entries.remove(key);
+                if entries.is_empty() {
+                    value.as_table_mut().unwrap().remove(table);
+                }
+            }
+        }
+        value
+    };
+    if fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|current| toml::from_str::<toml::Value>(&current).ok())
+        .is_some_and(|parsed| unrelated_settings(parsed) != unrelated_settings(config))
+    {
+        return Err(format!(
+            "{error}; preserving concurrent changes to Codex configuration"
+        ));
+    }
+    let restore = match snapshot {
+        Some(original) => write_codex_config(&config_path, &original),
+        None => match fs::remove_file(&config_path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    };
+    restore
+        .map_err(|rollback| format!("{error}; restoring Codex configuration failed: {rollback}"))?;
+    package.map_err(|rollback| {
+        format!("{error}; restoring the previous Codex package failed: {rollback}")
+    })?;
+    Err(error)
 }
 
 fn codex_supports_plugins(home: &Path) -> bool {
@@ -2017,6 +2260,110 @@ mod tests {
         fs::write(bundle.join("common/emit-event.sh"), "tampered\n").unwrap();
         assert!(verify_bundle(&bundle, None).is_err());
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn codex_marketplace_packages_shared_helpers_without_modifying_the_bundle() {
+        let home = std::env::temp_dir().join(format!("wakaclock-codex-{}", uuid::Uuid::new_v4()));
+        let bundle = home.join("bundle");
+        fs::create_dir_all(bundle.join("codex/hooks")).unwrap();
+        fs::create_dir_all(bundle.join("common")).unwrap();
+        fs::write(bundle.join("codex/hooks/hooks.json"), "{}").unwrap();
+        fs::write(
+            bundle.join("common/tool-boundary-producer.py"),
+            "# producer",
+        )
+        .unwrap();
+        fs::write(bundle.join("common/emit-event.sh"), "#!/bin/sh\n").unwrap();
+        let package = prepare_codex_marketplace(&bundle, &home).unwrap();
+        assert!(package.join("hooks/hooks.json").is_file());
+        assert!(package.join("common/tool-boundary-producer.py").is_file());
+        assert!(package.join("common/emit-event.sh").is_file());
+        assert!(!bundle.join("codex/common").exists());
+        assert_eq!(prepare_codex_marketplace(&bundle, &home).unwrap(), package);
+        fs::write(package.join("common/emit-event.sh"), "tampered").unwrap();
+        assert!(prepare_codex_marketplace(&bundle, &home).is_err());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn codex_migration_preserves_the_next_user_hook() {
+        let config = "# AtoAxis managed AI attribution hook\n[[hooks.PostToolUse]]\nmatcher = \"^apply_patch$\"\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = \"/managed/heartbeat-hook.sh\"\ntimeout = 60\n\n# user-owned hook\n[[hooks.PostToolUse]]\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = \"/user/hook.sh\"\n";
+        let updated = remove_codex_managed_hooks(config);
+        assert_eq!(
+            updated,
+            config
+                .split_once("# user-owned hook")
+                .map(|(_, rest)| format!("# user-owned hook{rest}"))
+                .unwrap()
+        );
+        toml::from_str::<toml::Value>(&updated).unwrap();
+    }
+
+    #[test]
+    fn codex_migration_preserves_adjacent_unmarked_hooks_and_line_endings() {
+        let managed = ensure_codex_managed_hooks("", Path::new("/managed"));
+        let user = "[[hooks.PostToolUseFailure]]\r\nmatcher = \"Bash\"\r\n[[hooks.PostToolUseFailure.hooks]]\r\ntype = \"command\"\r\ncommand = \"/user/task.sh\"";
+        for gap in ["", "\n"] {
+            let config = format!("{}{gap}{user}", managed.trim_start());
+            assert_eq!(remove_codex_managed_hooks(&config), user);
+        }
+    }
+
+    #[test]
+    fn codex_migration_preserves_customized_hook_groups() {
+        let config = "# AtoAxis managed AI attribution hook\n[[hooks.PostToolUse]]\n[[hooks.PostToolUse.hooks]]\ncommand = \"/managed/heartbeat-hook.sh\"\n[[hooks.PostToolUse.hooks]]\ncommand = \"/user/keep.sh\"\n";
+        assert_eq!(remove_codex_managed_hooks(config), config);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_migration_restores_config_if_registration_or_cleanup_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("wakaclock-codex-{}", uuid::Uuid::new_v4()));
+        let config = home.join(".codex/config.toml");
+        let marketplace = home.join("marketplace");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::create_dir(&marketplace).unwrap();
+        let installer = home.join("fake-codex");
+        fs::write(
+            &installer,
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/log"
+if [ "$2" = add ]; then
+    cat "$HOME/registration" >> "$HOME/.codex/config.toml"
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&installer, fs::Permissions::from_mode(0o700)).unwrap();
+        for enabled in [false, true] {
+            let original = if enabled {
+                "# AtoAxis managed AI attribution hook\n[[hooks.PostToolUse]]\ncommand = \"/user/keep.sh\"\n"
+            } else {
+                "# existing configuration\n[features]\nhooks = true\n"
+            };
+            fs::write(&config, original).unwrap();
+            fs::write(home.join("log"), "").unwrap();
+            fs::write(home.join("registration"), format!(
+                "[marketplaces.atoaxis-local]\nsource = {}\n[plugins.\"atoaxis-heartbeat@atoaxis-local\"]\nenabled = {enabled}\n",
+                toml_quote(&marketplace)
+            )).unwrap();
+            let err = install_codex_marketplace(&installer, &home, &marketplace).unwrap_err();
+            assert!(
+                err.contains(if enabled {
+                    "unrecognized"
+                } else {
+                    "did not register"
+                }),
+                "{err}"
+            );
+            assert_eq!(fs::read_to_string(&config).unwrap(), original);
+            let log = fs::read_to_string(home.join("log")).unwrap();
+            assert!(log.contains("plugin remove atoaxis-heartbeat@atoaxis-local"));
+            assert!(log.contains("plugin marketplace remove atoaxis-local"));
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
