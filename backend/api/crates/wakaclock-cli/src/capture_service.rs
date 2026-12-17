@@ -31,6 +31,15 @@ fn directory() -> Result<PathBuf, Box<dyn std::error::Error>> {
         .ok_or("home unavailable")?
         .join(".wakaclock"))
 }
+/// The local marker protects both settled snapshots and stale single-phase
+/// pairs. Only a confirmed absence permits retention. Never follow a symlink.
+fn boundary_retention_allowed(dir: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(dir.join("preserve-tool-boundaries")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 fn scope_key(api: &ApiClient) -> String {
     let s = api.queue_scope();
     opaque(&format!("{}\0{}", s.destination, s.owner))
@@ -266,7 +275,8 @@ fn handoff_pending(
                 &event.session_id,
             ));
         }
-        if matches!(adapter.as_str(), "codex" | "claude-code") && event.kind == ActivityKind::ToolEnd
+        if matches!(adapter.as_str(), "codex" | "claude-code")
+            && event.kind == ActivityKind::ToolEnd
             && event.provenance == "native"
         {
             // Receipt readback scopes these operations by the collector used for the session ID.
@@ -604,7 +614,11 @@ async fn run_inner(
                     .unwrap_or_else(|_| json!({"status":"unavailable"}));
             }
         }
-        if !dry_run && date.is_none() && began.elapsed() < Duration::from_secs(10) {
+        if !dry_run
+            && date.is_none()
+            && began.elapsed() < Duration::from_secs(10)
+            && boundary_retention_allowed(&dir)
+        {
             // Storage retention only: a failure here never affects capture status.
             let _ = crate::producer_tool_boundary::prune_settled_payloads();
         }
@@ -913,7 +927,9 @@ async fn run_inner(
                 )?;
             }
         }
-        if !dry_run && date.is_none() && config.api_key.is_some()
+        if !dry_run
+            && date.is_none()
+            && config.api_key.is_some()
             && began.elapsed() < Duration::from_secs(10)
         {
             // Retry local evidence after handoff, outside the heartbeat budgets.
@@ -1169,6 +1185,27 @@ fn tool_boundaries_stage(
 mod tests {
     use super::*;
     use wakaclock_core::ai::activity::ActivityKind;
+
+    #[test]
+    fn boundary_retention_requires_confirmed_marker_absence() {
+        let dir = std::env::temp_dir().join(format!("boundary-retention-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join("preserve-tool-boundaries");
+        assert!(boundary_retention_allowed(&dir));
+        fs::write(&marker, []).unwrap();
+        assert!(!boundary_retention_allowed(&dir));
+        assert!(!boundary_retention_allowed(&marker));
+        fs::remove_file(&marker).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("missing"), &marker).unwrap();
+            assert!(!boundary_retention_allowed(&dir));
+            fs::remove_file(&marker).unwrap();
+        }
+        assert!(boundary_retention_allowed(&dir));
+        fs::remove_dir(dir).unwrap();
+    }
+
     fn event(kind: ActivityKind, started: Option<chrono::DateTime<Utc>>) -> BrokerActivityEventV2 {
         BrokerActivityEventV2 {
             schema_version: 2,
