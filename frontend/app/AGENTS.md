@@ -7,7 +7,6 @@
   shadcn/ui primitives.
 - `lib/`: Shared utilities (env, analytics, theme).
 - `hooks/`: Reusable React hooks.
-- `mocks/`: MSW mocks/handlers for tests and local development.
 - `test/`: Vitest setup and unit/component tests.
 - `e2e/`: Playwright end-to-end tests.
 - `.storybook/`: Storybook config and stories. Stories must live under

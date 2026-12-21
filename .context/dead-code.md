@@ -25,6 +25,18 @@ the server library tests are unchanged by their removal.
 | `backend/api/src/helpers/auth/`, `helpers/mapping/` (~27 files) | never declared; real auth lives in `middleware/auth.rs`. `helpers/mod.rs` remains as an empty module. |
 | `backend/api/src/handlers/v1/handler.rs` | not listed in `handlers/v1/mod.rs`; referenced `super::platform` / `super::gateway`, which did not exist |
 
+Removed on 2026-12-22 (`claude/repo-hygiene`) because no route, test or story
+reached them: `frontend/app/{ralph,tasks,mocks,th}/`, `new_com.md`, `gen.mjs`,
+`apple-icon.tsx`, the old marketing sections (`hero-section`, `feature-grid-section`,
+`dashboard-preview-section`, `workspace-illustration-section`, `editor-wall`), eight
+unmounted `components/marketing/time/scene/` files, `RoomInviteBar`, `RoomStatusCard`,
+`use-presence-rooms`, `user-switcher` and `active-days-badge`.
+
+Kept although nothing imports them: `scene/atmosphere.tsx`, `voyage/weather.tsx`,
+`lib/arcjet.ts`, `lib/posthog.ts` (optional integrations), and
+`analytics/analytics-filter-bar.tsx` plus the undeclared `wakaclock-core/src/ai/`
+research modules, which are in protected scope.
+
 ## Infrastructure declared but not yet connected by the server
 
 `make infra-up` starts PostgreSQL, ClickHouse, Redis, RabbitMQ and Redpanda. The
@@ -54,9 +66,7 @@ and the root [../Makefile](../Makefile) points at `backend/api` and
 
 | Path | What it is |
 | --- | --- |
-| `frontend/app/ralph/`, `frontend/app/tasks/`, `frontend/app/new_com.md` | PRD/task scratch documents |
 | `frontend/app/coverage/`, `test-results/`, `playwright-report/` | generated |
-| `frontend/app/th/` | a single stray `layout.tsx`; purpose `Unknown / Needs verification` |
 
 Screenshots, Playwright scratch output and the scraped WakaTime API dumps were
 removed with the template code. The readable route list is

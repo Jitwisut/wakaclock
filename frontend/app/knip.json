@@ -1,12 +1,14 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "entry": [
-    "app/**/*.{ts,tsx}",
-    "components/**/*.{ts,tsx}",
-    "lib/**/*.{ts,tsx}",
-    "hooks/**/*.{ts,tsx}",
+    "app/**/{page,layout,loading,error,global-error,not-found,template,default,route,sitemap,robots,manifest,opengraph-image,twitter-image,icon,apple-icon}.{ts,tsx}",
+    "proxy.ts",
+    "instrumentation.ts",
     "test/**/*.{ts,tsx}",
-    "scripts/**/*.mjs",
+    "e2e/**/*.ts",
+    "playwright*.config.ts",
+    ".storybook/**/*.{ts,tsx}",
+    "scripts/**/*.{mjs,cjs}",
     ".releaserc.json"
   ],
   "project": [
@@ -15,7 +17,7 @@
     "lib/**/*.{ts,tsx}",
     "hooks/**/*.{ts,tsx}",
     "test/**/*.{ts,tsx}",
-    "scripts/**/*.mjs",
+    "scripts/**/*.{mjs,cjs}",
     ".releaserc.json"
   ],
   "ignore": [
@@ -24,7 +26,12 @@
     "components/ui/**",
     ".storybook/**",
     "e2e/**",
-    "tailwind.config.*"
+    "tailwind.config.*",
+    "components/marketing/time/scene/atmosphere.tsx",
+    "components/marketing/time/voyage/weather.tsx",
+    "components/wakaclock/analytics/analytics-filter-bar.tsx",
+    "lib/arcjet.ts",
+    "lib/posthog.ts"
   ],
   "ignoreDependencies": [
     "@types/*",
@@ -33,23 +40,14 @@
     "eslint-plugin-*",
     "chromatic",
     "@semantic-release/github",
-    "@fullcalendar/core",
-    "@fullcalendar/daygrid",
-    "@fullcalendar/interaction",
-    "@fullcalendar/react",
-    "@fullcalendar/timegrid",
-    "@hello-pangea/dnd",
-    "@tanstack/react-virtual",
     "conventional-changelog-conventionalcommits",
-    "dotenv",
-    "dotenv-cli",
     "lodash-es",
-    "nanoid",
     "tailwindcss",
     "tailwindcss-animate",
-    "zustand",
     "eslint-config-next",
-    "baseline-browser-mapping"
+    "baseline-browser-mapping",
+    "@arcjet/next",
+    "posthog-js"
   ],
   "ignoreBinaries": [],
   "next": {

@@ -62,7 +62,6 @@ vi.mock('@/components/wakaclock/subscription-badge', () => ({
 vi.mock('@/components/wakaclock/sync-status-indicator', () => ({
   SyncStatusIndicator: stub('sync'),
 }));
-vi.mock('@/components/wakaclock/user-switcher', () => ({ UserSwitcher: stub('switcher') }));
 vi.mock('@/components/layout/sidebar/sidebar-level-badge', () => ({
   SidebarLevelBadge: stub('level'),
 }));

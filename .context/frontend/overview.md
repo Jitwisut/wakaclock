@@ -25,7 +25,7 @@ admin UI kit. Two populations of code:
 | `app/(account)/**` — login/register | `components/ui/custom/**` |
 | `app/(marketing)/**` — public site | `components/theme-customizer/**` |
 | `components/wakaclock/**` | most of `.storybook/stories/**` |
-| `components/auth/**` | `frontend/app/tasks/`, `ralph/`, `docs/` scratch |
+| `components/auth/**` | `frontend/app/docs/` scratch |
 | `components/presence/**` | |
 | `lib/wakaclock/**` | |
 
@@ -52,9 +52,9 @@ components live in `components/wakaclock/`.
 | --- | --- |
 | `require-user.tsx` | gate any page needing a session. Waits for `hydrated` before redirecting, else every load bounces to `/login`. |
 | `query-state.tsx` | **the** loading/error/empty wrapper for every panel. Do not hand-roll skeletons. |
-| `page-header.tsx`, `range-picker.tsx`, `stat-tile.tsx`, `breakdown-chart.tsx`, `subscription-badge.tsx`, `user-switcher.tsx` | shared panel furniture |
+| `page-header.tsx`, `range-picker.tsx`, `stat-tile.tsx`, `breakdown-chart.tsx`, `subscription-badge.tsx` | shared panel furniture |
 | `hooks/use-wakaclock-range.ts` (outside this dir) | start/end range state persisted in the URL — every range panel uses it |
-| `rpg/` | gamification widgets (`xp-bar`, `rank-badge`, `active-days-badge`, `today-quest-card`), backed by `lib/wakaclock/rpg.ts` |
+| `rpg/` | gamification widgets (`xp-bar`, `rank-badge`, `today-quest-card`), backed by `lib/wakaclock/rpg.ts` |
 
 `components/presence/` is a **separate surface** with its own conventions: a
 pixel-art theme (`presence-theme.css`, `presence-fonts.ts`) isolated from the
@@ -281,14 +281,13 @@ and reduced motion). `/dashboard/wakaclock/teams` is the only user so far.
 sets `no-restricted-imports` to **error** on `zustand`:
 *"Zustand is forbidden in this repo; use React Context + useReducer instead."*
 
-`frontend/app/CLAUDE.md` still lists zustand as the client-state solution. **The
-lint rule wins.** Never add a zustand store.
+The dependency was removed on 2026-12-22. Never add a zustand store.
 
 ## Where the existing docs are stale
 
 Flag these rather than trusting them:
 
-1. Zustand — forbidden by lint, still documented as in use (above).
+1. Zustand — forbidden by lint and no longer installed (above).
 2. Env vars — the docs list `DATABASE_URL`, `AUTH_SECRET`, `ARCJET_KEY`; the
    variable the product actually needs is `NEXT_PUBLIC_WAKACLOCK_API_URL`.
    See [../environment.md](../environment.md).

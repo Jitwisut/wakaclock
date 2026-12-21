@@ -67,14 +67,13 @@ npm run madge             # Circular dependency detection
 
 ### State Management
 
-- **zustand** — Client-side stores (chat, POS, onboarding, todo, user-profile)
+- **React Context + `useReducer`** — Client state (zustand is not used)
 - **@tanstack/react-query** — Server state/data fetching
 - **react-hook-form + zod** — Form state and validation
 
 ### Data/API Layer
 
-- **MSW** (Mock Service Worker) in `mocks/` — Handlers for dev, tests, and
-  Storybook
+- **MSW** (Mock Service Worker) — Storybook only
 - **axios** as HTTP client
 - Most dashboard data comes from local JSON files in feature directories
 
