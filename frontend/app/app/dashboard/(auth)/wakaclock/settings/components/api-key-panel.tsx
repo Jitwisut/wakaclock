@@ -37,6 +37,8 @@ import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import styles from '../settings.module.css';
 
+import { KeyHelp, KeyVisibility, useCinemaSettings } from './settings-visuals';
+import visual from './settings-visuals.module.css';
 import { Surface, SurfaceHeader } from './surface';
 
 // The CLI binary is `wakaclock`. `set-key --stdin` reads until end of input, so piping
@@ -71,6 +73,7 @@ const SETUP_TABS = [
 ] as const;
 
 function QuickSetup() {
+  const cinema = useCinemaSettings();
   const reduced = useReducedMotion();
   const [tab, setTab] = React.useState<(typeof SETUP_TABS)[number]['id']>('cli');
   const [copied, setCopied] = React.useState(false);
@@ -145,8 +148,11 @@ function QuickSetup() {
                 </Button>
               </div>
               <p className="text-muted-foreground text-xs leading-relaxed">
-                Copy your key first: on macOS <code className="text-foreground">pbpaste</code> pipes
-                it from the clipboard, so it never lands in your shell history. Elsewhere run{' '}
+                {cinema
+                  ? 'On macOS, paste the command into Terminal without running it. Copy the key, then press Enter in Terminal. '
+                  : 'Copy your key first: on macOS '}{' '}
+                <code className="text-foreground">pbpaste</code> pipes it from the clipboard, so it
+                never lands in your shell history. Elsewhere run{' '}
                 <code className="text-foreground">wakaclock config set-key --stdin</code>, paste the
                 key, then press Ctrl+D.
               </p>
@@ -177,6 +183,7 @@ function QuickSetup() {
 }
 
 export function ApiKeyPanel() {
+  const cinema = useCinemaSettings();
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const [plaintextKey, setPlaintextKey] = React.useState<{ userId: string; value: string } | null>(
     null
@@ -248,7 +255,7 @@ export function ApiKeyPanel() {
   }
 
   return (
-    <Surface>
+    <Surface className={cinema ? visual.panel : undefined}>
       <SurfaceHeader
         actions={
           <>
@@ -307,7 +314,11 @@ export function ApiKeyPanel() {
             </AlertDialog>
           </>
         }
-        description="Proven by your login, not a query param anyone could set."
+        description={
+          cinema
+            ? 'Generate a key for your tools. Store it securely before leaving this page.'
+            : 'Proven by your login, not a query param anyone could set.'
+        }
         icon={KeyRoundIcon}
         title="Your key"
       />
@@ -333,8 +344,9 @@ export function ApiKeyPanel() {
           )}
         </AnimatePresence>
 
-        {shownKey ? (
+        {shownKey && (
           <div className="space-y-2">
+            {cinema && <KeyVisibility revealed={revealed} />}
             <div
               className={cn(
                 styles.keySlot,
@@ -378,7 +390,11 @@ export function ApiKeyPanel() {
               clipboard.
             </p>
           </div>
-        ) : (
+        )}
+        {!shownKey && cinema && !currentKeyQuery.isLoading && (
+          <KeyHelp failed={currentKeyQuery.isError} />
+        )}
+        {!shownKey && (!cinema || currentKeyQuery.isLoading) && (
           <div className="bg-muted/30 flex items-center gap-4 rounded-xl border border-dashed p-5">
             <span className="bg-background grid size-11 shrink-0 place-items-center rounded-xl border shadow-sm">
               <KeyRoundIcon className="text-muted-foreground size-5" />

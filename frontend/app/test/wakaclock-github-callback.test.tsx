@@ -2,13 +2,18 @@ import * as React from 'react';
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import GithubCallbackPage from '@/app/dashboard/(auth)/wakaclock/teams/github/callback/page';
-const state = vi.hoisted(() => ({ user: 'member-a' as null | string, finish: vi.fn() }));
+const state = vi.hoisted(() => ({
+  hydrated: true,
+  user: 'member-a' as null | string,
+  finish: vi.fn(),
+}));
 vi.mock('@/lib/wakaclock/github-endpoints', () => ({ finishGithubAuthorization: state.finish }));
 vi.mock('@/lib/wakaclock/user-store', () => ({
-  useWakaclockUserStore: (selector: (s: { userId: null | string }) => unknown) =>
-    selector({ userId: state.user }),
+  useWakaclockUserStore: (selector: (s: { hydrated: boolean; userId: null | string }) => unknown) =>
+    selector({ hydrated: state.hydrated, userId: state.user }),
 }));
 beforeEach(() => {
+  state.hydrated = true;
   state.user = 'member-a';
   window.history.replaceState(
     null,
@@ -81,4 +86,18 @@ it('reports a failed verification, and ignores one that lands after leaving the 
     reject(new Error('late'));
   });
   expect(screen.queryByText(/Authorization could not be verified/)).not.toBeInTheDocument();
+});
+
+it('consumes the callback once after restoring a saved session remounts the page', async () => {
+  state.hydrated = false;
+  state.user = null;
+  state.finish.mockResolvedValue({ login: 'verified' });
+  const view = render(<GithubCallbackPage key="initial" />);
+  expect(state.finish).not.toHaveBeenCalled();
+  state.hydrated = true;
+  state.user = 'member-a';
+  view.rerender(<GithubCallbackPage key="restored" />);
+  expect(await screen.findByText(/GitHub identity verified/)).toBeVisible();
+  expect(state.finish).toHaveBeenCalledExactlyOnceWith('one-use', 'private-code');
+  expect(window.location.search).toBe('');
 });

@@ -42,6 +42,8 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import type { ProjectRuleItem } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { Split, useCinemaSettings } from './settings-visuals';
+import visual from './settings-visuals.module.css';
 import { Surface, SurfaceHeader } from './surface';
 
 function isValidRegex(pattern: string) {
@@ -146,6 +148,7 @@ function RuleFormDialog({
 }
 
 export function ProjectRulesPanel() {
+  const cinema = useCinemaSettings();
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const queryClient = useQueryClient();
 
@@ -166,10 +169,10 @@ export function ProjectRulesPanel() {
 
   const rules = data?.data ?? [];
   const activeCount = rules.filter((rule) => rule.is_active).length;
-  const reduced = useReducedMotion();
+  const reduced = useReducedMotion() || cinema;
 
   return (
-    <Surface>
+    <Surface className={cinema ? visual.panel : undefined}>
       <SurfaceHeader
         actions={
           <RuleFormDialog
@@ -194,7 +197,15 @@ export function ProjectRulesPanel() {
           isEmpty={!isLoading && !error && rules.length === 0}
           isLoading={isLoading}
         >
-          <ul className="flex flex-col gap-1.5">
+          {cinema && rules.length > 0 && (
+            <Split
+              first={activeCount}
+              labels={['Active', 'Inactive']}
+              second={rules.length - activeCount}
+              title="Rule status"
+            />
+          )}
+          <ul className={cn('flex flex-col gap-1.5', cinema && visual.rules)}>
             <AnimatePresence initial={false}>
               {rules.map((rule, index) => (
                 <motion.li

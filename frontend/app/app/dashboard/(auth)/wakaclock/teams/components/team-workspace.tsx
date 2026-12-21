@@ -103,7 +103,7 @@ function WeekPicker({
 
 function WelcomeCard() {
   return (
-    <Tilt3D>
+    <TeamSurface>
       <Card className="items-center gap-2 px-6 py-10 text-center">
         <p className="font-display text-2xl font-semibold tracking-tight">
           Bring your team together
@@ -113,7 +113,7 @@ function WelcomeCard() {
           built only from what each member chooses to share.
         </p>
       </Card>
-    </Tilt3D>
+    </TeamSurface>
   );
 }
 
@@ -293,9 +293,9 @@ export function TeamsWorkspace() {
     content = (
       <>
         {!current && <WelcomeCard />}
-        <Tilt3D key={`create:${userId}`}>
+        <TeamSurface key={`create:${userId}`}>
           <TeamOrganizationCreatePanel sessionToken={sessionToken} userId={userId} />
-        </Tilt3D>
+        </TeamSurface>
       </>
     );
   } else {

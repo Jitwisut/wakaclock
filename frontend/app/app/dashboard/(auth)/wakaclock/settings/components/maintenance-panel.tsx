@@ -43,9 +43,12 @@ import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import styles from '../settings.module.css';
 
+import { ImportResult, RangeResult, useCinemaSettings } from './settings-visuals';
+import visual from './settings-visuals.module.css';
 import { Surface, SurfaceHeader } from './surface';
 
 function ReprocessCard() {
+  const cinema = useCinemaSettings();
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const [start, setStart] = React.useState(daysAgoDateString(6));
   const [end, setEnd] = React.useState(todayDateString());
@@ -54,6 +57,18 @@ function ReprocessCard() {
   const mutation = useMutation({
     mutationFn: () => reprocess(start, end, false),
     onSuccess: (res) => {
+      if (
+        cinema &&
+        (res.status !== 'ok' ||
+          res.data?.dry_run !== false ||
+          !Number.isSafeInteger(res.data.reprocessed_heartbeats))
+      ) {
+        setConfirmText('');
+        toast.info(
+          res.status === 'accepted' ? 'Reprocess request accepted' : 'Reprocess result unconfirmed'
+        );
+        return;
+      }
       toast.success(`Reprocessed ${res.data.reprocessed_heartbeats} heartbeats`);
       setConfirmText('');
     },
@@ -62,6 +77,18 @@ function ReprocessCard() {
   const previewMutation = useMutation({
     mutationFn: () => reprocess(start, end),
     onSuccess: (res) => {
+      if (
+        cinema &&
+        (res.status !== 'ok' ||
+          res.data?.dry_run !== true ||
+          !Number.isSafeInteger(res.data.resolved_heartbeats) ||
+          !Number.isSafeInteger(res.data.unresolved_heartbeats))
+      ) {
+        toast.info(
+          res.status === 'accepted' ? 'Preview request accepted' : 'Preview result unconfirmed'
+        );
+        return;
+      }
       toast.info(
         `Preview: ${res.data.resolved_heartbeats} resolved, ${res.data.unresolved_heartbeats} unresolved`
       );
@@ -70,14 +97,19 @@ function ReprocessCard() {
   });
 
   return (
-    <Surface className="flex flex-col overflow-hidden">
+    <Surface className={cn('flex flex-col overflow-hidden', cinema && visual.panel)}>
       <SurfaceHeader
         description="Preview is read-only. Applying the confirmed range backfills project IDs, rebuilds projections, and records an audit entry."
         icon={DatabaseIcon}
         title="Reprocess"
       />
       <div className="flex flex-1 flex-col gap-4 px-5 pb-5 sm:px-6">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2">
+        <div
+          className={cn(
+            'grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2',
+            cinema && visual.dates
+          )}
+        >
           <div className="space-y-1.5">
             <Label>Start</Label>
             <DatePickerButton onChange={setStart} value={start} />
@@ -97,6 +129,17 @@ function ReprocessCard() {
           <ScanSearchIcon className="size-3.5" />
           {previewMutation.isPending ? 'Preparing preview…' : 'Preview range'}
         </Button>
+        {cinema &&
+          previewMutation.isSuccess &&
+          previewMutation.submittedAt > mutation.submittedAt && (
+            <RangeResult
+              end={end}
+              preview
+              result={previewMutation.data}
+              start={start}
+              userId={userId}
+            />
+          )}
       </div>
       <div
         className={cn(
@@ -108,6 +151,15 @@ function ReprocessCard() {
           <ShieldAlertIcon aria-hidden="true" className="size-4" />
           Rebuilds aggregates for the range
         </p>
+        {cinema && mutation.isSuccess && mutation.submittedAt >= previewMutation.submittedAt && (
+          <RangeResult
+            end={end}
+            preview={false}
+            result={mutation.data}
+            start={start}
+            userId={userId}
+          />
+        )}
         <AlertDialog onOpenChange={(open) => !open && setConfirmText('')}>
           <AlertDialogTrigger asChild>
             <Button className="rounded-full" disabled={!userId} variant="destructive">
@@ -146,6 +198,7 @@ function ReprocessCard() {
 }
 
 function ImportCard() {
+  const cinema = useCinemaSettings();
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const [file, setFile] = React.useState<File | null>(null);
   const [dragging, setDragging] = React.useState(false);
@@ -158,6 +211,15 @@ function ImportCard() {
       return importWakaTime(userId, await file.text());
     },
     onSuccess: (res) => {
+      if (
+        cinema &&
+        (res.status !== 'ok' ||
+          !Number.isSafeInteger(res.data?.imported_heartbeats) ||
+          !Number.isSafeInteger(res.data?.skipped_heartbeats))
+      ) {
+        toast.info('Import result unconfirmed');
+        return;
+      }
       toast.success(
         `Imported ${res.data.imported_heartbeats} (skipped ${res.data.skipped_heartbeats})`
       );
@@ -170,9 +232,11 @@ function ImportCard() {
   }
 
   return (
-    <Surface className="flex flex-col">
+    <Surface className={cn('flex flex-col', cinema && visual.panel)}>
       <SurfaceHeader
-        description="POST /import/wakatime"
+        description={
+          cinema ? 'Import a small JSON export from your device.' : 'POST /import/wakatime'
+        }
         icon={UploadIcon}
         title="Import WakaTime data dump"
       />
@@ -250,6 +314,7 @@ function ImportCard() {
           <UploadIcon className="size-3.5" />
           {mutation.isPending ? 'Importing…' : 'Import'}
         </Button>
+        {cinema && mutation.isSuccess && <ImportResult result={mutation.data} userId={userId} />}
       </div>
     </Surface>
   );
@@ -282,8 +347,10 @@ function DatePickerButton({
 }
 
 export function MaintenancePanel() {
+  const cinema = useCinemaSettings();
+  const userId = useWakaclockUserStore((s) => s.userId);
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" key={cinema ? userId : null}>
       <ReprocessCard />
       <ImportCard />
     </div>
