@@ -2,8 +2,6 @@
 
 import * as React from 'react';
 
-import { BanIcon } from 'lucide-react';
-
 import { useThemeConfig } from '@/components/active-theme';
 import { Label } from '@/components/ui/label';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -64,7 +62,7 @@ const ThemeScaleSelector = React.forwardRef<HTMLDivElement, ThemeScaleSelectorPr
     const labelId = React.useId();
 
     const label = labels?.label ?? 'Scale:';
-    const none = labels?.none ?? 'None';
+    const none = labels?.none ?? 'Default';
     const xs = labels?.xs ?? 'Extra small';
     const lg = labels?.lg ?? 'Large';
 
@@ -97,7 +95,7 @@ const ThemeScaleSelector = React.forwardRef<HTMLDivElement, ThemeScaleSelectorPr
               value="none"
               variant="outline"
             >
-              <BanIcon />
+              {none}
             </ToggleGroupItem>
             <ToggleGroupItem
               aria-label={xs}

@@ -463,8 +463,192 @@ body {
     transition: transform var(--motion-panel) var(--ease-emphasized);
   }
 
+  /* Static highlights keep neighboring placeholders from pulsing out of sync. */
   & [data-slot='skeleton'] {
+    animation: none;
+    background: linear-gradient(
+      115deg,
+      var(--muted),
+      color-mix(in oklab, var(--foreground) 5%, var(--muted)),
+      var(--muted)
+    );
+    box-shadow:
+      inset 0 1px 2px #0002,
+      0 1px #ffffff0d;
+  }
+
+  & [data-slot='skeleton'][data-loading-panel] {
+    --placeholder: color-mix(in oklab, var(--foreground) 8%, var(--card));
+    border-radius: 0.85rem;
+    background:
+      linear-gradient(var(--placeholder) 0 0) 1.25rem 18% / 30% min(13%, 0.85rem),
+      linear-gradient(var(--placeholder) 0 0) 1.25rem 51% / 52% min(10%, 0.65rem),
+      linear-gradient(var(--placeholder) 0 0) 1.25rem 78% / 38% min(10%, 0.65rem),
+      linear-gradient(130deg, color-mix(in oklab, var(--primary) 4%, var(--card)), var(--card));
+    background-repeat: no-repeat;
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      inset 0 2px #ffffff14,
+      0 3px #0001;
+  }
+
+  & [data-slot='toggle-group']:has(+ button svg.lucide-calendar) {
+    padding: 3px;
+    border-radius: 0.7rem;
     background: var(--muted);
+    box-shadow: inset 0 2px 3px #0002;
+    & button {
+      border: none;
+      border-radius: 0.5rem;
+      min-height: 2rem;
+    }
+    & button[aria-checked='true'] {
+      color: var(--primary-foreground);
+      background: linear-gradient(#fff2, transparent), var(--primary);
+      box-shadow:
+        0 2px #0003,
+        inset 0 1px #fff3;
+    }
+  }
+
+  & button[aria-haspopup='dialog']:has(svg.lucide-calendar) {
+    min-height: 2.35rem;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    box-shadow:
+      inset 0 1px #fff1,
+      0 2px #0002;
+    & svg {
+      color: var(--primary);
+    }
+    &[data-state='open'] {
+      border-color: var(--primary);
+    }
+  }
+
+  & [data-slot='popover-content']:has([data-slot='calendar']) {
+    max-width: calc(100vw - 1rem);
+    max-height: min(90dvh, var(--radix-popover-content-available-height));
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: 1rem;
+    border-color: color-mix(in oklab, var(--primary) 18%, var(--border));
+    background: linear-gradient(
+      145deg,
+      color-mix(in oklab, var(--primary) 5%, var(--popover)),
+      var(--popover) 55%
+    );
+    box-shadow:
+      inset 0 2px #ffffff12,
+      0 4px #0002,
+      0 16px 42px #0003;
+    animation: none;
+  }
+
+  & [data-slot='calendar'] {
+    --cell: clamp(2rem, 11vw, 2.5rem);
+    font-variant-numeric: tabular-nums;
+    & > div {
+      /* The shared calendar sets a fixed width for each month inline. */
+      width: max-content !important;
+      max-width: 100%;
+    }
+    & div:has(> [data-slot='calendar-nav']) {
+      gap: 1rem;
+    }
+    & [data-slot='calendar-nav'] {
+      position: absolute;
+      inset: 0 0 auto;
+      z-index: 1;
+      pointer-events: none;
+      & button {
+        pointer-events: auto;
+        width: 2.2rem;
+        height: 2.2rem;
+        border-radius: 0.6rem;
+        background: var(--card);
+        box-shadow:
+          inset 0 1px #fff1,
+          0 2px #0002;
+      }
+    }
+    & div:has(> [data-slot='calendar-caption']) {
+      height: 2.2rem;
+    }
+    & [data-slot='calendar-caption'] {
+      height: 2.2rem;
+      font-weight: 600;
+    }
+    & [data-slot='calendar-month-grid'] {
+      margin-top: 0.65rem;
+      & th {
+        width: var(--cell);
+        font-size: 0.78rem;
+      }
+      & tbody tr {
+        margin-top: 0.25rem;
+      }
+      & td,
+      & td button {
+        width: var(--cell);
+        height: var(--cell);
+      }
+      & td button {
+        border-radius: 0.6rem;
+      }
+      & td[data-today] button {
+        outline: 1px solid var(--primary);
+        outline-offset: -3px;
+      }
+      & td[aria-selected='true'] {
+        background: color-mix(in oklab, var(--primary) 15%, var(--card));
+      }
+      & td:is(.day-range-start, .day-range-end) {
+        border-radius: 0.6rem;
+      }
+      & td:is(.day-range-start, .day-range-end) button {
+        background: linear-gradient(#fff2, transparent), var(--primary);
+        color: var(--primary-foreground);
+        font-weight: 650;
+        box-shadow:
+          inset 0 1px #fff4,
+          0 2px #0003;
+      }
+      & td button:focus-visible {
+        outline: 2px solid var(--foreground);
+        outline-offset: -2px;
+      }
+    }
+    & [data-slot='calendar-year-grid'] {
+      min-width: calc(7 * var(--cell));
+    }
+    @media (max-width: 660px) {
+      & div:has(> [data-slot='calendar-nav']) {
+        flex-direction: column;
+        gap: 0;
+      }
+      & [data-slot='calendar-nav'] {
+        position: sticky;
+        top: 0;
+        height: 0;
+        z-index: 3;
+      }
+      & div:has(> [data-slot='calendar-caption']) {
+        position: sticky;
+        top: 0;
+        margin-inline: 0;
+        padding-inline: 2.45rem;
+        background: var(--popover);
+        z-index: 2;
+      }
+      & div:has(> [data-slot='calendar-month-grid']) + div {
+        margin-top: 0.85rem;
+      }
+      & td button {
+        scroll-margin-top: 2.7rem;
+      }
+    }
   }
 
   & [data-slot='alert'] {

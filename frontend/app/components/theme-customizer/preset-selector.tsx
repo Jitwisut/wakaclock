@@ -13,6 +13,8 @@ import {
 } from '@/components/ui/select';
 import { type ThemePreset, THEMES } from '@/lib/themes';
 
+import styles from './customizer.module.css';
+
 /** Labels configuration for PresetSelector component */
 export type PresetSelectorLabels = {
   /** Main label for the selector */
@@ -89,16 +91,16 @@ const PresetSelector = React.forwardRef<HTMLDivElement, PresetSelectorProps>(
           >
             <SelectValue placeholder={placeholder} />
           </SelectTrigger>
-          <SelectContent align="end" data-testid="preset-selector-content">
+          <SelectContent
+            align="end"
+            className={styles.choices}
+            data-testid="preset-selector-content"
+          >
             {THEMES.map((themeItem) => (
               <SelectItem key={themeItem.name} value={themeItem.value}>
-                <div className="flex shrink-0 gap-1">
+                <div aria-hidden className={styles.swatch}>
                   {themeItem.colors.map((color) => (
-                    <span
-                      className="size-2 rounded-full"
-                      key={color}
-                      style={{ backgroundColor: color }}
-                    />
+                    <span key={color} style={{ backgroundColor: color }} />
                   ))}
                 </div>
                 {themeItem.name}

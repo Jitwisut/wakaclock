@@ -2,18 +2,17 @@
 
 import * as React from 'react';
 
-import { Settings } from 'lucide-react';
+import { Palette, Settings } from 'lucide-react';
 
+import { useThemeConfig } from '@/components/active-theme';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { THEMES } from '@/lib/themes';
 
 import { ColorModeSelector, type ColorModeSelectorLabels } from './color-mode-selector';
 import { ContentLayoutSelector, type ContentLayoutSelectorLabels } from './content-layout-selector';
+import styles from './customizer.module.css';
 import { PresetSelector } from './preset-selector';
 import { ThemeRadiusSelector } from './radius-selector';
 import { ResetThemeButton } from './reset-theme';
@@ -51,8 +50,35 @@ export type ThemeCustomizerPanelProps = {
   testId?: string;
 };
 
+function ThemePreview() {
+  const { theme } = useThemeConfig();
+  const preset = THEMES.find((item) => item.value === theme.preset);
+  return (
+    <div className={styles.preview} data-testid="theme-preview">
+      <div>
+        <span className={styles.eyebrow}>
+          <Palette aria-hidden size={15} />
+          Appearance
+        </span>
+        <strong>{preset?.name ?? theme.preset}</strong>
+      </div>
+      <div
+        aria-hidden
+        className={styles.sample}
+        data-density={theme.scale}
+        data-layout={theme.contentLayout}
+      >
+        <span />
+        <span />
+        <span />
+        <span />
+      </div>
+    </div>
+  );
+}
+
 /**
- * ThemeCustomizerPanel component - Theme customization dropdown
+ * ThemeCustomizerPanel component - Theme customization popover
  *
  * @description
  * A dropdown panel containing all theme customization controls
@@ -86,33 +112,37 @@ const ThemeCustomizerPanel = React.forwardRef<HTMLDivElement, ThemeCustomizerPan
 
     return (
       <div data-slot="theme-customizer-panel" data-testid={testId} ref={ref}>
-        <DropdownMenu defaultOpen={defaultOpen} onOpenChange={onOpenChange} open={open}>
-          <DropdownMenuTrigger asChild>
+        <Popover defaultOpen={defaultOpen} onOpenChange={onOpenChange} open={open}>
+          <PopoverTrigger asChild>
             <Button
               aria-label={triggerAriaLabel}
               data-testid="theme-customizer-panel-trigger"
               size="icon"
               variant="ghost"
             >
-              <Settings className="animate-tada" />
+              <Settings aria-hidden />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
+          </PopoverTrigger>
+          <PopoverContent
             align={isMobile ? 'center' : 'end'}
-            className="me-4 w-72 p-4 shadow-xl lg:me-0"
+            aria-label={triggerAriaLabel}
+            className={styles.panel}
+            collisionPadding={10}
             data-testid="theme-customizer-panel-menu"
+            sideOffset={8}
           >
-            <div className="grid space-y-4" data-testid="theme-customizer-panel-controls">
+            <ThemePreview />
+            <div className={styles.controls} data-testid="theme-customizer-panel-controls">
               <PresetSelector />
+              <ColorModeSelector labels={labels?.colorModeSelector} />
               <ThemeScaleSelector />
               <ThemeRadiusSelector />
-              <ColorModeSelector labels={labels?.colorModeSelector} />
               <ContentLayoutSelector labels={labels?.contentLayoutSelector} />
               <SidebarModeSelector />
             </div>
             <ResetThemeButton />
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </PopoverContent>
+        </Popover>
       </div>
     );
   }

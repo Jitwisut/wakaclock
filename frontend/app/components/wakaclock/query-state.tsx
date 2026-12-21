@@ -37,7 +37,14 @@ export function QueryState({
   children,
 }: QueryStateProps) {
   if (isLoading) {
-    return <Skeleton className={skeletonClassName} />;
+    return (
+      <Skeleton
+        aria-label="Loading"
+        className={skeletonClassName}
+        data-loading-panel=""
+        role="status"
+      />
+    );
   }
 
   if (error) {
