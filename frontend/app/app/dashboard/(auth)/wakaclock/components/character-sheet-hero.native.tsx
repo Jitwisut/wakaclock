@@ -4,7 +4,6 @@ import * as React from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, CheckCircle2Icon, HeartPulseIcon } from 'lucide-react';
-import { motion } from 'motion/react';
 import Link from 'next/link';
 
 import { Skeleton } from '@/components/ui/skeleton';
@@ -18,6 +17,8 @@ import { DAILY_QUEST_GOAL_SECONDS } from '@/lib/wakaclock/rpg';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import { AnimatedDuration } from './overview-motion';
+import { TimeBar } from './overview-time-visuals';
+import styles from './overview-time-visuals.module.css';
 
 const RING_RADIUS = 84;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -54,28 +55,26 @@ function GoalOrb({ isLoading, todaySeconds }: { isLoading: boolean; todaySeconds
       data-slot="quest-widget"
     >
       <div className="relative size-36">
-        <svg aria-hidden className="size-full" viewBox="0 0 200 200">
+        <svg aria-hidden className={cn('size-full', styles.orb)} viewBox="0 0 200 200">
           <circle
             className="stroke-border"
             cx="100"
             cy="100"
             fill="none"
             r={RING_RADIUS}
-            strokeWidth="5"
+            strokeWidth="18"
           />
-          <motion.circle
-            animate={{ strokeDashoffset: RING_CIRCUMFERENCE * (1 - (isLoading ? 0 : progress)) }}
+          <circle
             className="stroke-primary"
             cx="100"
             cy="100"
             fill="none"
-            initial={{ strokeDashoffset: RING_CIRCUMFERENCE }}
             r={RING_RADIUS}
             strokeDasharray={RING_CIRCUMFERENCE}
+            strokeDashoffset={RING_CIRCUMFERENCE * (1 - (isLoading ? 0 : progress))}
             strokeLinecap="butt"
-            strokeWidth="5"
+            strokeWidth="18"
             transform="rotate(-90 100 100)"
-            transition={{ duration: 1.2, ease: [0.2, 0, 0, 1] }}
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -149,6 +148,8 @@ export function CharacterSheetHero() {
   const headlineSeconds =
     statusBar.data?.wakatime_compatible_seconds ?? statusBar.data?.total_seconds;
   const todaySeconds = headlineSeconds ?? 0;
+  const activeSeconds = statusBar.data?.active_seconds ?? 0;
+  const peak = Math.max(todaySeconds, activeSeconds);
 
   return (
     <div className="grid grid-cols-1 border-y sm:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
@@ -193,11 +194,17 @@ export function CharacterSheetHero() {
             </strong>{' '}
             heartbeats
           </span>
-          <span className="border-l pl-4">WakaTime-compatible</span>
+          <div className="w-full max-w-md">
+            <span>WakaTime-compatible</span>
+            {activeAvailable && headlineSeconds !== undefined && (
+              <TimeBar blue max={peak} value={todaySeconds} />
+            )}
+          </div>
           {activeAvailable && (
-            <span className="border-l pl-4">
-              Active {formatDurationShort(statusBar.data?.active_seconds ?? 0)}
-            </span>
+            <div className="w-full max-w-md">
+              Active {formatDurationShort(activeSeconds)}
+              {headlineSeconds !== undefined && <TimeBar max={peak} value={activeSeconds} />}
+            </div>
           )}
         </div>
         <div className="mt-auto flex flex-col items-start gap-4 border-t pt-4">

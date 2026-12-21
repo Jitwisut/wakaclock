@@ -269,3 +269,236 @@
 :global([data-theme-preset='cinema']) .strip span {
   border-radius: 2px 2px 0 0;
 }
+
+.universe {
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+}
+.below > *,
+.controls > * {
+  min-width: 0;
+}
+.controls,
+.card {
+  background: linear-gradient(
+    115deg,
+    color-mix(in oklab, var(--primary) 5%, var(--card)),
+    var(--card) 60%
+  );
+}
+.caption,
+.summaryHead,
+.transport {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.caption,
+.summaryHead {
+  justify-content: space-between;
+  font-size: 0.875rem;
+}
+.caption span,
+.key {
+  font-size: 0.8rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.timeline {
+  position: relative;
+  overflow: hidden;
+  background: var(--muted);
+  box-shadow: inset 0 2px #0002;
+}
+.strip {
+  height: 3.2rem;
+}
+.strip span,
+.track i {
+  box-shadow:
+    inset 0 2px #fff4,
+    inset 0 -3px #0003;
+}
+.cursor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.cursor::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: -2px;
+  width: 4px;
+  background: white;
+  box-shadow:
+    0 0 0 1px #111,
+    0 0 5px #000;
+}
+.scrub {
+  height: 1.6rem;
+}
+.scrub:disabled {
+  cursor: default;
+}
+.zoom button,
+.row button,
+.group button,
+.summaryHead button,
+.table button {
+  min-height: 2.55rem;
+  min-width: 2.55rem;
+  cursor: pointer;
+}
+.row button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.zoom button {
+  font-size: 1.25rem;
+}
+.transport {
+  gap: 0.35rem;
+}
+.transport button {
+  padding-inline: 0.7rem;
+  box-shadow:
+    inset 0 2px #fff2,
+    inset 0 -3px #0002;
+}
+.transport button:nth-child(2) {
+  min-width: 6.25rem;
+}
+.group {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+  margin-top: 0.2rem;
+}
+.group button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.group button[aria-pressed='false'] .dot {
+  background: transparent !important;
+  border: 1px solid currentColor;
+}
+.summaryHead {
+  margin-block: 0.75rem;
+}
+.summaryHead button {
+  border: 1px solid var(--border);
+  padding: 0.4rem 0.7rem;
+  background: var(--card);
+  font-size: 0.8rem;
+}
+.summaryHead button:hover,
+.table button:hover {
+  text-decoration: underline;
+}
+.track {
+  display: block;
+  width: 100%;
+  height: 0.6rem;
+  margin-top: 0.25rem;
+  background: var(--muted);
+  box-shadow: inset 0 2px #0002;
+}
+.track i {
+  display: block;
+  height: 100%;
+}
+.table td {
+  padding-block: 0.6rem;
+}
+.table td:nth-child(2),
+.table td:nth-child(3) {
+  width: 30%;
+}
+.table td button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.recent {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem 2rem;
+  margin-top: 1rem;
+  list-style: none;
+  padding: 0;
+}
+.recent li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.recent em {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  font-style: normal;
+  color: var(--muted-foreground);
+}
+.recent .track {
+  grid-column: 1/-1;
+  margin: 0;
+}
+@container (max-width:48rem) {
+  .below {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .date {
+    font-size: 1.15rem;
+  }
+  .hudRight {
+    max-width: 43%;
+    font-size: 0.68rem;
+    right: 0.65rem;
+  }
+  .hudLeft {
+    max-width: 48%;
+    left: 0.65rem;
+  }
+}
+@container (max-width:32rem) {
+  .strip {
+    gap: 0;
+  }
+  .controls,
+  .card {
+    padding: 0.8rem;
+  }
+  .row {
+    gap: 0.55rem;
+  }
+  .group .key {
+    width: 100%;
+  }
+  .group button {
+    padding-inline: 0.45rem;
+  }
+  .sky {
+    aspect-ratio: 4/5;
+    min-height: 0;
+  }
+  .table td,
+  .table th {
+    padding-right: 0.45rem;
+  }
+  .table td {
+    font-size: 0.8rem;
+  }
+  .table th {
+    font-size: 0.7rem;
+  }
+  .date {
+    font-size: 1rem;
+  }
+  .hudRight strong {
+    font-size: 1.1rem;
+  }
+}

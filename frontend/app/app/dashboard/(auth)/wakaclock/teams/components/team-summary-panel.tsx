@@ -16,6 +16,8 @@ import type { TeamSummaryQuery } from '@/lib/wakaclock/team-summary-types';
 import { closedWeeks } from '@/lib/wakaclock/team-weeks';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TeamMix } from './team-visuals';
+
 const observedCostLabels: Record<string, string> = {
   observed_average_merged_pr_cost: 'Average cost for fully priced received usage',
   fully_priced_observed_prs: 'PRs used for the observed average',
@@ -112,6 +114,12 @@ function SummaryResult({ org, query }: { org: string; query: TeamSummaryQuery })
               to one micro-USD; numerator and PR count preserve the exact ratio.
             </p>
           )}
+          <TeamMix
+            group={(cell) => (cell.value == null ? 'missing' : 'reported')}
+            items={cells}
+            labels={{ reported: 'With value', missing: 'Unavailable' }}
+            title="Weekly metrics"
+          />
           <div className="overflow-auto">
             <table>
               <caption>Admitted weekly metrics; unavailable values are not zero</caption>

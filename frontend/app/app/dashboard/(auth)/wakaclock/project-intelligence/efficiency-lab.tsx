@@ -16,6 +16,8 @@ import type { ReceiptAssessment, RetentionReport } from '@/lib/wakaclock/project
 import { getWorkSession, sessionKeys } from '@/lib/wakaclock/work-sessions';
 import type { SessionSummary, WorkSessionReceipt } from '@/lib/wakaclock/work-sessions';
 
+import { CohortBars, useCinema } from './mission-visuals';
+
 const COHORT_LIMIT = 6;
 const cost = new Intl.NumberFormat(undefined, {
   currency: 'USD',
@@ -170,6 +172,7 @@ export function EfficiencyLab({
   receipts: SessionSummary[];
   userId: string;
 }) {
+  const cinema = useCinema();
   const [left, setLeft] = useState<Cohort>({ name: '', selected: [] });
   const [right, setRight] = useState<Cohort>({ name: '', selected: [] });
   const active = new Set(receipts.map(({ id }) => id));
@@ -303,56 +306,61 @@ export function EfficiencyLab({
             {cohorts.map(({ ids, key, stats, title }) => (
               <section className="space-y-2 rounded-md border p-3" key={key}>
                 <h2 className="font-medium">{title}</h2>
-                <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 text-sm">
-                  <dt>Sample size</dt>
-                  <dd>{ids.length} sessions</dd>
-                  <dt>Reported completed outcomes</dt>
-                  <dd>
-                    {stats.eligible ? `${stats.completed} / ${stats.eligible}` : 'Unavailable'}
-                  </dd>
-                  <dt>Observed cost estimate</dt>
-                  <dd>
-                    {stats.estimate === null
-                      ? 'Unavailable'
-                      : cost.format(stats.estimate / 1_000_000)}
-                  </dd>
-                  <dt>Events with estimated cost</dt>
-                  <dd>
-                    {stats.priced} / {stats.received}
-                  </dd>
-                  <dt>Reported input tokens</dt>
-                  <dd>{stats.input?.toLocaleString() ?? 'Unavailable'}</dd>
-                  <dt>Reported output tokens</dt>
-                  <dd>{stats.output?.toLocaleString() ?? 'Unavailable'}</dd>
-                  <dt>Owner-confirmed intervention</dt>
-                  <dd>
-                    {stats.intervention.known
-                      ? `${stats.intervention.yes} / ${stats.intervention.known}`
-                      : 'Unknown'}
-                  </dd>
-                  <dt>Owner-confirmed rework</dt>
-                  <dd>
-                    {stats.rework.known ? `${stats.rework.yes} / ${stats.rework.known}` : 'Unknown'}
-                  </dd>
-                  {(
-                    [
-                      [7, stats.day7],
-                      [30, stats.day30],
-                    ] as const
-                  ).map(([day, period]) => (
-                    <div className="col-span-2 grid grid-cols-subgrid" key={day}>
-                      <dt>Retained change blocks at day {day}</dt>
-                      <dd>
-                        {period.observed
-                          ? `${period.retained} / ${period.retained + period.changed} classified · ${period.unknown} unknown · ${period.observed} sessions`
-                          : 'No observations'}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-                <p className="text-muted-foreground text-sm">
-                  Pricing versions {stats.pricing.join(', ') || 'unavailable'}
-                </p>
+                {cinema && <CohortBars stats={stats} />}
+                <ComparisonDetails cinema={cinema}>
+                  <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 text-sm">
+                    <dt>Sample size</dt>
+                    <dd>{ids.length} sessions</dd>
+                    <dt>Reported completed outcomes</dt>
+                    <dd>
+                      {stats.eligible ? `${stats.completed} / ${stats.eligible}` : 'Unavailable'}
+                    </dd>
+                    <dt>Observed cost estimate</dt>
+                    <dd>
+                      {stats.estimate === null
+                        ? 'Unavailable'
+                        : cost.format(stats.estimate / 1_000_000)}
+                    </dd>
+                    <dt>Events with estimated cost</dt>
+                    <dd>
+                      {stats.priced} / {stats.received}
+                    </dd>
+                    <dt>Reported input tokens</dt>
+                    <dd>{stats.input?.toLocaleString() ?? 'Unavailable'}</dd>
+                    <dt>Reported output tokens</dt>
+                    <dd>{stats.output?.toLocaleString() ?? 'Unavailable'}</dd>
+                    <dt>Owner-confirmed intervention</dt>
+                    <dd>
+                      {stats.intervention.known
+                        ? `${stats.intervention.yes} / ${stats.intervention.known}`
+                        : 'Unknown'}
+                    </dd>
+                    <dt>Owner-confirmed rework</dt>
+                    <dd>
+                      {stats.rework.known
+                        ? `${stats.rework.yes} / ${stats.rework.known}`
+                        : 'Unknown'}
+                    </dd>
+                    {(
+                      [
+                        [7, stats.day7],
+                        [30, stats.day30],
+                      ] as const
+                    ).map(([day, period]) => (
+                      <div className="col-span-2 grid grid-cols-subgrid" key={day}>
+                        <dt>Retained change blocks at day {day}</dt>
+                        <dd>
+                          {period.observed
+                            ? `${period.retained} / ${period.retained + period.changed} classified · ${period.unknown} unknown · ${period.observed} sessions`
+                            : 'No observations'}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="text-muted-foreground text-sm">
+                    Pricing versions {stats.pricing.join(', ') || 'unavailable'}
+                  </p>
+                </ComparisonDetails>
                 {!annotationProject && (
                   <p className="text-muted-foreground text-sm">
                     Select a project to include receipt assessments and observations.
@@ -373,6 +381,16 @@ export function EfficiencyLab({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function ComparisonDetails({ children, cinema }: { children: React.ReactNode; cinema: boolean }) {
+  if (!cinema) return children;
+  return (
+    <details>
+      <summary>Show all metrics</summary>
+      {children}
+    </details>
   );
 }
 

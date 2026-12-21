@@ -27,6 +27,9 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import type { Leaderboard } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { BoardMembers } from './leaderboard-visuals';
+import styles from './leaderboard-visuals.module.css';
+
 /** Mirrors the validation in services/leaderboards.rs. */
 const METRICS = [
   { label: 'All coding time', value: 'time' },
@@ -89,34 +92,25 @@ function MemberList({ board, userId }: { board: Leaderboard; userId: string }) {
         isLoading={isLoading}
         skeletonClassName="h-16 w-full"
       >
-        <ul aria-label="Members" className="flex flex-col divide-y rounded-lg border">
-          {data?.map((member) => (
-            <li
-              className="flex items-center justify-between gap-2 py-1 pr-1 pl-3 text-sm"
-              key={member.user_id}
-            >
-              <span className="truncate">{member.username}</span>
-              <Button
-                disabled={remove.isPending}
-                onClick={() => remove.mutate(member.user_id)}
-                size="sm"
-                variant="ghost"
-              >
-                Remove
-              </Button>
-            </li>
-          ))}
-        </ul>
+        {data && (
+          <BoardMembers
+            members={data}
+            onRemove={(id) => remove.mutate(id)}
+            ownerId={board.owner_user_id}
+            removing={remove.isPending}
+            viewerId={userId}
+          />
+        )}
       </QueryState>
 
       <form
-        className="flex flex-wrap items-end gap-2"
+        className={styles.add}
         onSubmit={(event) => {
           event.preventDefault();
           if (memberId.trim()) add.mutate();
         }}
       >
-        <div className="grid flex-1 gap-1.5">
+        <div className="grid min-w-0 flex-1 gap-1.5">
           <Label className="text-xs" htmlFor={`member-${board.id}`}>
             Add by user id
           </Label>
@@ -152,7 +146,7 @@ function LeaderboardForm({ onCreated }: { onCreated: () => void }) {
   return (
     <form
       aria-labelledby="new-leaderboard-title"
-      className="flex flex-col gap-5"
+      className={styles.form}
       onSubmit={(event) => {
         event.preventDefault();
         mutation.mutate();
@@ -234,6 +228,18 @@ function LeaderboardsPanel() {
 
   return (
     <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <Button
+        className="lg:hidden"
+        onClick={() => {
+          const field = document.querySelector<HTMLSelectElement>('#board-metric');
+          field?.focus({ preventScroll: true });
+          field?.scrollIntoView({ block: 'center' });
+        }}
+        type="button"
+        variant="outline"
+      >
+        Set up a board
+      </Button>
       <section aria-labelledby="leaderboards-list-title" className="flex min-w-0 flex-col gap-3">
         <div className="px-1">
           <h2 className="text-sm font-semibold tracking-tight" id="leaderboards-list-title">
@@ -251,7 +257,7 @@ function LeaderboardsPanel() {
           isEmpty={!isLoading && !error && count === 0}
           isLoading={isLoading}
         >
-          <div className="grid grid-cols-1 gap-5 2xl:grid-cols-2">
+          <div className={styles.boards}>
             {data?.map((board) => (
               <Widget
                 action={
@@ -259,6 +265,7 @@ function LeaderboardsPanel() {
                     {board.visibility}
                   </Badge>
                 }
+                className={styles.card}
                 description={`Created ${formatUnixSeconds(Date.parse(board.created_at) / 1000)}`}
                 key={board.id}
                 title={describe(board)}
@@ -288,7 +295,7 @@ export default function LeaderboardsPage() {
   return (
     <div className="flex flex-col gap-5">
       <WakaclockPageHeader
-        description="Private boards among people who have opted in by joining them."
+        description="View board rankings, find members and manage your boards."
         title="Leaderboards"
       />
       <RequireUser>

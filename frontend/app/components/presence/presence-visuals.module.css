@@ -1,0 +1,131 @@
+.live {
+  display: flex;
+  align-items: center;
+  gap: clamp(1rem, 3vw, 3rem);
+  flex-wrap: wrap;
+}
+.dial {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  position: relative;
+  width: 8rem;
+  aspect-ratio: 1;
+  margin: auto;
+  font-size: 0.72rem;
+  color: var(--pc-muted);
+}
+.dial svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  transform: scaleY(0.88);
+  filter: drop-shadow(0 6px 0 #343765);
+}
+.dial strong {
+  font-size: 1.6rem;
+  line-height: 1.15;
+  color: var(--pc-text);
+}
+.legend {
+  flex: 1 1 16rem;
+  display: grid;
+  gap: 0.5rem;
+}
+.legend > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.legend small {
+  display: block;
+  color: var(--pc-muted);
+  font-weight: 400;
+  margin-left: 1rem;
+  font-size: 0.74rem;
+}
+.legend dd {
+  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+}
+.key {
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-right: 0.4rem;
+  box-shadow:
+    inset 0 2px #fff4,
+    inset 0 -2px #0003;
+}
+.note {
+  color: var(--pc-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.weeks {
+  display: grid;
+  gap: 0.9rem;
+}
+.metric {
+  display: grid;
+  grid-template-columns: minmax(5rem, auto) 1fr;
+  gap: 0.25rem 0.6rem;
+  align-items: center;
+  font-size: 0.85rem;
+}
+.metric > strong {
+  text-align: right;
+}
+.metric > div {
+  grid-column: 1/-1;
+}
+.pair,
+.session {
+  --muted: var(--pc-surface-2);
+}
+.pair > span {
+  height: 0.7rem;
+  margin-top: 0.2rem;
+}
+.session > span {
+  height: 0.75rem;
+  margin: 0.2rem 0;
+}
+.grid [role='cell'] {
+  min-width: 0;
+  min-height: 0.8rem;
+  max-height: 1.45rem;
+  width: 100%;
+  border-radius: 2px;
+}
+.grid [role='cell']:not([data-level='0']) {
+  box-shadow:
+    inset 0 2px #fff3,
+    inset 0 -3px #0004,
+    inset -1px 0 #0002;
+}
+.grid [role='rowheader'],
+.grid [role='columnheader'] {
+  color: var(--pc-muted);
+}
+.grid [role='row'] {
+  grid-template-columns: 26px repeat(24, minmax(0, 1fr));
+}
+@media (max-width: 480px) {
+  .occupancy.occupancy {
+    display: block;
+    white-space: normal;
+    line-height: 1.6;
+    padding: 0.35rem 0.65rem;
+    border-radius: 0.7rem;
+    text-wrap: balance;
+  }
+  .occupancy svg {
+    display: inline;
+    margin-right: 0.35rem;
+  }
+}

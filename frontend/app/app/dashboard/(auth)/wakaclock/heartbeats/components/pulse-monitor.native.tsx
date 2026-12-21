@@ -9,7 +9,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Card } from '@/components/ui/card';
-import { CountAnimation } from '@/components/ui/custom/count-animation';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { WakaclockPageHeader } from '@/components/wakaclock/page-header';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
@@ -18,7 +17,6 @@ import { bucketHeartbeatCounts, type HeartbeatSummary } from '@/lib/wakaclock/he
 import type { HeartbeatItem } from '@/lib/wakaclock/types';
 
 import styles from '../heartbeats.module.css';
-
 
 import { SendHeartbeatDialog } from './send-heartbeat-dialog';
 
@@ -62,10 +60,6 @@ function useNow(enabled: boolean) {
   return now;
 }
 
-function clampY(y: number) {
-  return Math.min(BASE, Math.max(TOP, y));
-}
-
 function tickAlign(hour: number) {
   if (hour === 0) return 'translate-x-0';
   if (hour === 24) return '-translate-x-full';
@@ -77,21 +71,16 @@ function signalLabel(isToday: boolean, isLive: boolean) {
   return isLive ? 'Live signal' : 'Listening';
 }
 
-/** Catmull-Rom through the points, with control points clamped to the plot band. */
+// Horizontal tangents keep the curve between adjacent counts, including quiet intervals.
 type TracePoint = [number, number];
 function smoothPath(points: [TracePoint, ...TracePoint[]]) {
   if (points.length === 1) return `M${points[0][0]},${points[0][1]}`;
   let d = `M${points[0][0].toFixed(1)},${points[0][1].toFixed(1)}`;
   for (let i = 0; i < points.length - 1; i += 1) {
-    const p0 = points[i - 1] ?? points[i];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[i + 2] ?? p2;
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
-    const c1y = clampY(p1[1] + (p2[1] - p0[1]) / 6);
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
-    const c2y = clampY(p2[1] - (p3[1] - p1[1]) / 6);
-    d += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+    const [x, y] = points[i];
+    const [nextX, nextY] = points[i + 1];
+    const mid = ((x + nextX) / 2).toFixed(1);
+    d += ` C${mid},${y.toFixed(1)} ${mid},${nextY.toFixed(1)} ${nextX.toFixed(1)},${nextY.toFixed(1)}`;
   }
   return d;
 }
@@ -100,9 +89,15 @@ interface PulseTraceProps {
   beat: number;
   buckets: number[];
   nowMinute: null | number;
+  partial: boolean;
 }
 
-function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
+const PulseTrace = React.memo(function DensityTrace({
+  buckets,
+  nowMinute,
+  beat,
+  partial,
+}: PulseTraceProps) {
   const reduced = useReducedMotion();
   const [hover, setHover] = React.useState<null | number>(null);
   const n = buckets.length;
@@ -110,7 +105,7 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
   const lastIndex =
     nowMinute === null ? n - 1 : Math.min(n - 1, Math.floor(nowMinute / BUCKET_MINUTES));
 
-  const { area, line, tip } = React.useMemo(() => {
+  const { area, line, tip, bands } = React.useMemo(() => {
     // Five-minute daily buckets and the current clock always include bucket zero.
     // Carry that invariant in the type instead of rendering an impossible empty trace.
     const points: [TracePoint, ...TracePoint[]] = [
@@ -121,10 +116,18 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
       const y = BASE - Math.sqrt(buckets[i] / max) * (BASE - TOP);
       points.push([((i + 0.5) / n) * W, y]);
     }
+    // Group the density strip by intensity to keep the SVG node count fixed.
+    const paths = ['', '', '', '', ''];
+    for (let i = 0; i <= lastIndex; i += 1) {
+      if (!buckets[i]) continue;
+      const level = Math.ceil(Math.sqrt(buckets[i] / max) * paths.length) - 1;
+      paths[level] += `M${((i * W) / n).toFixed(2)} 185h${(W / n).toFixed(2)}`;
+    }
     const linePath = smoothPath(points);
     const first = points[0];
     const last = points[points.length - 1];
     return {
+      bands: paths.map((path, index) => ({ path, opacity: (index + 1) / paths.length })),
       area: `${linePath} L${last[0]},${BASE} L${first[0]},${BASE} Z`,
       line: linePath,
       tip: last,
@@ -136,7 +139,8 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
   function onPointerMove(event: React.PointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     const fraction = (event.clientX - rect.left) / rect.width;
-    setHover(Math.max(0, Math.min(n - 1, Math.floor(fraction * n))));
+    const index = Math.max(0, Math.min(n - 1, Math.floor(fraction * n)));
+    setHover(index > lastIndex ? null : index);
   }
 
   const nowX = (tip[0] / W) * 100;
@@ -144,12 +148,31 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
 
   return (
     <div className="relative">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <h2 className="font-semibold">Activity density</h2>
+        <span className="text-muted-foreground flex items-center gap-2">
+          {buckets[peakIndex] ? (
+            <>
+              Quiet <span className={styles.scale} /> Peak {max.toLocaleString()} / 5 min
+            </>
+          ) : (
+            'No events loaded'
+          )}
+        </span>
+      </div>
+      <p className="text-muted-foreground mt-1 mb-2 text-xs">
+        Heartbeats per 5 min · square-root scale · event counts only
+      </p>
       <div
         aria-label={`Heartbeats in ${BUCKET_MINUTES}-minute buckets. Busiest bucket ${formatMinute(
           peakIndex * BUCKET_MINUTES
         )} with ${buckets[peakIndex]} heartbeats.`}
         className="relative h-[150px] cursor-crosshair touch-pan-y sm:h-[190px]"
-        onPointerLeave={() => setHover(null)}
+        onPointerCancel={() => setHover(null)}
+        onPointerDown={onPointerMove}
+        onPointerLeave={(event) => {
+          if (event.pointerType !== 'touch') setHover(null);
+        }}
         onPointerMove={onPointerMove}
         role="img"
       >
@@ -161,15 +184,25 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
         >
           <defs>
             <linearGradient id="hb-area" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="oklch(0.86 0.17 158)" stopOpacity="0.38" />
-              <stop offset="100%" stopColor="oklch(0.86 0.17 158)" stopOpacity="0" />
+              <stop stopColor="var(--pulse-high)" stopOpacity=".45" />
+              <stop offset="100%" stopColor="var(--pulse-low)" stopOpacity=".04" />
             </linearGradient>
-            <linearGradient id="hb-line" x1="0" x2="1" y1="0" y2="0">
-              <stop offset="0%" stopColor="oklch(0.78 0.12 200)" />
-              <stop offset="60%" stopColor="oklch(0.86 0.17 158)" />
-              <stop offset="100%" stopColor="oklch(0.93 0.16 130)" />
+            <linearGradient id="hb-line" x1="0" x2="0" y1="0" y2="1">
+              <stop stopColor="var(--pulse-high)" />
+              <stop offset="100%" stopColor="var(--pulse-low)" />
             </linearGradient>
           </defs>
+          {[0.25, 0.5, 0.75, 1].map((level) => (
+            <line
+              key={level}
+              opacity=".55"
+              stroke="var(--border)"
+              x1={0}
+              x2={W}
+              y1={BASE - level * (BASE - TOP)}
+              y2={BASE - level * (BASE - TOP)}
+            />
+          ))}
           <line
             stroke="var(--border)"
             strokeDasharray="2 6"
@@ -179,52 +212,65 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
             y1={BASE}
             y2={BASE}
           />
-          <motion.path
-            animate={{ opacity: 1 }}
-            d={area}
-            fill="url(#hb-area)"
-            initial={reduced ? false : { opacity: 0 }}
-            transition={{ delay: 0.5, duration: 1.2 }}
-          />
-          <motion.path
-            animate={{ pathLength: 1 }}
-            className={styles.traceGlow}
+          <path d={area} fill="url(#hb-area)" />
+          <path
             d={line}
             fill="none"
-            initial={reduced ? false : { pathLength: 0 }}
-            stroke="url(#hb-line)"
+            opacity=".2"
+            stroke="var(--pulse-low)"
+            strokeWidth={4}
+            transform="translate(0 2)"
+            vectorEffect="non-scaling-stroke"
+          />
+          <path
+            d={line}
+            fill="none"
+            stroke={buckets[peakIndex] ? 'url(#hb-line)' : 'var(--border)'}
             strokeLinecap="round"
             strokeLinejoin="round"
             strokeWidth={2}
-            transition={{ duration: 1.8, ease: [0.65, 0, 0.35, 1] }}
             vectorEffect="non-scaling-stroke"
           />
+          <rect fill="var(--muted)" height={8} width={W} y={181} />
+          {bands.map(
+            ({ path, opacity }) =>
+              path && (
+                <path
+                  d={path}
+                  key={opacity}
+                  stroke="var(--pulse-high)"
+                  strokeOpacity={opacity}
+                  strokeWidth={8}
+                />
+              )
+          )}
         </svg>
-
-        {!reduced && <div aria-hidden="true" className={styles.sweep} />}
-
-        {/* Leading edge of the trace: the latest bucket (or "now" on today). */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute"
-          style={{ left: `${nowX}%`, top: `${(tip[1] / H) * 100}%` }}
-        >
-          <span className="absolute -translate-x-1/2 -translate-y-1/2">
-            <span className="block size-2.5 rounded-full bg-[oklch(0.93_0.16_140)] shadow-[0_0_14px_oklch(0.86_0.17_158)]" />
-          </span>
-          <AnimatePresence>
-            {!reduced && beat > 0 && (
-              <motion.span
-                animate={{ opacity: 0, scale: 5 }}
-                className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[oklch(0.86_0.17_158)]"
-                exit={{ opacity: 0 }}
-                initial={{ opacity: 0.9, scale: 1 }}
-                key={beat}
-                transition={{ duration: 1.4, ease: 'easeOut' }}
-              />
-            )}
-          </AnimatePresence>
-        </div>
+        {nowMinute !== null && (
+          <>
+            {/* Leading edge of the trace: the latest bucket (or "now" on today). */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute"
+              style={{ left: `${nowX}%`, top: `${(tip[1] / H) * 100}%` }}
+            >
+              <span className="absolute -translate-x-1/2 -translate-y-1/2">
+                <span className="block size-2.5 rounded-full bg-[oklch(0.93_0.16_140)] shadow-[0_0_14px_oklch(0.86_0.17_158)]" />
+              </span>
+              <AnimatePresence>
+                {!reduced && beat > 0 && (
+                  <motion.span
+                    animate={{ opacity: 0, scale: 5 }}
+                    className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[oklch(0.86_0.17_158)]"
+                    exit={{ opacity: 0 }}
+                    initial={{ opacity: 0.9, scale: 1 }}
+                    key={beat}
+                    transition={{ duration: 1.4, ease: 'easeOut' }}
+                  />
+                )}
+              </AnimatePresence>
+            </div>
+          </>
+        )}
         {nowMinute !== null && (
           <div
             aria-hidden="true"
@@ -242,8 +288,8 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
             <div className="bg-foreground/25 absolute inset-y-0 w-px" />
             <div
               className={cn(
-                'bg-popover text-popover-foreground absolute top-0 w-max rounded-lg border px-2.5 py-1.5 text-[11px] leading-tight shadow-md',
-                hover > n * 0.75 ? 'right-2' : 'left-2'
+                'bg-popover text-popover-foreground absolute top-0 w-max max-w-28 rounded-lg border px-2.5 py-1.5 text-[11px] leading-tight shadow-md',
+                hover > n * 0.5 ? 'right-2' : 'left-2'
               )}
             >
               <div className="text-muted-foreground tabular-nums">
@@ -251,6 +297,7 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
               </div>
               <div className="font-medium">
                 {hoverCount} heartbeat{hoverCount === 1 ? '' : 's'}
+                {partial && ' loaded'}
               </div>
             </div>
           </div>
@@ -273,7 +320,7 @@ function PulseTrace({ buckets, nowMinute, beat }: PulseTraceProps) {
       </div>
     </div>
   );
-}
+});
 
 interface PulseMonitorProps {
   beat: number;
@@ -335,7 +382,7 @@ export function PulseMonitor({
       />
       <Card
         aria-label="Heartbeat pulse"
-        className={cn(styles.monitor, 'gap-0 px-5 py-5')}
+        className={cn(styles.monitor, styles.pulse, 'gap-0 px-5 py-5')}
         role="region"
       >
         <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
@@ -348,9 +395,7 @@ export function PulseMonitor({
               {signalLabel(isToday, isLive)}
               {timezone && <span>· {timezone}</span>}
             </p>
-            <div className={cn(styles.bigNumber, 'mt-2')}>
-              <CountAnimation duration={1.2} value={total} />
-            </div>
+            <div className={cn(styles.bigNumber, 'mt-2')}>{total.toLocaleString()}</div>
             <p className="text-muted-foreground mt-1 text-sm">
               heartbeats recorded on{' '}
               <span className="text-foreground">{format(parseISO(date), 'EEEE, MMMM d')}</span>
@@ -375,7 +420,7 @@ export function PulseMonitor({
                 <dd className="text-sm font-semibold tabular-nums">{formatAgo(sinceLast)}</dd>
               </div>
             )}
-            {total > 0 && (
+            {rows.length > 0 && (
               <div className="bg-card px-3 py-2">
                 <dt className="text-muted-foreground text-xs">Busiest hour</dt>
                 <dd className="text-sm font-semibold tabular-nums">
@@ -386,8 +431,20 @@ export function PulseMonitor({
           </dl>
         </div>
 
+        {total > rows.length && (
+          <p className="mt-4 rounded-md bg-amber-500/10 p-3 text-xs" role="status">
+            Showing {rows.length.toLocaleString()} of {total.toLocaleString()} heartbeats. Charts
+            and filters use loaded events only. Gaps may reflect missing data.
+          </p>
+        )}
         <div className="mt-5">
-          <PulseTrace beat={beat} buckets={buckets} nowMinute={nowMinute} />
+          <PulseTrace
+            beat={beat}
+            buckets={buckets}
+            key={date}
+            nowMinute={nowMinute === null ? null : nowMinute - (nowMinute % BUCKET_MINUTES)}
+            partial={total > rows.length}
+          />
         </div>
       </Card>
     </div>

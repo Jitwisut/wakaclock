@@ -9,6 +9,9 @@ import type {
 } from '@/lib/wakaclock/analytics';
 import { formatDurationShort } from '@/lib/wakaclock/format';
 
+import { TimeBar, TimeView } from './analytics-time-visuals';
+import visual from './analytics-time-visuals.module.css';
+
 function durationLabel(value?: number) {
   return value == null ? 'Unavailable' : formatDurationShort(value);
 }
@@ -25,11 +28,13 @@ function SegmentGroup<K extends string | undefined>({
   label,
   onPick,
   segments,
+  total,
 }: {
   isActive: (key: K) => boolean;
   label: string;
   onPick: (key: K) => void;
   segments: Segment<K>[];
+  total: number;
 }) {
   return (
     <div aria-label={label} className="flex min-w-0 flex-col gap-2" role="group">
@@ -49,7 +54,7 @@ function SegmentGroup<K extends string | undefined>({
               onClick={() => onPick(segment.key)}
               type="button"
             >
-              <span className="text-muted-foreground flex items-center gap-1.5 truncate text-xs">
+              <span className="text-muted-foreground flex flex-1 items-center gap-1.5 text-xs [overflow-wrap:anywhere]">
                 {segment.color && (
                   <span
                     aria-hidden
@@ -59,7 +64,10 @@ function SegmentGroup<K extends string | undefined>({
                 )}
                 {segment.label}
               </span>
-              <span className="text-base font-semibold tracking-tight tabular-nums">
+              {segment.value != null && (
+                <TimeBar color={segment.color} total={total} value={segment.value} />
+              )}
+              <span className={cn('text-sm tabular-nums', segment.value != null && visual.detail)}>
                 {durationLabel(segment.value)}
               </span>
             </button>
@@ -141,12 +149,12 @@ export function SourceSummary({
           </div>
         </dl>
       </div>
-      {attributed > 0 && (
+      {attributed > 0 && actors.every((actor) => actor.value != null) && (
         <div
           aria-label={actors
             .map((actor) => `${actor.label} ${durationLabel(actor.value)}`)
             .join(', ')}
-          className="bg-muted flex h-2 overflow-hidden rounded-full"
+          className={cn(visual.bevel, 'bg-muted flex h-4 overflow-hidden')}
           role="img"
         >
           {actors.map((actor) =>
@@ -160,20 +168,24 @@ export function SourceSummary({
           )}
         </div>
       )}
-      <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
-        <SegmentGroup
-          isActive={(key) => selected === key || (!selected && key === undefined)}
-          label="Source"
-          onPick={(key) => onSelect(key)}
-          segments={sources}
-        />
-        <SegmentGroup
-          isActive={(key) => selectedActor === key}
-          label="Attribution"
-          onPick={(key) => onSelectActor?.(selectedActor === key ? undefined : key)}
-          segments={actors}
-        />
-      </div>
+      <TimeView label="Share of filtered time">
+        <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
+          <SegmentGroup
+            isActive={(key) => selected === key || (!selected && key === undefined)}
+            label="Source"
+            onPick={(key) => onSelect(key)}
+            segments={sources}
+            total={data.summary.total_seconds}
+          />
+          <SegmentGroup
+            isActive={(key) => selectedActor === key}
+            label="Attribution"
+            onPick={(key) => onSelectActor?.(selectedActor === key ? undefined : key)}
+            segments={actors}
+            total={data.summary.total_seconds}
+          />
+        </div>
+      </TimeView>
     </Card>
   );
 }

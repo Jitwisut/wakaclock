@@ -8,6 +8,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { TimeBar } from '@/components/wakaclock/analytics/analytics-time-visuals';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { RangePicker } from '@/components/wakaclock/range-picker';
 import { useCapabilities } from '@/hooks/use-capabilities';
@@ -20,12 +21,15 @@ import { getWorkSessions, sessionKeys } from '@/lib/wakaclock/work-sessions';
 
 import { DevelopmentPulse } from './development-pulse';
 import { EfficiencyLab } from './efficiency-lab';
+import { ProjectChart, useCinema } from './mission-visuals';
+import styles from './mission-visuals.module.css';
 import { ProjectMemory } from './project-memory';
 
 const PROJECT_LIMIT = 100;
 const SESSION_LIMIT = 5;
 
 export function MissionControl() {
+  const cinema = useCinema();
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const { featureAvailability, isLoading, postgresEnabled } = useCapabilities();
   const enabled = Boolean(userId && featureAvailability?.work_session_receipts);
@@ -91,39 +95,62 @@ export function MissionControl() {
     return `/dashboard/wakaclock/ai?${target.toString()}#work-sessions`;
   };
 
+  function selectProject(value: string) {
+    const next = new URLSearchParams(params.toString());
+    if (value) next.set('project', value);
+    else next.delete('project');
+    router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+  }
+  const periodPicker = <RangePicker onChange={setRange} value={{ end, start }} />;
+  const projectPicker = (
+    <>
+      {' '}
+      <label className="flex w-fit flex-wrap items-center gap-2 text-sm">
+        Project
+        <select
+          className="rounded-md border px-2 py-1.5"
+          onChange={(event) => selectProject(event.target.value)}
+          value={project}
+        >
+          <option value="">All projects</option>
+          {selectedProjects.map((item) => (
+            <option key={item.project_id} value={item.project_id}>
+              {item.name}
+            </option>
+          ))}
+          {project && !selectedProjects.some((item) => item.project_id === project) && (
+            <option value={project}>Selected project</option>
+          )}
+        </select>
+      </label>
+      {projects.isError && <p role="status">Project filters could not be loaded.</p>}
+    </>
+  );
+  const recent = sessions.data?.items.slice(0, SESSION_LIMIT) ?? [];
+  const peak = Math.max(0, ...recent.map((item) => item.usage_events));
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className={`grid gap-4 lg:grid-cols-2 ${cinema ? styles.workspace : ''}`}>
+      {cinema && (
+        <div className="flex flex-wrap items-center justify-between gap-3 lg:col-span-2">
+          {projectPicker}
+          {periodPicker}
+        </div>
+      )}
+      {cinema && projects.data && !projects.isError && (
+        <ProjectChart
+          items={selectedProjects}
+          more={Boolean(projects.data.next_cursor)}
+          onSelect={selectProject}
+          selected={project}
+        />
+      )}
       <Card>
         <CardHeader className="gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Recent work sessions</CardTitle>
-            <RangePicker onChange={setRange} value={{ end, start }} />
+            {!cinema && periodPicker}
           </div>
-          <label className="flex w-fit flex-wrap items-center gap-2 text-sm">
-            Project
-            <select
-              className="rounded-md border px-2 py-1.5"
-              onChange={(event) => {
-                const next = new URLSearchParams(params.toString());
-                const { value } = event.target;
-                if (value) next.set('project', value);
-                else next.delete('project');
-                router.replace(`${pathname}?${next.toString()}`, { scroll: false });
-              }}
-              value={project}
-            >
-              <option value="">All projects</option>
-              {selectedProjects.map((item) => (
-                <option key={item.project_id} value={item.project_id}>
-                  {item.name}
-                </option>
-              ))}
-              {project && !selectedProjects.some((item) => item.project_id === project) && (
-                <option value={project}>Selected project</option>
-              )}
-            </select>
-          </label>
-          {projects.isError && <p role="status">Project filters could not be loaded.</p>}
+          {!cinema && projectPicker}
         </CardHeader>
         <CardContent className="space-y-4">
           <QueryState
@@ -133,8 +160,13 @@ export function MissionControl() {
             isEmpty={!sessions.data?.items.length}
             isLoading={sessions.isLoading}
           >
+            {cinema && (
+              <p className={styles.note}>
+                Latest {recent.length} received sessions · bars compare usage event counts.
+              </p>
+            )}
             <ul aria-label="Recent sessions" className="divide-y">
-              {sessions.data?.items.slice(0, SESSION_LIMIT).map((item) => (
+              {recent.map((item) => (
                 <li
                   className="flex flex-wrap items-center justify-between gap-3 py-2"
                   key={item.id}
@@ -153,6 +185,11 @@ export function MissionControl() {
                   <p className="text-muted-foreground text-sm">
                     {item.usage_events} received usage events
                   </p>
+                  {cinema && peak > 0 && (
+                    <div className={styles.session}>
+                      <TimeBar color="#a389e7" total={peak} value={item.usage_events} />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

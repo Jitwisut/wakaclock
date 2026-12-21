@@ -3,7 +3,7 @@
 import * as React from 'react';
 
 import { useQuery } from '@tanstack/react-query';
-import { Pause, Play } from 'lucide-react';
+import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
@@ -48,8 +48,10 @@ import {
 } from '@/lib/wakaclock/replay';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import visual from './time-machine-visuals.module.css';
 import styles from './time-machine.module.css';
 
+const EMPTY_EVENTS: ReplayEvent[] = [];
 const SPEEDS = [1, 4, 16];
 const TRACK_COLUMNS = 120;
 const RANKED_ROWS = 6;
@@ -66,7 +68,7 @@ const NO_FILTER_OPTIONS: AnalyticsFilterOptions = {
 function RankedBars({ items, title }: { items: ReplayRankedItem[]; title: string }) {
   const largest = items[0]?.seconds ?? 0;
   return (
-    <section aria-label={title} className={styles.ranked}>
+    <section aria-label={title} className={cn(styles.ranked, visual.panel)}>
       <h3>{title}</h3>
       {items.length === 0 && <p className={styles.note}>Nothing yet.</p>}
       <ol>
@@ -75,8 +77,8 @@ function RankedBars({ items, title }: { items: ReplayRankedItem[]; title: string
             <span className={styles.rankedName}>{item.name}</span>
             <span className={styles.rankedValue}>{formatDurationShort(item.seconds)}</span>
             <span
-              className={styles.rankedBar}
-              style={{ width: `${(item.seconds * 100) / largest}%` }}
+              className={cn(styles.rankedBar, visual.bar)}
+              style={{ transform: `scaleX(${largest ? item.seconds / largest : 0})` }}
             />
           </li>
         ))}
@@ -112,7 +114,7 @@ function githubNote(
 
 export function TimeMachinePlayer({
   data,
-  events = [],
+  events = EMPTY_EVENTS,
   githubStatus,
   linkSessions = false,
 }: {
@@ -127,6 +129,29 @@ export function TimeMachinePlayer({
   const bands = React.useMemo(
     () => aiSessionBands(timeline, data.ai_sessions),
     [data.ai_sessions, timeline]
+  );
+  const staticLanes = React.useMemo(
+    () => (
+      <>
+        <div aria-hidden="true" className={cn(styles.track, visual.track)}>
+          {track.map(({ column, group }) => (
+            <span data-actor={group} key={column} />
+          ))}
+        </div>
+        {bands.length > 0 && (
+          <div aria-hidden="true" className={cn(styles.bands, visual.bands)}>
+            {bands.map((band) => (
+              <span
+                key={band.id}
+                style={{ left: `${band.leftPercent}%`, width: `${band.widthPercent}%` }}
+                title={band.agent}
+              />
+            ))}
+          </div>
+        )}
+      </>
+    ),
+    [track, bands]
   );
   const markers = React.useMemo(() => replayEventMarkers(timeline, events), [events, timeline]);
   const total = timeline.totalSeconds;
@@ -151,6 +176,10 @@ export function TimeMachinePlayer({
     return () => cancelAnimationFrame(frame);
   }, [playing, speed, total]);
 
+  function moveTo(value: number) {
+    setWantsPlay(false);
+    setPosition(value);
+  }
   const togglePlayback = () => {
     if (finished) setPosition(0);
     setWantsPlay(finished || !playing);
@@ -161,7 +190,11 @@ export function TimeMachinePlayer({
   const snapshot = snapshotAt(timeline, position);
   const segment = segmentAt(timeline, position);
   const wallTime = wallTimeAt(timeline, position);
-  const moment = formatReplayMoment(wallTime, data.range.timezone);
+  const minute = Math.floor(wallTime / 60);
+  const moment = React.useMemo(
+    () => formatReplayMoment(minute * 60, data.range.timezone),
+    [minute, data.range.timezone]
+  );
   const agents = activeAgentsAt(data.ai_sessions, wallTime);
   const sessions = activeSessionsAt(data.ai_sessions, wallTime);
   const latestEvent = latestEventAt(events, wallTime);
@@ -169,10 +202,108 @@ export function TimeMachinePlayer({
   const aiShare = snapshot.totalSeconds > 0 ? snapshot.aiSeconds / snapshot.totalSeconds : 0;
 
   return (
-    <section aria-label="Time Machine replay" className={styles.player}>
-      <div className={styles.stage}>
+    <section aria-label="Time Machine replay" className={cn(styles.player, visual.player)}>
+      <div className={cn(styles.timeline, visual.timeline)}>
+        <div className={visual.caption}>
+          <strong>Activity timeline</strong>
+          <span>
+            {formatDurationShort(position)} / {formatDurationShort(total)} worked
+          </span>
+        </div>
+        <div className={visual.legend}>
+          {Object.entries(ACTOR_LABELS).map(([actor, label]) => (
+            <span data-actor={actor} key={actor}>
+              {label}
+            </span>
+          ))}
+          {bands.length > 0 && <span className={visual.ai}>AI sessions</span>}
+          {markers.length > 0 && <span className={visual.github}>GitHub</span>}
+        </div>
+        <div className={visual.lanes}>
+          {staticLanes}
+          <div
+            aria-hidden
+            className={visual.cursor}
+            style={{ transform: `translateX(${total ? (position / total) * 100 : 0}%)` }}
+          />
+        </div>
+        {markers.length > 0 && (
+          <div aria-label="GitHub events" className={cn(styles.events, visual.events)} role="group">
+            {markers.map(({ event, leftPercent, position: eventPosition }) => (
+              <a
+                aria-label={`${replayEventLabel(event)} in ${event.repository}`}
+                data-played={eventPosition <= position}
+                data-tone={replayEventTone(event.kind)}
+                href={event.url}
+                key={event.id}
+                rel="noreferrer"
+                style={{ left: `${leftPercent}%` }}
+                target="_blank"
+                title={replayEventLabel(event)}
+              />
+            ))}
+          </div>
+        )}
+        <input
+          aria-label="Replay position"
+          aria-valuetext={moment}
+          className={visual.scrub}
+          max={total}
+          min={0}
+          onChange={(event) => moveTo(Number(event.target.value))}
+          step={total / SCRUB_STEPS}
+          type="range"
+          value={position}
+        />
+      </div>
+
+      <div className={cn(styles.controls, visual.controls)}>
+        <div className={visual.transport}>
+          <Button
+            aria-label="Jump to start"
+            onClick={() => moveTo(0)}
+            size="icon"
+            type="button"
+            variant="outline"
+          >
+            <SkipBack />
+          </Button>
+          <Button aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback} type="button">
+            {playing ? <Pause /> : <Play />}
+            {playLabel}
+          </Button>
+          <Button
+            aria-label="Jump to end"
+            onClick={() => moveTo(total)}
+            size="icon"
+            type="button"
+            variant="outline"
+          >
+            <SkipForward />
+          </Button>
+        </div>
+        <div aria-label="Playback speed" className={styles.speeds} role="group">
+          {SPEEDS.map((value) => (
+            <Button
+              aria-pressed={speed === value}
+              key={value}
+              onClick={() => setSpeed(value)}
+              size="sm"
+              type="button"
+              variant={speed === value ? 'default' : 'outline'}
+            >
+              {value}x
+            </Button>
+          ))}
+        </div>
+        <p className={styles.note}>Skips time with no activity.</p>
+      </div>
+
+      <div className={cn(styles.stage, visual.stage)}>
         <div>
-          <p className={styles.moment}>{moment}</p>
+          <p className={styles.moment}>
+            {moment} · {data.range.timezone}
+          </p>
           <p className={styles.current}>
             <span data-actor={actorGroup(segment.actor_type)}>
               {ACTOR_LABELS[actorGroup(segment.actor_type)]}
@@ -209,7 +340,7 @@ export function TimeMachinePlayer({
             </p>
           )}
         </div>
-        <dl className={styles.totals}>
+        <dl className={cn(styles.totals, visual.totals)}>
           <div>
             <dt>Worked time</dt>
             <dd>{formatDurationShort(snapshot.totalSeconds)}</dd>
@@ -231,77 +362,6 @@ export function TimeMachinePlayer({
             <dd>{formatPercent(aiShare * 100, 0)}</dd>
           </div>
         </dl>
-      </div>
-
-      <div className={styles.timeline}>
-        <div aria-hidden="true" className={styles.track}>
-          {track.map(({ column, group }) => (
-            <span data-actor={group} key={column} />
-          ))}
-        </div>
-        {bands.length > 0 && (
-          <div aria-hidden="true" className={styles.bands}>
-            {bands.map((band) => (
-              <span
-                key={band.id}
-                style={{ left: `${band.leftPercent}%`, width: `${band.widthPercent}%` }}
-                title={band.agent}
-              />
-            ))}
-          </div>
-        )}
-        {markers.length > 0 && (
-          <div aria-label="GitHub events" className={styles.events} role="group">
-            {markers.map(({ event, leftPercent, position: eventPosition }) => (
-              <a
-                aria-label={`${replayEventLabel(event)} in ${event.repository}`}
-                data-played={eventPosition <= position}
-                data-tone={replayEventTone(event.kind)}
-                href={event.url}
-                key={event.id}
-                rel="noreferrer"
-                style={{ left: `${leftPercent}%` }}
-                target="_blank"
-                title={replayEventLabel(event)}
-              />
-            ))}
-          </div>
-        )}
-        <input
-          aria-label="Replay position"
-          aria-valuetext={moment}
-          max={total}
-          min={0}
-          onChange={(event) => {
-            setWantsPlay(false);
-            setPosition(Number(event.target.value));
-          }}
-          step={total / SCRUB_STEPS}
-          type="range"
-          value={position}
-        />
-      </div>
-
-      <div className={styles.controls}>
-        <Button aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback} type="button">
-          {playing ? <Pause /> : <Play />}
-          {playLabel}
-        </Button>
-        <div aria-label="Playback speed" className={styles.speeds} role="group">
-          {SPEEDS.map((value) => (
-            <Button
-              aria-pressed={speed === value}
-              key={value}
-              onClick={() => setSpeed(value)}
-              size="sm"
-              type="button"
-              variant={speed === value ? 'default' : 'outline'}
-            >
-              {value}x
-            </Button>
-          ))}
-        </div>
-        <p className={styles.note}>Skips time with no activity.</p>
       </div>
 
       <div className={styles.rankedGrid}>
@@ -397,11 +457,7 @@ export function TimeMachinePanel() {
   }
 
   const viewPicker = (
-    <div
-      aria-label="Time Machine view"
-      className="bg-muted inline-flex gap-0.5 rounded-lg p-0.5 shadow-[inset_0_0_0_1px_var(--border)]"
-      role="group"
-    >
+    <div aria-label="Time Machine view" className={visual.views} role="group">
       {(['city', 'timeline'] as const).map((value) => (
         <button
           aria-pressed={view === value}

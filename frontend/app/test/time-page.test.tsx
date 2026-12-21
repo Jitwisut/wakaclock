@@ -789,11 +789,11 @@ describe('TimeStage', () => {
   });
 
   it('loads the scene when idle, keeps the world running and tracks the chapter', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as RenderingContext);
-    Object.assign(window, {
-      requestIdleCallback: (run: () => void) => (run(), 1),
-      cancelIdleCallback: () => {},
-    });
+    const probe = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({} as RenderingContext);
+    const idle = vi.fn<(callback: () => void) => number>(() => 1);
+    Object.assign(window, { requestIdleCallback: idle, cancelIdleCallback: () => {} });
     Object.defineProperty(document, 'readyState', { configurable: true, value: 'complete' });
     const root = mountRoot();
     render(
@@ -802,6 +802,10 @@ describe('TimeStage', () => {
       </TimeStage>,
       { container: root.appendChild(document.createElement('div')) }
     );
+    expect(probe).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('time-canvas')).toBeNull();
+    act(() => idle.mock.calls[0][0]());
+    expect(probe).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('time-canvas')).toHaveAttribute('data-mode', 'always');
     expect(screen.getByRole('status')).toHaveTextContent(TIME_COPY.en.loader.label);
 

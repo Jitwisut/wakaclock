@@ -13,6 +13,7 @@ import { formatCompactNumber, formatDurationShort } from '@/lib/wakaclock/format
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TimeComparison } from './overview-time-visuals';
 /**
  * Lifetime totals. Today's running total lives in the hero above (same status-bar query),
  * so it is not repeated here — unless the viewer has switched the hero off in Settings,
@@ -94,21 +95,33 @@ export function StatusTiles() {
         </div>
       )}
       <Widget title="Lifetime">
-        <dl className="-my-1 divide-y">
-          <LifetimeRow
-            isLoading={allTime.isLoading}
-            label={allTimeActiveAvailable ? 'All-time active coding' : 'All-time total'}
-            subtext={
-              allTimeActiveAvailable
-                ? 'WakaTime-compatible total also available'
-                : 'since first heartbeat'
-            }
-            value={
-              allTimeActiveAvailable
-                ? formatDurationShort(allTimeSeconds)
-                : (allTime.data?.data.text ?? '0m')
-            }
+        {allTimeActiveAvailable && allTime.data?.data.total_seconds !== undefined && (
+          <TimeComparison
+            items={[
+              { primary: true, label: 'All-time active coding', seconds: allTimeSeconds },
+              {
+                blue: true,
+                label: 'WakaTime-compatible',
+                seconds: allTime.data.data.total_seconds,
+              },
+            ]}
+            label="Lifetime comparison"
           />
+        )}
+
+        <dl className="-my-1 divide-y">
+          {(!allTimeActiveAvailable || allTime.data?.data.total_seconds === undefined) && (
+            <LifetimeRow
+              isLoading={allTime.isLoading}
+              label={allTimeActiveAvailable ? 'All-time active coding' : 'All-time total'}
+              subtext={allTimeActiveAvailable ? 'Measured time' : 'since first heartbeat'}
+              value={
+                allTimeActiveAvailable
+                  ? formatDurationShort(allTimeSeconds)
+                  : (allTime.data?.data.text ?? '0m')
+              }
+            />
+          )}
           <LifetimeRow
             isLoading={allTime.isLoading}
             label="Days with activity"

@@ -17,6 +17,8 @@ import { eventsForProject, replayEventLabel } from '@/lib/wakaclock/replay';
 import { getWorkSession, sessionKeys } from '@/lib/wakaclock/work-sessions';
 import type { SessionSummary } from '@/lib/wakaclock/work-sessions';
 
+import { ActivityBars, CheckChart, useCinema } from './mission-visuals';
+
 const OUTCOME_LIMIT = 10;
 
 function githubHref(value: string) {
@@ -48,6 +50,7 @@ export function DevelopmentPulse({
   timezone: string;
   userId: string;
 }) {
+  const cinema = useCinema();
   const [selection, setSelection] = useState<string>();
   const organizations = useQuery({
     enabled: Boolean(userId),
@@ -117,17 +120,33 @@ export function DevelopmentPulse({
           )}
         </CardHeader>
         <CardContent className="space-y-3">
-          <dl className="flex flex-wrap justify-between gap-2 rounded-md border p-3 text-sm">
-            <dt>Observed coding activity</dt>
-            <dd>
-              {activitySeconds === undefined ? 'Unavailable' : formatDurationShort(activitySeconds)}
-            </dd>
-            <dt>Human-attributed activity</dt>
-            <dd>{duration ? formatDurationShort(duration.human_seconds) : 'Unavailable'}</dd>
-            <dt>AI-attributed activity</dt>
-            <dd>{duration ? formatDurationShort(duration.ai_seconds) : 'Unavailable'}</dd>
-          </dl>
+          {cinema ? (
+            <ActivityBars
+              ai={duration?.ai_seconds}
+              human={duration?.human_seconds}
+              observed={activitySeconds}
+            />
+          ) : (
+            <dl className="flex flex-wrap justify-between gap-2 rounded-md border p-3 text-sm">
+              <dt>Observed coding activity</dt>
+              <dd>
+                {activitySeconds === undefined
+                  ? 'Unavailable'
+                  : formatDurationShort(activitySeconds)}
+              </dd>
+              <dt>Human-attributed activity</dt>
+              <dd>{duration ? formatDurationShort(duration.human_seconds) : 'Unavailable'}</dd>
+              <dt>AI-attributed activity</dt>
+              <dd>{duration ? formatDurationShort(duration.ai_seconds) : 'Unavailable'}</dd>
+            </dl>
+          )}
           {activity.isError && <p role="status">Replay activity totals could not be refreshed.</p>}
+          {cinema && !outcomes.isError && outcomes.data?.status === 'available' && (
+            <section className="space-y-2">
+              <h2 className="text-sm font-medium">Confirmed CI checks</h2>
+              <CheckChart events={events} />
+            </section>
+          )}
           {recent.length > 0 && (
             <section className="space-y-2 text-sm">
               <h2 className="font-medium">Observed execution in recent receipts</h2>

@@ -27,6 +27,7 @@ import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import styles from '../overview.module.css';
 
+import { TimeComparison } from './overview-time-visuals';
 import { OVERVIEW_RANGE_DAYS } from './overview-toolbar';
 
 const chartConfig = {
@@ -135,31 +136,14 @@ export function SummariesPanel() {
             </ChartContainer>
 
             {(hasDurationV2 || hasActive) && (
-              <dl
-                aria-label="Duration comparison"
-                className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-              >
-                {hasActive && (
-                  <div className="border-primary/30 bg-primary/5 rounded-md border p-3">
-                    <dt className="text-muted-foreground text-xs">Measured Active</dt>
-                    <dd className="text-lg font-semibold tabular-nums">
-                      {formatDurationShort(activeSeconds)}
-                    </dd>
-                  </div>
-                )}
-                <div className="rounded-md border p-3">
-                  <dt className="text-muted-foreground text-xs">Editor-only activity</dt>
-                  <dd className="text-lg font-semibold tabular-nums">
-                    {formatDurationShort(comparableSeconds)}
-                  </dd>
-                </div>
-                <div className="rounded-md border p-3">
-                  <dt className="text-muted-foreground text-xs">Activity with timeout</dt>
-                  <dd className="text-lg font-semibold tabular-nums">
-                    {formatDurationShort(timeoutSeconds)}
-                  </dd>
-                </div>
-              </dl>
+              <TimeComparison
+                items={[
+                  ...(hasActive ? [{ label: 'Measured Active', seconds: activeSeconds }] : []),
+                  { blue: true, label: 'Editor-only activity', seconds: comparableSeconds },
+                  { blue: true, label: 'Activity with timeout', seconds: timeoutSeconds },
+                ]}
+                label="Duration comparison"
+              />
             )}
             <p className="text-muted-foreground text-xs">
               Measured Active and Activity with timeout overlap; never add them together.

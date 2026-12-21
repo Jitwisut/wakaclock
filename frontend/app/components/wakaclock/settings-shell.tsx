@@ -11,6 +11,8 @@ import { cn } from '@/lib/utils';
 export interface SettingsItem {
   badge?: React.ReactNode;
   description?: string;
+  hint?: string;
+  icon?: React.ReactNode;
   id: string;
   keywords?: string[];
   label: string;
@@ -45,6 +47,7 @@ export function SettingsShell({
   activeId,
   banner,
   children,
+  className,
   description,
   groups,
   header,
@@ -58,6 +61,7 @@ export function SettingsShell({
   activeId: string;
   banner?: React.ReactNode;
   children: React.ReactNode;
+  className?: string;
   description?: string;
   groups: SettingsGroup[];
   header?: React.ReactNode;
@@ -68,6 +72,8 @@ export function SettingsShell({
   view: 'detail' | 'list';
   windowTitle: string;
 }) {
+  const activeItem = groups.flatMap((group) => group.items).find((item) => item.id === activeId);
+  const illustrated = Boolean(activeItem?.icon);
   const [query, setQuery] = React.useState('');
   const shellRef = React.useRef<HTMLDivElement>(null);
   const visible = groups
@@ -82,13 +88,21 @@ export function SettingsShell({
     if (previous.current === activeId) return;
     previous.current = activeId;
     const top = shellRef.current?.getBoundingClientRect().top ?? 0;
-    if (top < 0) window.scrollTo({ top: window.scrollY + top - 12, behavior: 'smooth' });
-  }, [activeId]);
+    if (top < 0) {
+      window.scrollTo({
+        top: window.scrollY + top - 12,
+        behavior: illustrated ? 'instant' : 'smooth',
+      });
+    }
+  }, [activeId, illustrated]);
 
   return (
     <MotionConfig reducedMotion="user">
       <Card
-        className="group/shell grid min-h-[calc(100svh-var(--header-height,56px)-2*var(--content-padding,16px))] grid-cols-1 gap-0 overflow-clip py-0 md:grid-cols-[248px_minmax(0,1fr)]"
+        className={cn(
+          'group/shell grid min-h-[calc(100svh-var(--header-height,56px)-2*var(--content-padding,16px))] grid-cols-1 gap-0 overflow-clip py-0 md:grid-cols-[248px_minmax(0,1fr)]',
+          className
+        )}
         data-view={view}
         ref={shellRef}
       >
@@ -101,11 +115,15 @@ export function SettingsShell({
               {windowTitle}
             </h1>
             <Input
-              aria-label={`Search ${windowTitle.toLowerCase()} settings`}
+              aria-label={
+                illustrated ? 'Search settings' : `Search ${windowTitle.toLowerCase()} settings`
+              }
               className="h-8"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && firstMatch) onSelect(firstMatch.id);
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && firstMatch) {
+                  onSelect(firstMatch.id);
+                }
                 if (event.key === 'Escape') setQuery('');
               }}
               placeholder="Search sections"
@@ -126,7 +144,7 @@ export function SettingsShell({
                       const active = item.id === activeId;
                       return (
                         <li className="relative" key={item.id}>
-                          {active && (
+                          {active && !illustrated && (
                             <motion.span
                               aria-hidden
                               className="bg-primary absolute inset-0 rounded-md max-md:hidden"
@@ -144,7 +162,15 @@ export function SettingsShell({
                             onClick={() => onSelect(item.id)}
                             type="button"
                           >
-                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {item.icon}
+                            <span className="min-w-0 flex-1 truncate">
+                              {item.label}
+                              {item.hint && (
+                                <small aria-hidden className="block truncate font-normal">
+                                  {item.hint}
+                                </small>
+                              )}
+                            </span>
                             {item.badge}
                           </button>
                         </li>
@@ -153,8 +179,19 @@ export function SettingsShell({
                   </ul>
                 </div>
               ))}
+              {illustrated && visible.length === 0 && (
+                <button
+                  className="text-primary cursor-pointer self-start px-2 py-2 text-sm underline underline-offset-4"
+                  onClick={() => setQuery('')}
+                  type="button"
+                >
+                  Clear search
+                </button>
+              )}
               {visible.length === 0 && (
-                <p className="text-muted-foreground px-2 text-sm">No sections match “{query}”.</p>
+                <p className="text-muted-foreground px-2 text-sm [overflow-wrap:anywhere]">
+                  No sections match “{query}”.
+                </p>
               )}
             </nav>
           </div>
@@ -163,6 +200,7 @@ export function SettingsShell({
         <section
           aria-labelledby="settings-shell-title"
           className="min-w-0 max-md:group-data-[view=list]/shell:hidden"
+          data-section={illustrated ? activeId : undefined}
           key={`${view}:${activeId}`}
         >
           <header className="bg-card sticky top-(--header-height) z-10 flex flex-wrap items-end justify-between gap-3 border-b px-5 pt-4 pb-3 md:px-8 md:pt-6">
@@ -178,22 +216,32 @@ export function SettingsShell({
                 </button>
               )}
               <h2
-                className="font-display text-2xl font-semibold tracking-tight md:text-3xl"
+                className={cn(
+                  'font-display text-2xl font-semibold tracking-tight md:text-3xl',
+                  illustrated && 'flex items-center gap-3'
+                )}
                 id="settings-shell-title"
               >
+                {activeItem?.icon}
                 {title}
               </h2>
               {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
             </div>
             {toolbar && <div className="flex items-center gap-2">{toolbar}</div>}
           </header>
-          <div className="max-md:animate-in max-md:fade-in-0 max-md:slide-in-from-right-6 px-4 py-5 duration-300 md:px-8 md:py-6">
+          <div
+            className={cn(
+              'px-4 py-5 md:px-8 md:py-6',
+              !illustrated &&
+                'max-md:animate-in max-md:fade-in-0 max-md:slide-in-from-right-6 duration-300'
+            )}
+          >
             <div className="mx-auto flex max-w-[880px] flex-col gap-4 text-sm">
               {banner && <div className="empty:hidden">{banner}</div>}
               <motion.div
                 animate={{ opacity: 1, y: 0 }}
                 className="flex flex-col gap-4"
-                initial={{ opacity: 0, y: 8 }}
+                initial={illustrated ? false : { opacity: 0, y: 8 }}
                 transition={{ type: 'spring', stiffness: 360, damping: 34, mass: 0.8 }}
               >
                 {children}

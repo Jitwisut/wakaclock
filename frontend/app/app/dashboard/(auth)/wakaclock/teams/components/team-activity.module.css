@@ -1,0 +1,179 @@
+.card,
+.chart {
+  min-width: 0;
+  container-type: inline-size;
+  --Open: #76add9;
+  --Merged: var(--primary);
+  --Closed: #ae96dc;
+  --Other: #a2a7b3;
+}
+.card {
+  border: 1px solid var(--border);
+  padding: clamp(0.9rem, 2vw, 1.45rem);
+  background: linear-gradient(
+    128deg,
+    color-mix(in oklab, var(--primary) 6%, var(--card)),
+    var(--card) 58%
+  );
+  box-shadow:
+    inset 0 2px #ffffff14,
+    0 4px #0002;
+}
+.card header,
+.tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.card header {
+  justify-content: space-between;
+}
+.card h3 {
+  font-size: 1.2rem;
+  font-weight: 650;
+}
+.card select,
+.card button,
+.tabs button {
+  cursor: pointer;
+  max-width: 100%;
+  min-height: 2.5rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 0.85rem;
+}
+.tabs {
+  margin-block: 1rem;
+  gap: 0.25rem;
+}
+.tabs button:hover,
+.card button:hover {
+  background: var(--muted);
+}
+.tabs button[aria-pressed='true'] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow:
+    inset 0 2px #fff3,
+    inset 0 -3px #0002;
+}
+.body {
+  position: relative;
+}
+.body[aria-busy='true'] .plot {
+  visibility: hidden;
+}
+.body > p {
+  position: absolute;
+  top: 45%;
+  left: 0;
+}
+.plot {
+  display: flex;
+  gap: clamp(1rem, 5cqi, 3rem);
+  align-items: center;
+  justify-content: center;
+  min-height: 10rem;
+  font-variant-numeric: tabular-nums;
+}
+.ring,
+.ring span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+.ring {
+  width: clamp(8rem, 26cqi, 10rem);
+  aspect-ratio: 1;
+  box-shadow:
+    inset 0 3px #fff4,
+    inset 0 -5px #0003,
+    0 6px #0002;
+}
+.ring span {
+  width: 73%;
+  height: 73%;
+  background: var(--card);
+  flex-direction: column;
+  box-shadow:
+    0 2px #fff3,
+    inset 0 5px #0003;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+}
+.ring strong {
+  font-size: 2rem;
+  color: var(--foreground);
+  line-height: 1.15;
+}
+.rows {
+  flex: 1;
+  display: grid;
+  gap: 0.85rem;
+  font-size: 0.875rem;
+}
+.rows div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem;
+  position: relative;
+  padding-bottom: 0.9rem;
+}
+.rows .track {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+}
+.rows dd {
+  font-weight: 650;
+}
+.track {
+  display: block;
+  grid-column: 1/-1;
+  height: 0.65rem;
+  background: var(--muted);
+  box-shadow: inset 0 2px #0002;
+}
+.track i {
+  display: block;
+  height: 100%;
+  background: var(--tone);
+  box-shadow:
+    inset 0 2px #ffffff52,
+    inset 0 -3px #0003;
+}
+.note {
+  margin-top: 1rem;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+.pair {
+  display: grid;
+  gap: 4px;
+  margin: 0.4rem 0 0.85rem;
+  width: 9rem;
+  --tone: #76add9;
+}
+.pair span:last-child {
+  --tone: var(--primary);
+}
+@container (max-width:23rem) {
+  .plot {
+    flex-direction: column;
+    min-height: 18rem;
+  }
+  .rows {
+    width: 100%;
+    flex: none;
+  }
+  .tabs button {
+    flex: auto;
+    padding-inline: 0.4rem;
+    font-size: 0.8rem;
+  }
+}

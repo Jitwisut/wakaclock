@@ -177,7 +177,6 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   min-width: 0;
-  animation: appear 400ms ease both;
 }
 .period {
   color: var(--muted-foreground);
@@ -293,10 +292,35 @@
   aspect-ratio: 1;
   border-radius: 50% !important;
   padding: 21px;
-  box-shadow: 0 9px 30px -18px #00000038;
-  animation: ringIn 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transform: scaleY(0.82);
+  position: relative;
+  isolation: isolate;
+}
+.ring::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: inherit;
+  box-shadow:
+    0 2px 0 #0002,
+    0 7px 0 #0003,
+    0 10px 0 #0003;
+  transform: translateY(10px);
+  filter: brightness(0.62);
+}
+.ring::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: inherit;
+  box-shadow: inset 0 3px 0 #fff3;
 }
 .ring > div {
+  box-shadow: inset 0 8px 0 #0003;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -305,6 +329,9 @@
   height: 100%;
   border-radius: 50% !important;
   background: var(--card);
+}
+.ring > div > * {
+  transform: scaleY(1.22);
 }
 .ring span {
   font-size: 8px;
@@ -370,11 +397,6 @@
   font-size: 10px;
   color: var(--muted-foreground);
 }
-.legend button b {
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
 .legend button > svg {
   opacity: 0;
   flex-shrink: 0;
@@ -398,13 +420,15 @@
   align-items: center;
   gap: 10px;
   font-size: 10px;
-  padding: 10px;
+  padding: 10px 35px 10px 10px;
   color: var(--muted-foreground);
 }
 .other > span {
   flex: 1;
 }
-.other > strong {
+.other strong {
+  display: block;
+  margin-top: 0.25rem;
   font-weight: 500;
 }
 .compositionFooter {
@@ -443,7 +467,6 @@
   position: relative;
   z-index: 1;
   padding: 28px;
-  animation: appear 260ms ease both;
 }
 .spotlight .eyebrow {
   color: #c9d7bc;
@@ -491,20 +514,6 @@
 .shareLabel strong {
   color: #e2eeb9;
   font-weight: 500;
-}
-.shareTrack {
-  margin-top: 8px;
-  height: 4px;
-  background: #f0f3e918;
-  border-radius: 6px !important;
-  overflow: hidden;
-}
-.shareTrack span {
-  display: block;
-  height: 100%;
-  background: #dceab0;
-  transform-origin: left;
-  animation: fill 600ms ease both;
 }
 .spotlight dl {
   display: grid;
@@ -631,17 +640,6 @@
   gap: 6px;
   font-size: 10px;
 }
-.tableShare i {
-  height: 3px;
-  background: var(--muted);
-  overflow: hidden;
-  border-radius: 2px !important;
-}
-.tableShare b {
-  display: block;
-  height: 100%;
-  background: #8e9f72;
-}
 .tableFooter {
   padding: 18px 28px;
   color: var(--muted-foreground);
@@ -686,23 +684,23 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
-  align-items: center;
+  align-items: start;
 }
 .measurement dt {
-  font-size: 10px;
-  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  min-height: 2.7em;
 }
 .measurement dd {
-  font-size: 24px;
-  letter-spacing: -0.045em;
-  font-weight: 550;
-  margin-top: 10px;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  margin-top: 0.5rem;
   overflow-wrap: anywhere;
 }
 .measurement small {
   display: block;
   color: var(--muted-foreground);
-  font-size: 9px;
+  font-size: 0.75rem;
   line-height: 1.7;
   margin-top: 8px;
 }
@@ -720,34 +718,6 @@
   padding: 10px 16px;
   border: 1px solid var(--border);
   border-radius: 8px !important;
-}
-@keyframes appear {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes ringIn {
-  from {
-    opacity: 0;
-    transform: scale(0.94) rotate(-8deg);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) rotate(0);
-  }
-}
-@keyframes fill {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
 }
 @keyframes orbit {
   to {
@@ -870,7 +840,6 @@
   .report,
   .ring,
   .spotlightContent,
-  .shareTrack span,
   .orbit::before {
     animation: none;
   }
@@ -941,13 +910,6 @@
   background: var(--primary);
   box-shadow: none;
 }
-.shareTrack {
-  background: var(--muted);
-}
-.shareTrack span,
-.tableShare b {
-  background: var(--primary);
-}
 .measurement {
   padding: 20px;
   border-radius: calc(var(--radius) * 1.4) !important;
@@ -956,4 +918,79 @@
 .measurement h3 {
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+.details [data-values] > :first-child {
+  margin: 0 20px 12px;
+}
+.details [data-values='false'] :is(th, td):not(:first-child, :nth-child(3)) {
+  display: none;
+}
+.details [data-values='false'] table {
+  table-layout: fixed;
+}
+.details [data-values='false'] :is(th, td):first-child {
+  min-width: 0;
+  width: 40%;
+}
+.tableShare {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.tableShare > span:first-child {
+  width: 3rem;
+  flex-shrink: 0;
+  text-align: right;
+}
+.tableShare > span:last-child {
+  margin-top: 0;
+}
+.details [data-values='true'] .tableShare {
+  min-width: 9rem;
+}
+@media (max-width: 600px) {
+  .details [data-values='false'] :is(th, td) {
+    padding: 12px 8px;
+  }
+  .details [data-values='false'] :is(th, td):first-child {
+    width: 53%;
+  }
+  .tableScroll td button {
+    gap: 6px;
+  }
+  .tableShare {
+    gap: 0.35rem;
+  }
+  .tableShare > span:first-child {
+    width: 2.5rem;
+  }
+  .measurement dl {
+    grid-template-columns: 1fr;
+  }
+  .measurement dt {
+    min-height: 0;
+  }
+  .workspace [aria-label='Insights period'] button {
+    padding-inline: 0.5rem;
+    font-size: 0.8125rem;
+  }
+  .workspace [aria-label='Explore by'] {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .workspace [aria-label='Explore by'] button {
+    flex: auto;
+    padding-inline: 0.5rem;
+  }
+}
+
+@media (max-width: 1023px) {
+  .report [data-slot='metric-strip'] dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report [data-slot='metric-strip'] dd {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }

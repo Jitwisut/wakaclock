@@ -9,12 +9,10 @@ import { QueryState } from '@/components/wakaclock/query-state';
 import { RankBadge } from '@/components/wakaclock/rpg/rank-badge';
 import { useWakaclockRange } from '@/hooks/use-wakaclock-range';
 import { getProjectAnalytics } from '@/lib/wakaclock/endpoints';
-import { formatDurationShort } from '@/lib/wakaclock/format';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
-import styles from '../overview.module.css';
-
+import { TimeGroup, TimeRow } from './overview-time-visuals';
 import { OVERVIEW_RANGE_DAYS } from './overview-toolbar';
 
 /** Enough to see the shape of a week without turning the overview into a second
@@ -64,38 +62,30 @@ export function TopProjects() {
           isLoading={isLoading}
           skeletonClassName={SKELETON_HEIGHT}
         >
-          <ul className="flex flex-col gap-1">
-            {projects.map((project, index) => (
-              <li
-                className="hover:bg-muted/50 -mx-2 flex min-h-11 items-center gap-3 rounded-md px-2 py-1.5 transition-colors"
-                key={project.project_id}
-              >
-                <RankBadge rank={index + 1} />
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <div className="flex min-w-0 items-center justify-between gap-3">
-                    {/* The anchor wraps the name only, never the row: a screen reader then
-                        announces the project as the link's accessible name instead of
-                        "my-project 4h 12m", and the duration stays readable as adjacent text. */}
-                    <Link
-                      className="focus-visible:ring-ring hover:text-primary flex min-h-7 min-w-0 cursor-pointer items-center rounded-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"
-                      href={`/dashboard/wakaclock/analytics/projects/${project.project_id}?start=${start}&end=${end}&project_id=${project.project_id}`}
-                    >
-                      <span className="truncate text-sm font-medium">{project.name}</span>
-                    </Link>
-                    <span className="text-muted-foreground shrink-0 text-sm tabular-nums">
-                      {formatDurationShort(project.total_seconds)}
-                    </span>
-                  </div>
-                  <div aria-hidden className={styles.bar}>
-                    <div
-                      className={styles.barFill}
-                      style={{ width: `${(project.total_seconds / maxSeconds) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <TimeGroup label="Relative to the longest project">
+            <ul className="flex flex-col gap-1">
+              {projects.map((project, index) => (
+                <li
+                  className="hover:bg-muted/50 -mx-2 flex min-h-11 items-center gap-3 rounded-md px-2 py-1.5 transition-colors"
+                  key={project.project_id}
+                >
+                  <RankBadge rank={index + 1} />
+                  <TimeRow
+                    label={
+                      <Link
+                        className="focus-visible:ring-ring hover:text-primary flex min-h-7 min-w-0 cursor-pointer items-center rounded-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"
+                        href={`/dashboard/wakaclock/analytics/projects/${project.project_id}?start=${start}&end=${end}&project_id=${project.project_id}`}
+                      >
+                        <span className="truncate text-sm font-medium">{project.name}</span>
+                      </Link>
+                    }
+                    max={maxSeconds}
+                    seconds={project.total_seconds}
+                  />
+                </li>
+              ))}
+            </ul>
+          </TimeGroup>
 
           <Link
             className="text-muted-foreground hover:text-foreground focus-visible:ring-ring mt-4 inline-flex min-h-11 cursor-pointer items-center text-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"

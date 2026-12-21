@@ -20,6 +20,8 @@ import type { TeamAction, TeamActionEdit } from '@/lib/wakaclock/team-action-typ
 import { closedWeeks } from '@/lib/wakaclock/team-weeks';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TeamMix } from './team-visuals';
+
 const focuses = {
   review_flow: 'Reduce review wait',
   tool_evaluation: 'Evaluate a tool',
@@ -225,6 +227,17 @@ function ActionWorkspace({
       )}
       {readable && (
         <>
+          <TeamMix
+            group={(action) => action.status}
+            items={page.data?.actions}
+            labels={{
+              planned: 'Planned',
+              active: 'Active',
+              completed: 'Completed',
+              cancelled: 'Cancelled',
+            }}
+            title="Actions on this page"
+          />
           {manage && (
             <button disabled={busy || owners.length === 0} onClick={fresh}>
               New improvement action
@@ -465,7 +478,7 @@ function ActionWorkspace({
               </p>
             )}
           {comparison &&
-          outcome.data &&
+            outcome.data &&
             !outcome.isError &&
             !outcome.isFetching &&
             outcome.data?.action_revision === comparisonRevision && (

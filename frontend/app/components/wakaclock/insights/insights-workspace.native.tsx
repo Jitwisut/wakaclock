@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 
 import { DashboardPanel } from '@/components/dashboard-panels';
+import { Dial, TimeBar, TimeView } from '@/components/wakaclock/analytics/analytics-time-visuals';
+import visual from '@/components/wakaclock/analytics/analytics-time-visuals.module.css';
 import { WakaclockPageHeader } from '@/components/wakaclock/page-header';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { MetricStrip } from '@/components/wakaclock/workspace';
@@ -32,7 +34,6 @@ import type {
   StatsResponse,
 } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
-
 
 import styles from './insights-workspace.module.css';
 
@@ -49,7 +50,14 @@ const RANGES: { label: string; value: StatsRange }[] = [
   { value: 'last_30_days', label: '30 days' },
   { value: 'all_time', label: 'All time' },
 ];
-const COLORS = ['#8e9f72', '#a4a0d0', '#d9a879', '#7faeac', '#b98e9f', '#a8b7c4'];
+const COLORS = [
+  'var(--primary)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--muted-foreground)',
+];
 const percent = (value: number, total: number) => (total > 0 ? (value / total) * 100 : 0);
 const dateLabel = (value: string) =>
   new Intl.DateTimeFormat('en', {
@@ -180,14 +188,23 @@ export function InsightsReport({
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('time');
   const [limit, setLimit] = useState(12);
-  const rows = [...data.data].sort(
-    (a, b) => b.total_seconds - a.total_seconds || a.name.localeCompare(b.name)
+  const rows = useMemo(
+    () =>
+      [...data.data].sort(
+        (a, b) => b.total_seconds - a.total_seconds || a.name.localeCompare(b.name)
+      ),
+    [data.data]
   );
-  const total = rows.reduce((sum, row) => sum + row.total_seconds, 0);
+  const ranks = useMemo(() => new Map(rows.map((row, index) => [row, index + 1])), [rows]);
+  const colorFor = (row: (typeof rows)[number]) => COLORS[Math.min((ranks.get(row) ?? 1) - 1, 5)];
+  const total = useMemo(() => rows.reduce((sum, row) => sum + row.total_seconds, 0), [rows]);
   const current = rows.find((row) => row.name === selected) ?? rows[0];
   const dimension = DIMENSIONS.find((item) => item.value === data.type)?.label ?? 'Entries';
   const top = rows.slice(0, 5);
-  const other = rows.slice(5).reduce((sum, row) => sum + row.total_seconds, 0);
+  const other = useMemo(
+    () => rows.slice(5).reduce((sum, row) => sum + row.total_seconds, 0),
+    [rows]
+  );
   const segments = [
     ...top.map((row, index) => ({
       name: row.name,
@@ -204,14 +221,17 @@ export function InsightsReport({
       return `${segment.color} ${from}% ${offset}%`;
     })
     .join(', ');
-  const filtered = rows
-    .filter((row) => row.name.toLowerCase().includes(search.toLowerCase()))
-    .sort((a, b) => {
+  const filtered = useMemo(() => {
+    const query = search.toLowerCase();
+    const matches = query ? rows.filter((row) => row.name.toLowerCase().includes(query)) : rows;
+    if (sort === 'time') return matches;
+    return [...matches].sort((a, b) => {
       if (sort === 'name') return a.name.localeCompare(b.name);
       if (sort === 'days') return b.days - a.days || b.total_seconds - a.total_seconds;
       if (sort === 'heartbeats') return b.heartbeats - a.heartbeats;
       return b.total_seconds - a.total_seconds;
     });
+  }, [rows, search, sort]);
   const distributionLabel = segments
     .map((segment) => `${segment.name} ${percent(segment.seconds, total).toFixed(1)}%`)
     .join(', ');
@@ -221,6 +241,25 @@ export function InsightsReport({
     rows.slice(0, 3).reduce((sum, row) => sum + row.total_seconds, 0),
     total
   );
+  const dailyPeak = Math.max(stat?.daily_average_seconds ?? 0, stat?.best_day?.total_seconds ?? 0);
+  const measures = [
+    {
+      label: 'Editor-only activity',
+      seconds: data.comparable_seconds,
+      description: 'Excludes all AI Coding and can be zero despite measured activity.',
+    },
+    {
+      label: 'Additional measured AI',
+      seconds: data.ai_additional_seconds,
+      description: 'AI time beyond editor-only activity.',
+    },
+    {
+      label: 'Measured AI total',
+      seconds: data.ai_measured_seconds,
+      description: 'May overlap with editor-only activity.',
+    },
+  ];
+  const measurePeak = Math.max(...measures.map((item) => item.seconds ?? 0));
   if (!current) return null;
 
   return (
@@ -243,24 +282,44 @@ export function InsightsReport({
           },
           {
             label: 'Active days',
-            value: (
-              <>
-                {stat?.days_with_activity ?? unavailable}
+            value: stat ? (
+              <Dial total={stat.days_included} value={stat.days_with_activity}>
+                {stat.days_with_activity}
                 <span className="text-muted-foreground text-sm font-normal">
-                  {stat ? ` / ${stat.days_included}` : ''}
+                  / {stat.days_included}
                 </span>
-              </>
+              </Dial>
+            ) : (
+              unavailable
             ),
-            hint: 'Days with recorded activity',
+            hint: 'Days with activity',
           },
           {
             label: 'Daily average',
-            value: stat ? formatDurationShort(stat.daily_average_seconds) : unavailable,
-            hint: 'Per day with recorded activity',
+            value: stat ? (
+              <>
+                {formatDurationShort(stat.daily_average_seconds)}
+                {stat.best_day && <TimeBar total={dailyPeak} value={stat.daily_average_seconds} />}
+              </>
+            ) : (
+              unavailable
+            ),
+            hint: 'Per active day',
           },
           {
             label: 'Busiest day',
-            value: stat?.best_day ? formatDurationShort(stat.best_day.total_seconds) : unavailable,
+            value: stat?.best_day ? (
+              <>
+                {formatDurationShort(stat.best_day.total_seconds)}
+                <TimeBar
+                  color="var(--chart-2)"
+                  total={dailyPeak}
+                  value={stat.best_day.total_seconds}
+                />
+              </>
+            ) : (
+              unavailable
+            ),
             hint: stat?.best_day ? dateLabel(stat.best_day.date) : 'No recorded day available',
           },
         ]}
@@ -302,35 +361,45 @@ export function InsightsReport({
                     </small>
                   </div>
                 </div>
-                <span className={styles.chartCaption}>A small map of your attention.</span>
+                <span className={styles.chartCaption}>Share of recorded time</span>
               </div>
-              <div className={styles.legend}>
-                {top.map((row, index) => (
-                  <button
-                    aria-pressed={current.name === row.name}
-                    key={row.name}
-                    onClick={() => setSelected(row.name)}
-                    style={{ '--entry-color': COLORS[index] } as CSSProperties}
-                    type="button"
-                  >
-                    <i />
-                    <span>
-                      <strong>{row.name}</strong>
-                      <small>{formatDurationShort(row.total_seconds)}</small>
-                    </span>
-                    <b>{percent(row.total_seconds, total).toFixed(1)}%</b>
-                    <ArrowUpRight size={14} />
-                  </button>
-                ))}
-                {other > 0 && (
-                  <div className={styles.other}>
-                    <i style={{ background: COLORS[5] }} />
-                    <span>Other · {rows.length - 5} entries</span>
-                    <strong>{percent(other, total).toFixed(1)}%</strong>
-                  </div>
-                )}
-                <p>Select an entry to look a little closer.</p>
-              </div>
+              <TimeView label="Top entries">
+                <div className={styles.legend}>
+                  {top.map((row, index) => (
+                    <button
+                      aria-pressed={current.name === row.name}
+                      key={row.name}
+                      onClick={() => setSelected(row.name)}
+                      style={{ '--entry-color': COLORS[index] } as CSSProperties}
+                      type="button"
+                    >
+                      <i />
+                      <span>
+                        <strong>{row.name}</strong>
+                        <TimeBar color={COLORS[index]} total={total} value={row.total_seconds} />
+                        <small className={visual.detail}>
+                          {formatDurationShort(row.total_seconds)} ·{' '}
+                          {percent(row.total_seconds, total).toFixed(1)}%
+                        </small>
+                      </span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  ))}
+                  {other > 0 && (
+                    <div className={styles.other}>
+                      <i style={{ background: COLORS[5] }} />
+                      <span>
+                        Other · {rows.length - 5} {rows.length === 6 ? 'entry' : 'entries'}
+                        <TimeBar color={COLORS[5]} total={total} value={other} />
+                        <strong className={visual.detail}>
+                          {formatDurationShort(other)} · {percent(other, total).toFixed(1)}%
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+                  <p>Select an entry to inspect its time.</p>
+                </div>
+              </TimeView>
             </div>
             <div className={styles.compositionFooter}>
               <Layers3 size={14} />
@@ -348,7 +417,7 @@ export function InsightsReport({
             </span>
             <h3>{current.name}</h3>
             <span className={styles.spotlightRank}>
-              #{rows.indexOf(current) + 1} in {dimension.toLowerCase()}
+              #{ranks.get(current)} in {dimension.toLowerCase()}
             </span>
             <strong className={styles.spotlightTime}>
               {formatDurationShort(current.total_seconds)}
@@ -358,9 +427,7 @@ export function InsightsReport({
               <span>Share of this view</span>
               <strong>{percent(current.total_seconds, total).toFixed(1)}%</strong>
             </div>
-            <div className={styles.shareTrack}>
-              <span style={{ width: `${percent(current.total_seconds, total)}%` }} />
-            </div>
+            <TimeBar color={colorFor(current)} total={total} value={current.total_seconds} />
             <dl>
               <div>
                 <dt>Active days</dt>
@@ -423,51 +490,51 @@ export function InsightsReport({
             </label>
           </div>
         </div>
-        <div className={styles.tableScroll}>
-          <table>
-            <thead>
-              <tr>
-                <th>Rank / {dimension}</th>
-                <th>Recorded time</th>
-                <th>Share</th>
-                <th>Active days</th>
-                <th>Per active day</th>
-                <th>Heartbeats</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.slice(0, limit).map((row) => (
-                <tr data-selected={row.name === current.name} key={row.name}>
-                  <td>
-                    <button
-                      aria-pressed={row.name === current.name}
-                      onClick={() => setSelected(row.name)}
-                      type="button"
-                    >
-                      <span className={styles.rank}>
-                        {String(rows.indexOf(row) + 1).padStart(2, '0')}
-                      </span>
-                      <span>{row.name}</span>
-                      <ArrowUpRight size={13} />
-                    </button>
-                  </td>
-                  <td>{formatDurationShort(row.total_seconds)}</td>
-                  <td>
-                    <div className={styles.tableShare}>
-                      <span>{percent(row.total_seconds, total).toFixed(1)}%</span>
-                      <i>
-                        <b style={{ width: `${percent(row.total_seconds, total)}%` }} />
-                      </i>
-                    </div>
-                  </td>
-                  <td>{row.days}</td>
-                  <td>{row.days ? formatDurationShort(row.total_seconds / row.days) : '—'}</td>
-                  <td>{row.heartbeats.toLocaleString()}</td>
+        <TimeView disabled={filtered.length === 0} label="Share of recorded time">
+          <div className={styles.tableScroll}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Rank / {dimension}</th>
+                  <th>Recorded time</th>
+                  <th>Share</th>
+                  <th>Active days</th>
+                  <th>Per active day</th>
+                  <th>Heartbeats</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {filtered.slice(0, limit).map((row) => (
+                  <tr data-selected={row.name === current.name} key={row.name}>
+                    <td>
+                      <button
+                        aria-pressed={row.name === current.name}
+                        onClick={() => setSelected(row.name)}
+                        type="button"
+                      >
+                        <span className={styles.rank}>
+                          {String(ranks.get(row)).padStart(2, '0')}
+                        </span>
+                        <span>{row.name}</span>
+                        <ArrowUpRight size={13} />
+                      </button>
+                    </td>
+                    <td>{formatDurationShort(row.total_seconds)}</td>
+                    <td>
+                      <div className={styles.tableShare}>
+                        <span>{percent(row.total_seconds, total).toFixed(1)}%</span>
+                        <TimeBar color={colorFor(row)} total={total} value={row.total_seconds} />
+                      </div>
+                    </td>
+                    <td>{row.days}</td>
+                    <td>{row.days ? formatDurationShort(row.total_seconds / row.days) : '—'}</td>
+                    <td>{row.heartbeats.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </TimeView>
         {filtered.length === 0 && (
           <div className={styles.noMatches}>
             No entries match “{search}”.{' '}
@@ -496,35 +563,35 @@ export function InsightsReport({
             unavailable.
           </p>
         </div>
-        <dl>
-          <div>
-            <dt>Editor-only activity</dt>
-            <dd>
-              {data.comparable_seconds == null
-                ? 'Unavailable'
-                : formatDurationShort(data.comparable_seconds)}
-            </dd>
-            <small>Excludes all AI Coding; can be zero despite measured activity</small>
-          </div>
-          <div>
-            <dt>Additional measured AI</dt>
-            <dd>
-              {data.ai_additional_seconds == null
-                ? 'Unavailable'
-                : formatDurationShort(data.ai_additional_seconds)}
-            </dd>
-            <small>AI time beyond editor-only activity</small>
-          </div>
-          <div>
-            <dt>Measured AI total</dt>
-            <dd>
-              {data.ai_measured_seconds == null
-                ? 'Unavailable'
-                : formatDurationShort(data.ai_measured_seconds)}
-            </dd>
-            <small>May overlap with editor-only activity</small>
-          </div>
-        </dl>
+        <TimeView
+          disabled={measures.every((item) => item.seconds == null)}
+          label="Compared on one scale"
+        >
+          <dl>
+            {measures.map(({ label, seconds, description }, index) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>
+                  {seconds == null ? (
+                    'Unavailable'
+                  ) : (
+                    <>
+                      <TimeBar
+                        color={index === 0 ? 'var(--chart-2)' : 'var(--primary)'}
+                        total={measurePeak}
+                        value={seconds}
+                      />
+                      <span className={seconds > 0 ? visual.detail : undefined}>
+                        {formatDurationShort(seconds)}
+                      </span>
+                    </>
+                  )}
+                </dd>
+                <small>{description}</small>
+              </div>
+            ))}
+          </dl>
+        </TimeView>
       </section>
     </div>
   );

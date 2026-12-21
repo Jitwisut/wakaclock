@@ -4,7 +4,9 @@ import * as React from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { useActivePreset } from '@/components/active-theme';
 import { Button } from '@/components/ui/button';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { listOrganizationTeams, updateOrganizationSharing } from '@/lib/wakaclock/endpoints-v2';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
@@ -17,6 +19,8 @@ import {
 } from '@/lib/wakaclock/team-endpoints';
 import type { TeamMetric, TeamWorkItem } from '@/lib/wakaclock/team-types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
+
+import { WorkChart } from './team-activity.native';
 
 export function teamCostLabel(metric: TeamMetric): string {
   if (metric.value === null) {
@@ -97,6 +101,7 @@ export function TeamInsightsPanel({
   start: string;
   timezone: string;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const client = useQueryClient();
   const [teamId, setTeamId] = React.useState<string | undefined>();
@@ -276,6 +281,12 @@ export function TeamInsightsPanel({
           {start}–{end} · {timezone}. Costs are estimates from received usage, separate from
           subscription charges.
         </p>
+        {cinema && workItems && workItems.length > 0 && (
+          <section className="my-4 border-y py-4">
+            <h4>GitHub activity · independent of report week</h4>
+            <WorkChart items={workItems} key={teamId ?? ''} />
+          </section>
+        )}
         <QueryState error={insights.error} isLoading={insights.isLoading}>
           {report && (
             <div className="mt-3 space-y-2">

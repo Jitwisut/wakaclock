@@ -1,0 +1,232 @@
+.surface {
+  max-width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  --edge: color-mix(in oklab, var(--primary) 16%, var(--border));
+}
+.surface > :global(.border),
+.surface > div > section:global(.border) {
+  min-width: 0;
+  padding: clamp(0.85rem, 3cqi, 1.4rem);
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+  background: linear-gradient(
+    125deg,
+    color-mix(in oklab, var(--primary) 6%, var(--card)),
+    var(--card) 55%
+  );
+  box-shadow:
+    inset 0 2px #ffffff12,
+    0 4px #0002,
+    0 10px 22px #0000000a;
+}
+.surface :is(h3, h4, h5),
+.surface > div > p:first-child,
+.surface section > p:first-child:global(.font-medium) {
+  text-align: start;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.surface :is(article, ul, form, section section) {
+  background: color-mix(in oklab, var(--background) 40%, transparent);
+  border-radius: 0.8rem;
+  border-color: var(--border);
+}
+.surface form {
+  padding: 0.75rem;
+  justify-content: flex-start;
+}
+.surface :is(input, select, textarea, button) {
+  max-width: 100%;
+  min-width: 0;
+}
+.surface :is(button, select, input:not([type='checkbox'], [type='radio'])) {
+  min-height: 2.35rem;
+}
+.surface button {
+  white-space: normal;
+  height: auto;
+  padding-block: 0.45rem;
+  overflow-wrap: anywhere;
+}
+.surface
+  :is(select, textarea, input:not([type='checkbox'], [type='radio']), button:not([data-slot])) {
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background-color: var(--card);
+  padding: 0.45rem 0.7rem;
+  box-shadow:
+    inset 0 1px #ffffff0f,
+    0 2px #0001;
+}
+.surface button:not([data-slot]):enabled:hover,
+.surface select:hover {
+  border-color: var(--primary);
+  cursor: pointer;
+}
+.surface button:disabled {
+  opacity: 0.55;
+}
+.surface :is(input, select, button, textarea, a):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.surface input[type='checkbox'] {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--primary);
+}
+.surface section:has(> table) {
+  overflow-x: auto;
+}
+.surface :is(section, article, div) > button:has(+ button) {
+  margin-inline-end: 0.5rem;
+}
+.surface th,
+.surface td {
+  padding: 0.65rem;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+  min-width: 8rem;
+}
+.surface table {
+  width: 100%;
+  font-size: 0.85rem;
+  overflow-wrap: normal;
+}
+.surface th {
+  background: var(--muted);
+}
+.surface :is([role='alert'], [role='status']) {
+  border-inline-start: 3px solid var(--edge);
+  padding-inline-start: 0.7rem;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-bottom: 1rem;
+}
+.heading svg {
+  box-sizing: content-box;
+  flex: none;
+  padding: 0.7rem;
+  color: var(--primary);
+  border-radius: 0.8rem;
+  background: color-mix(in oklab, var(--primary) 11%, var(--card));
+  box-shadow:
+    inset 0 1px #ffffff26,
+    0 3px #0002;
+}
+.heading p {
+  color: var(--muted-foreground);
+  font-size: 0.85rem;
+}
+.chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.85rem 1.35rem;
+  padding: 1rem;
+  border-radius: 0.9rem;
+  background: color-mix(in oklab, var(--background) 62%, transparent);
+  box-shadow:
+    inset 0 2px 5px #0002,
+    0 1px #ffffff12;
+  font-variant-numeric: tabular-nums;
+}
+.chart figcaption {
+  grid-column: 1/-1;
+  font-weight: 600;
+}
+.ring {
+  display: grid;
+  place-items: center;
+  width: clamp(4rem, 15cqi, 6rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 2px 1px #fff4,
+    inset 0 -3px #0002,
+    0 4px 0 #0003,
+    0 6px 10px #0002;
+}
+.ring strong {
+  display: grid;
+  place-items: center;
+  width: 74%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: inset 0 3px 5px #0003;
+  font-size: clamp(1rem, 3cqi, 1.25rem);
+}
+.chart dl {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.83rem;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.chart dl div {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1/-1;
+  align-items: center;
+}
+.chart dd {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  font-weight: 600;
+}
+.chart dd span {
+  flex: 1;
+  border-radius: 1rem;
+  background: var(--muted);
+  box-shadow: inset 0 2px 4px #0003;
+}
+.chart i {
+  display: block;
+  height: 0.65rem;
+  border-radius: 1rem;
+  background-image: linear-gradient(#fff4, transparent 48%, #0002);
+  box-shadow: 0 2px #0003;
+}
+@container (width<30rem) {
+  .surface li > span:first-child {
+    flex-basis: 100%;
+  }
+  .surface form > :is(button, input, select) {
+    width: 100%;
+  }
+  .surface :is(button, select) {
+    min-height: 2.75rem;
+  }
+  .chart {
+    padding: 0.75rem;
+    gap: 0.75rem;
+  }
+  .chart dl {
+    grid-template-columns: 1fr;
+  }
+  .chart dl div {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+.surface button[data-action='disconnect'] {
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid color-mix(in oklab, var(--destructive) 65%, var(--border));
+}
+.surface button[data-action='disconnect']:hover {
+  background: color-mix(in oklab, var(--destructive) 14%, var(--card));
+}

@@ -5,7 +5,11 @@ import * as React from 'react';
 import { DiffIcon, FilesIcon, FolderGit2Icon, PencilLineIcon, SparklesIcon } from 'lucide-react';
 import { motion } from 'motion/react';
 
+import { useActivePreset } from '@/components/active-theme';
 import { CountAnimation } from '@/components/ui/custom/count-animation';
+import { Dial, TimeBar } from '@/components/wakaclock/analytics/analytics-time-visuals';
+import visual from '@/components/wakaclock/analytics/analytics-time-visuals.module.css';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { cn } from '@/lib/utils';
 import type { HeartbeatSummary } from '@/lib/wakaclock/heartbeat-stats';
@@ -38,6 +42,7 @@ function Tile({
   index: number;
   label: string;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const reduced = useReducedMotion();
   const Icon = icon;
   return (
@@ -48,12 +53,16 @@ function Tile({
         'bg-card text-card-foreground flex min-w-0 flex-col gap-3 rounded-2xl border p-4 shadow-xs sm:p-5',
         className
       )}
-      initial={reduced ? false : { opacity: 0, y: 12 }}
-      onPointerMove={(event) => {
-        const rect = event.currentTarget.getBoundingClientRect();
-        event.currentTarget.style.setProperty('--mx', `${event.clientX - rect.left}px`);
-        event.currentTarget.style.setProperty('--my', `${event.clientY - rect.top}px`);
-      }}
+      initial={cinema || reduced ? false : { opacity: 0, y: 12 }}
+      onPointerMove={
+        cinema
+          ? undefined
+          : (event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              event.currentTarget.style.setProperty('--mx', `${event.clientX - rect.left}px`);
+              event.currentTarget.style.setProperty('--my', `${event.clientY - rect.top}px`);
+            }
+      }
       transition={{ delay: 0.08 * index, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
     >
       <div className="text-muted-foreground flex items-center gap-2 text-xs font-medium">
@@ -66,15 +75,24 @@ function Tile({
 }
 
 function Figure({ value }: { value: number }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   return (
     <div className="text-3xl font-semibold tracking-tight tabular-nums">
-      <CountAnimation duration={0.9} value={value} />
+      {cinema ? value.toLocaleString() : <CountAnimation duration={0.9} value={value} />}
     </div>
   );
 }
 
 function Ring({ value }: { value: number }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const reduced = useReducedMotion();
+  if (cinema) {
+    return (
+      <Dial total={1} value={value}>
+        {null}
+      </Dial>
+    );
+  }
   const r = 15;
   const c = 2 * Math.PI * r;
   return (
@@ -85,7 +103,7 @@ function Ring({ value }: { value: number }) {
         cx="20"
         cy="20"
         fill="none"
-        initial={reduced ? false : { strokeDashoffset: c }}
+        initial={cinema || reduced ? false : { strokeDashoffset: c }}
         r={r}
         stroke="oklch(0.78 0.15 75)"
         strokeDasharray={c}
@@ -102,7 +120,9 @@ function formatLines(value: number) {
 }
 
 export function StatTiles({ summary }: { summary: HeartbeatSummary }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const reduced = useReducedMotion();
+  const [details, setDetails] = React.useState(false);
   const writeShare = share(summary.writes, summary.total);
   const lineSegments = [
     { label: 'AI', lines: summary.aiLines, tone: AI_TONE },
@@ -116,7 +136,7 @@ export function StatTiles({ summary }: { summary: HeartbeatSummary }) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-6">
       <Tile icon={PencilLineIcon} index={0} label="Writes">
-        <div className="flex items-end justify-between gap-2">
+        <div className={cn('flex items-end justify-between gap-2', cinema && 'flex-wrap')}>
           <Figure value={summary.writes} />
           <Ring value={writeShare} />
         </div>
@@ -134,18 +154,26 @@ export function StatTiles({ summary }: { summary: HeartbeatSummary }) {
 
       <Tile icon={FolderGit2Icon} index={2} label="Projects">
         <Figure value={summary.projects.length} />
-        <div aria-hidden="true" className="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
-          {summary.projects.slice(0, 8).map((p) => (
-            <span
-              className="h-full rounded-full"
-              key={p.label}
-              style={{
-                background: timelineProjectColor(p.label),
-                flexGrow: p.count,
-              }}
-            />
-          ))}
-        </div>
+        {cinema ? (
+          <TimeBar
+            color={timelineProjectColor(summary.projects[0]?.label ?? '')}
+            total={summary.total}
+            value={summary.projects[0]?.count ?? 0}
+          />
+        ) : (
+          <div aria-hidden="true" className="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+            {summary.projects.slice(0, 8).map((p) => (
+              <span
+                className="h-full rounded-full"
+                key={p.label}
+                style={{
+                  background: timelineProjectColor(p.label),
+                  flexGrow: p.count,
+                }}
+              />
+            ))}
+          </div>
+        )}
         <p className="text-muted-foreground truncate text-xs">
           {summary.projects[0] ? `Most active: ${summary.projects[0].label}` : 'No projects yet'}
         </p>
@@ -153,15 +181,19 @@ export function StatTiles({ summary }: { summary: HeartbeatSummary }) {
 
       <Tile icon={SparklesIcon} index={3} label="AI heartbeats">
         <Figure value={summary.aiEvents} />
-        <div className="bg-muted h-1.5 overflow-hidden rounded-full">
-          <motion.div
-            animate={{ scaleX: share(summary.aiEvents, summary.total) }}
-            className="h-full origin-left rounded-full"
-            initial={reduced ? false : { scaleX: 0 }}
-            style={{ background: AI_TONE }}
-            transition={{ duration: 1, ease: [0.22, 1, 0.36, 1] }}
-          />
-        </div>
+        {cinema ? (
+          <TimeBar color={AI_TONE} total={summary.total} value={summary.aiEvents} />
+        ) : (
+          <div className="bg-muted h-1.5 overflow-hidden rounded-full">
+            <motion.div
+              animate={{ scaleX: share(summary.aiEvents, summary.total) }}
+              className="h-full origin-left rounded-full"
+              initial={cinema || reduced ? false : { scaleX: 0 }}
+              style={{ background: AI_TONE }}
+              transition={{ duration: 1, ease: [0.22, 1, 0.36, 1] }}
+            />
+          </div>
+        )}
         <p className="text-muted-foreground text-xs">
           {percent(summary.aiEvents, summary.total)} verified or inferred AI
         </p>
@@ -178,14 +210,18 @@ export function StatTiles({ summary }: { summary: HeartbeatSummary }) {
         </div>
         <div
           aria-hidden="true"
-          className="bg-muted flex h-2 gap-0.5 overflow-hidden rounded-full"
+          className={
+            cinema
+              ? cn(visual.bevel, 'bg-muted flex h-3.5 overflow-hidden')
+              : 'bg-muted flex h-2 gap-0.5 overflow-hidden rounded-full'
+          }
         >
           {changed > 0 &&
             lineSegments.map((s) => (
               <motion.span
                 animate={{ opacity: 1 }}
                 className="h-full"
-                initial={reduced ? false : { opacity: 0 }}
+                initial={cinema || reduced ? false : { opacity: 0 }}
                 key={s.label}
                 style={{ background: s.tone, flexGrow: s.lines.added + s.lines.deleted }}
                 transition={{ duration: 0.8 }}
@@ -197,12 +233,26 @@ export function StatTiles({ summary }: { summary: HeartbeatSummary }) {
             <li className="flex items-center gap-1.5" key={s.label}>
               <span className="size-2 rounded-full" style={{ background: s.tone }} />
               {s.label}
-              <span className="text-foreground font-mono tabular-nums">
+              <span
+                className={
+                  cinema && !details ? 'sr-only' : 'text-foreground font-mono tabular-nums'
+                }
+              >
                 +{formatLines(s.lines.added)} −{formatLines(s.lines.deleted)}
               </span>
             </li>
           ))}
         </ul>
+        {cinema && (
+          <button
+            aria-pressed={details}
+            className="text-muted-foreground hover:text-foreground cursor-pointer self-start text-xs underline underline-offset-4"
+            onClick={() => setDetails(!details)}
+            type="button"
+          >
+            {details ? 'Hide line counts' : 'Show line counts'}
+          </button>
+        )}
       </Tile>
     </div>
   );

@@ -25,6 +25,8 @@ import type {
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TeamMix } from './team-visuals';
+
 export const TEAM_ROLE_LABELS: Record<TeamRole, string> = {
   lead: 'Lead',
   member: 'Member',
@@ -94,6 +96,12 @@ function TeamMembers({
         isLoading={members.isLoading}
         skeletonClassName="h-24 w-full"
       >
+        <TeamMix
+          group={(member) => member.role}
+          items={members.data}
+          labels={TEAM_ROLE_LABELS}
+          title={`${team.name} · team roles`}
+        />
         <ul aria-label={`${team.name} members`} className="divide-y rounded-md border">
           {members.data?.map((member) => (
             <li className="flex flex-wrap items-center gap-2 px-3 py-2" key={member.user_id}>

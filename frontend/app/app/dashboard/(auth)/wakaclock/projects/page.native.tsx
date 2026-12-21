@@ -28,6 +28,9 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import type { ProjectAnalyticsCard, ProjectAnalyticsListResponse } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { ProjectDistribution, projectHref, share, TimeBar } from './project-visuals';
+import styles from './project-visuals.module.css';
+
 type ProjectSort =
   | 'ai_changes'
   | 'duration'
@@ -38,16 +41,26 @@ type ProjectSort =
   | 'tokens';
 
 function nullablePercent(value: null | number) {
-  return value === null ? '—' : `${value.toFixed(1)}%`;
+  return value == null ? '—' : `${value.toFixed(1)}%`;
 }
 
-function ProjectRow({ project }: { project: ProjectAnalyticsCard }) {
+const ProjectRow = React.memo(function ProjectTableRow({
+  project,
+  total,
+  start,
+  end,
+}: {
+  end: string;
+  project: ProjectAnalyticsCard;
+  start: string;
+  total: number;
+}) {
   return (
     <TableRow className="hover:bg-accent/60">
       <TableCell className="max-w-64">
         <Link
           className="hover:text-primary block truncate font-medium underline-offset-4 hover:underline"
-          href={`/dashboard/wakaclock/projects/${project.project_id}`}
+          href={projectHref(project.project_id, start, end)}
         >
           {project.name}
         </Link>
@@ -57,6 +70,7 @@ function ProjectRow({ project }: { project: ProjectAnalyticsCard }) {
       </TableCell>
       <TableCell className="text-right font-medium tabular-nums">
         {formatDurationShort(project.total_seconds)}
+        <TimeBar percent={share(project.total_seconds, total)} />
       </TableCell>
       <TableCell className="text-right tabular-nums">
         {project.ai_verified.changes.toLocaleString()}
@@ -81,7 +95,7 @@ function ProjectRow({ project }: { project: ProjectAnalyticsCard }) {
       </TableCell>
     </TableRow>
   );
-}
+});
 
 const SORTS = [
   ['duration', 'Duration'],
@@ -96,6 +110,7 @@ const SORTS = [
 function ProjectsAnalytics() {
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const { start, end, setRange } = useWakaclockRange(30);
+  const [expanded, setExpanded] = React.useState(false);
   const [sort, setSort] = React.useState<ProjectSort>('duration');
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const { data, error, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
@@ -121,9 +136,8 @@ function ProjectsAnalytics() {
         }),
       queryKey: [...wakaclockKeys.projectAnalytics(userId, start, end, timezone), sort],
     });
-  const pages = data?.pages ?? [];
-  const firstPage = pages[0];
-  const items = pages.flatMap((page) => page.items);
+  const firstPage = data?.pages[0];
+  const items = React.useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -132,9 +146,23 @@ function ProjectsAnalytics() {
         description="Stable project identities keep links valid through renames and merges. Open one to inspect activity, attribution, files and branches."
         title="Projects"
       >
+        <label className="flex items-center gap-3 text-sm md:hidden">
+          Sort by
+          <select
+            className="bg-card min-h-11 flex-1 rounded-md border px-3"
+            onChange={(event) => setSort(event.target.value as ProjectSort)}
+            value={sort}
+          >
+            {SORTS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
         <div
           aria-label="Project sort"
-          className="no-scrollbar bg-muted inline-flex max-w-full gap-0.5 overflow-x-auto rounded-lg p-0.5 shadow-[inset_0_0_0_1px_var(--border)]"
+          className="no-scrollbar bg-muted hidden max-w-full gap-0.5 overflow-x-auto rounded-lg p-0.5 shadow-[inset_0_0_0_1px_var(--border)] md:inline-flex"
           role="group"
         >
           {SORTS.map(([value, label]) => (
@@ -164,27 +192,57 @@ function ProjectsAnalytics() {
       >
         {firstPage && (
           <div className="flex flex-col gap-5">
-            <MetricStrip
-              aria-label="Projects summary"
-              metrics={[
-                { label: 'Projects', value: firstPage.totals.project_count.toLocaleString() },
-                { label: 'Total', value: formatDurationShort(firstPage.totals.total_seconds) },
-                ...(firstPage.totals.comparable_seconds !== undefined
-                  ? [
-                      {
-                        label: 'Editor-only activity',
-                        value: formatDurationShort(firstPage.totals.comparable_seconds),
-                      },
-                      {
-                        label: 'Additional AI',
-                        value: formatDurationShort(firstPage.totals.ai_additional_seconds ?? 0),
-                      },
-                    ]
-                  : []),
-              ]}
+            <ProjectDistribution
+              count={firstPage.totals.project_count}
+              end={end}
+              items={items}
+              start={start}
+              total={firstPage.totals.total_seconds}
             />
+            <details className={styles.disclosure}>
+              <summary>Time breakdown</summary>
+              <MetricStrip
+                aria-label="Projects summary"
+                metrics={[
+                  { label: 'Projects', value: firstPage.totals.project_count.toLocaleString() },
+                  { label: 'Total', value: formatDurationShort(firstPage.totals.total_seconds) },
+                  ...(firstPage.totals.comparable_seconds !== undefined
+                    ? [
+                        {
+                          label: 'Editor-only activity',
+                          value: formatDurationShort(firstPage.totals.comparable_seconds),
+                        },
+                        {
+                          label: 'Additional AI',
+                          value:
+                            firstPage.totals.ai_additional_seconds == null
+                              ? 'Unavailable'
+                              : formatDurationShort(firstPage.totals.ai_additional_seconds),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </details>
+            <div className={styles.caption}>
+              <h2>All projects</h2>
+              <Button
+                aria-pressed={expanded}
+                onClick={() => setExpanded(!expanded)}
+                type="button"
+                variant="outline"
+              >
+                {expanded ? 'Hide' : 'Show'} attribution
+              </Button>
+            </div>
+            {expanded && (
+              <p className="text-muted-foreground text-xs">
+                Changes count lines by actor. AI share and coverage describe event attribution, not
+                authorship.
+              </p>
+            )}
             <Card className="gap-0 overflow-hidden py-0">
-              <Table>
+              <Table className={styles.projects} data-expanded={expanded}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Project</TableHead>
@@ -200,15 +258,17 @@ function ProjectsAnalytics() {
                 </TableHeader>
                 <TableBody>
                   {items.map((project) => (
-                    <ProjectRow key={project.project_id} project={project} />
+                    <ProjectRow
+                      end={end}
+                      key={project.project_id}
+                      project={project}
+                      start={start}
+                      total={firstPage.totals.total_seconds}
+                    />
                   ))}
                 </TableBody>
               </Table>
             </Card>
-            <p className="text-muted-foreground text-xs">
-              Changes are measured line changes per actor; the AI share and coverage describe
-              attributed events, not authorship.
-            </p>
             {hasNextPage && (
               <Button
                 className="self-start"

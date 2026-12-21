@@ -15,6 +15,7 @@ import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 import { CopilotDailyPanel } from './copilot-daily-panel';
 import { CopilotWeeklyPanel } from './copilot-weekly-panel';
 import { TeamGithubSessions } from './team-github-sessions';
+import { TeamMix } from './team-visuals';
 
 function costText(metric: { reason: null | string; value: null | number }) {
   return metric.value === null
@@ -150,6 +151,14 @@ export function TeamGithubPanel({ organizationId }: { organizationId: string }) 
                 <p>
                   Sync: {visible.health.status} · {visible.health.reason}
                 </p>
+                {visible.can_manage && (
+                  <TeamMix
+                    group={(repo) => (repo.enabled ? 'enabled' : 'disabled')}
+                    items={visible.repositories}
+                    labels={{ enabled: 'Enabled', disabled: 'Disabled' }}
+                    title="Repository access"
+                  />
+                )}
                 <CopilotDailyPanel
                   connection={visible}
                   key={`copilot:${scope}`}
@@ -251,6 +260,7 @@ export function TeamGithubPanel({ organizationId }: { organizationId: string }) 
                       Resync
                     </Button>
                     <Button
+                      data-action="disconnect"
                       disabled={operation.isPending}
                       onClick={() => run(() => github.disconnectGithub(organizationId))}
                     >

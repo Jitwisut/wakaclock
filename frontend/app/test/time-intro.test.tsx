@@ -10,6 +10,7 @@ import {
   INTRO_REVEAL_MS,
   INTRO_WARM_MS,
   introGoal,
+  introSegment,
   introStep,
   stepIntro,
   TimeIntro,
@@ -48,6 +49,16 @@ describe('intro progress', () => {
     expect(stepIntro(0.8, 0.3, 0, 10_000, 16)).toBe(0.8);
     // Close enough snaps to the cap, so the count can actually reach 100.
     expect(stepIntro(0.998, 1, 0, 10_000, 16)).toBe(1);
+  });
+
+  it('hands off at the displayed fraction and never reaches 100 until warm', () => {
+    const start = 0.043;
+    const partial = introSegment(start, 0.62, 300);
+    expect(partial[0]).toBe(start);
+    expect(partial.every((n, i) => n < 0.9 && (!i || n >= partial[i - 1]))).toBe(true);
+    const finish = introSegment(partial[42], 1, 972);
+    expect(finish[0]).toBe(partial[42]);
+    expect(finish.at(-1)).toBe(1);
   });
 
   it('names the step the count is on', () => {
@@ -129,6 +140,30 @@ describe('TimeIntro', () => {
     expect(root.dataset.intro).toBe('done');
   });
 
+  it('runs the track and three digit strips independently of React frames and cancels them on skip', () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ currentTime: 160, cancel }));
+    Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
+    try {
+      const { container } = mount();
+      expect(container.querySelectorAll('.tx-intro-count > span')).toHaveLength(3);
+      expect(animate).toHaveBeenCalledTimes(4);
+      advance(300);
+      expect(animate).toHaveBeenCalledTimes(4);
+      act(() => setTimeUi({ sceneStatus: 'loading' }));
+      expect(cancel).toHaveBeenCalledTimes(4);
+      expect(animate).toHaveBeenCalledTimes(8);
+      act(() => {
+        window.dispatchEvent(new Event('pointerdown'));
+      });
+      expect(cancel).toHaveBeenCalledTimes(8);
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'animate', original);
+      else Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
   it('waits for the page load event and opens anyway once the scene is too slow', () => {
     Object.defineProperty(document, 'readyState', { configurable: true, value: 'loading' });
     const { container } = mount();
@@ -139,6 +174,26 @@ describe('TimeIntro', () => {
     advance(INTRO_MAX_MS + 1000);
     advance(INTRO_HOLD_MS);
     expect(container.querySelector('.tx-intro')).toHaveAttribute('data-phase', 'reveal');
+  });
+
+  it('uses the painted curtain age when the first server response is slow', () => {
+    vi.advanceTimersByTime(INTRO_FAILSAFE_MS + 100);
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value: () => [{ currentTime: 1500 }],
+    });
+    try {
+      const { container } = mount();
+      advance(32);
+      expect(container.querySelector('.tx-intro')).toHaveAttribute('data-phase', 'loading');
+      expect(
+        Number(container.querySelector('.tx-intro-count')?.textContent)
+      ).toBeGreaterThanOrEqual(10);
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'getAnimations', original);
+      else Reflect.deleteProperty(Element.prototype, 'getAnimations');
+    }
   });
 
   it('skips the opening for reduced motion and for a late hydration', () => {

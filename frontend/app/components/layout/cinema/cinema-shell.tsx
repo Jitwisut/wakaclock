@@ -3,7 +3,7 @@
 import * as React from 'react';
 
 import { MenuIcon, PanelLeftIcon } from 'lucide-react';
-import { motion, MotionConfig } from 'motion/react';
+import { MotionConfig } from 'motion/react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 
@@ -29,7 +29,7 @@ import { activeScene, type CinemaScene, cinemaScenes } from './cinema-nav';
 import { CinemaSceneProvider } from './cinema-scene-context';
 import styles from './cinema-shell.module.css';
 
-const EASE = [0.16, 1, 0.3, 1] as const;
+type Navigation = ReturnType<typeof useScenes>;
 
 function useScenes() {
   const groups = useVisibleNavItems();
@@ -44,14 +44,9 @@ function useScenes() {
   return { active, hrefFor, pathname, scenes };
 }
 
-/**
- * The navigation rail. Each section is a numbered "scene"; the current one carries a 2px
- * green rule that glides between entries. Collapsed, the rail shows icon and number with a
- * tooltip; open, titles slide in and Analytics lists its views.
- */
-function CinemaRail() {
+function CinemaRail({ navigation }: { navigation: Navigation }) {
   const { open, toggleSidebar } = useSidebar();
-  const { active, hrefFor, scenes } = useScenes();
+  const { active, hrefFor, scenes } = navigation;
 
   return (
     <aside aria-label="Dashboard navigation" className={styles.rail} data-testid="cinema-rail">
@@ -72,7 +67,7 @@ function CinemaRail() {
           />
         ))}
       </nav>
-      <div className={styles.railFoot}>
+      <div className={styles.railFoot} data-development={process.env.NODE_ENV === 'development'}>
         <button
           aria-expanded={open}
           aria-label={open ? 'Collapse navigation' : 'Expand navigation'}
@@ -81,7 +76,8 @@ function CinemaRail() {
           onClick={toggleSidebar}
           type="button"
         >
-          <PanelLeftIcon />
+          <PanelLeftIcon aria-hidden />
+          {open && <span>Collapse</span>}
         </button>
       </div>
     </aside>
@@ -110,19 +106,9 @@ function RailScene({
       data-active={active}
       href={hrefFor(item.href)}
     >
-      {active && (
-        <motion.span
-          aria-hidden
-          className={styles.marker}
-          layoutId="cinema-rail-marker"
-          transition={{ type: 'spring', stiffness: 520, damping: 42 }}
-        />
-      )}
-      <span className={styles.sceneMark}>
-        {Icon && <Icon aria-hidden />}
-        <span aria-hidden className={styles.sceneNumber}>
-          {number}
-        </span>
+      {active && <span aria-hidden className={styles.marker} />}
+      <span aria-hidden className={styles.sceneMark}>
+        {Icon ? <Icon /> : number}
       </span>
       <span className={styles.sceneTitle}>
         {item.title}
@@ -161,13 +147,15 @@ function RailScene({
 
 /** Small screens: the whole navigation as a full-screen index of numbered scenes. */
 function CinemaIndex({
+  navigation,
   onOpenChange,
   open,
 }: {
+  navigation: Navigation;
   onOpenChange: (open: boolean) => void;
   open: boolean;
 }) {
-  const { active, hrefFor, scenes } = useScenes();
+  const { active, hrefFor, scenes } = navigation;
   const close = () => onOpenChange(false);
 
   return (
@@ -178,27 +166,26 @@ function CinemaIndex({
           <SheetDescription className="sr-only">Every section of the dashboard.</SheetDescription>
         </div>
         <nav aria-label="Primary" className={styles.indexList}>
-          {scenes.map((scene, order) => {
+          {scenes.map((scene) => {
+            const Icon = scene.item.icon;
             const isActive = active.scene?.item.href === scene.item.href;
             return (
-              <motion.div
-                animate={{ opacity: 1, y: 0 }}
-                className={styles.indexItem}
-                data-active={isActive}
-                initial={{ opacity: 0, y: 14 }}
-                key={scene.item.href}
-                transition={{ delay: 0.04 + order * 0.025, duration: 0.5, ease: EASE }}
-              >
-                <span aria-hidden className={styles.indexNumber}>
-                  {scene.number}
-                </span>
+              <div className={styles.indexItem} data-active={isActive} key={scene.item.href}>
                 <Link
                   aria-current={isActive && !active.subHref ? 'page' : undefined}
                   className={styles.indexTitle}
                   href={hrefFor(scene.item.href)}
                   onClick={close}
                 >
+                  <span aria-hidden className={styles.sceneMark}>
+                    {Icon ? <Icon /> : scene.number}
+                  </span>
                   {scene.item.title}
+                  {Icon && (
+                    <span aria-hidden className={styles.indexNumber}>
+                      {scene.number}
+                    </span>
+                  )}
                 </Link>
                 {isActive && scene.item.items && (
                   <span className={styles.indexSubs}>
@@ -214,7 +201,7 @@ function CinemaIndex({
                     ))}
                   </span>
                 )}
-              </motion.div>
+              </div>
             );
           })}
         </nav>
@@ -224,14 +211,21 @@ function CinemaIndex({
 }
 
 /** The slate: scene number and where you are, then the account and status controls. */
-function CinemaSlate({ onOpenIndex }: { onOpenIndex: () => void }) {
-  const { active, pathname } = useScenes();
+function CinemaSlate({
+  navigation,
+  onOpenIndex,
+}: {
+  navigation: Navigation;
+  onOpenIndex: () => void;
+}) {
+  const { active, pathname } = navigation;
   const logout = useWakaclockUserStore((store) => store.logout);
   const trail = React.useMemo(() => breadcrumbFor(pathname), [pathname]);
 
   return (
     <header className={styles.slate} data-slot="cinema-slate" data-testid="cinema-slate">
       <button
+        aria-haspopup="dialog"
         aria-label="Open navigation"
         className={styles.menuButton}
         data-testid="cinema-index-open"
@@ -247,7 +241,7 @@ function CinemaSlate({ onOpenIndex }: { onOpenIndex: () => void }) {
           </span>
         )}
         {trail.length > 0 && (
-          <nav aria-label="Breadcrumb" className="hidden min-w-0 lg:block">
+          <nav aria-label="Breadcrumb" className={styles.breadcrumb}>
             <ol className={styles.slateTrail}>
               {trail.map((crumb, index) => {
                 const last = index === trail.length - 1;
@@ -272,7 +266,7 @@ function CinemaSlate({ onOpenIndex }: { onOpenIndex: () => void }) {
           </nav>
         )}
       </div>
-      <Search />
+      <Search labels={{ inputPlaceholder: 'Search dashboard' }} />
       <div className={styles.slateTools}>
         <SubscriptionBadge />
         <UserSwitcher />
@@ -297,7 +291,8 @@ function CinemaSlate({ onOpenIndex }: { onOpenIndex: () => void }) {
 export function CinemaShell({ children }: { children: React.ReactNode }) {
   const { open } = useSidebar();
   const [indexOpen, setIndexOpen] = React.useState(false);
-  const { active, pathname } = useScenes();
+  const navigation = useScenes();
+  const { active, pathname } = navigation;
 
   React.useEffect(() => {
     setIndexOpen(false);
@@ -309,14 +304,14 @@ export function CinemaShell({ children }: { children: React.ReactNode }) {
         <a className={styles.skip} href="#cinema-main">
           Skip to content
         </a>
-        <CinemaRail />
+        <CinemaRail navigation={navigation} />
         <div className={styles.column}>
-          <CinemaSlate onOpenIndex={() => setIndexOpen(true)} />
+          <CinemaSlate navigation={navigation} onOpenIndex={() => setIndexOpen(true)} />
           <main className={styles.main} id="cinema-main" tabIndex={-1}>
             <CinemaSceneProvider value={active.scene}>{children}</CinemaSceneProvider>
           </main>
         </div>
-        <CinemaIndex onOpenChange={setIndexOpen} open={indexOpen} />
+        <CinemaIndex navigation={navigation} onOpenChange={setIndexOpen} open={indexOpen} />
       </div>
     </MotionConfig>
   );

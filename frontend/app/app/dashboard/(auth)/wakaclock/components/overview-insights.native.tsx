@@ -24,10 +24,13 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import type { BreakdownItem, PeriodComparison } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TimeBar, TimeGroup } from './overview-time-visuals';
+import styles from './overview-time-visuals.module.css';
 import { OVERVIEW_RANGE_DAYS } from './overview-toolbar';
 import { TOP_PROJECTS_LIMIT } from './top-projects';
 
 interface Insight {
+  chart?: React.ReactNode;
   color: string;
   href?: string;
   icon: React.ReactNode;
@@ -54,9 +57,8 @@ export function leadingItem(items: readonly BreakdownItem[]): BreakdownItem | un
 }
 
 /**
- * "Highlights": a one-line read of the range plus four insight cards. Nothing here is a
- * new calculation — every number is a value the API already returned, formatted with the
- * same presenter/formatter the analytics card uses. It shares the dashboard-analytics and
+ * The project bar uses only the listed projects as its scale. All displayed durations
+ * come from the API. This shares the dashboard-analytics and
  * top-projects query keys with the panels below, so it costs no extra requests.
  */
 export function OverviewInsights() {
@@ -91,9 +93,20 @@ export function OverviewInsights() {
   const language = leadingItem(data?.breakdowns.languages.items ?? []);
   const project = projects.data?.items[0];
 
+  const listedSeconds =
+    projects.data?.items.reduce((sum, item) => sum + item.total_seconds, 0) ?? 0;
   const insights: Insight[] = [];
   if (comparison && period) {
+    const peak = Math.max(comparison.current_seconds, comparison.previous_seconds);
     insights.push({
+      chart: (
+        <div>
+          Current
+          <TimeBar max={peak} value={comparison.current_seconds} />
+          <div className="mt-2">Previous</div>
+          <TimeBar blue max={peak} value={comparison.previous_seconds} />
+        </div>
+      ),
       color: 'var(--chart-1)',
       icon: TREND[comparison.direction].icon,
       label: period.label,
@@ -103,18 +116,36 @@ export function OverviewInsights() {
     });
   }
   if (data) {
+    const averagePeak = Math.max(
+      data.summary.active_day_average_seconds,
+      data.summary.calendar_day_average_seconds
+    );
     insights.push(
       {
         color: 'var(--chart-2)',
         icon: <GaugeIcon />,
         label: 'Active-day average',
-        sub: 'Average across the days you coded in this range',
+        chart: (
+          <div>
+            Active days
+            <TimeBar max={averagePeak} value={data.summary.active_day_average_seconds} />
+            <div className="mt-2">All days</div>
+            <TimeBar blue max={averagePeak} value={data.summary.calendar_day_average_seconds} />
+          </div>
+        ),
+        sub: `All days average ${formatDurationShort(data.summary.calendar_day_average_seconds)}`,
         value: formatDurationShort(data.summary.active_day_average_seconds),
       },
       {
         color: 'var(--chart-3)',
         icon: <CodeIcon />,
         label: 'Top language',
+        chart: language && (
+          <div>
+            Share of this range
+            <TimeBar max={100} value={language.percentage} />
+          </div>
+        ),
         sub: language
           ? `${language.text} · ${language.percentage.toFixed(1)}% of this range`
           : 'No languages recorded in this range',
@@ -127,6 +158,12 @@ export function OverviewInsights() {
           : undefined,
         icon: <FolderGit2Icon />,
         label: 'Top project',
+        chart: project && (
+          <div>
+            Share of listed projects
+            <TimeBar max={listedSeconds} value={project.total_seconds} />
+          </div>
+        ),
         sub: project
           ? `${formatDurationShort(project.total_seconds)} in this range`
           : 'No named projects in this range',
@@ -154,50 +191,45 @@ export function OverviewInsights() {
                 {formatDurationShort(comparison.current_seconds)}
               </strong>{' '}
               logged across the last {days} {days === 1 ? 'day' : 'days'}
-              {period && (
-                <>
-                  {' '}
-                  ·{' '}
-                  <strong className={TREND[comparison.direction].className}>
-                    {period.value}
-                  </strong>{' '}
-                  vs the previous period
-                </>
-              )}
             </>
           ) : undefined
         }
         title="Highlights"
       >
-        <ul className="bg-border grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2 xl:grid-cols-4">
-          {insights.map((insight) => (
-            <li className="bg-card flex min-w-0 flex-col gap-1 px-4 py-3.5" key={insight.label}>
-              <span className="text-muted-foreground flex items-center gap-1.5 text-xs">
-                <span
-                  aria-hidden
-                  className="size-2 shrink-0 rounded-full"
-                  style={{ background: insight.color }}
-                />
-                {insight.label}
-              </span>
-              {insight.href ? (
-                <Link
-                  className="hover:text-primary focus-visible:ring-ring truncate rounded-sm text-lg font-semibold tracking-tight underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"
-                  href={insight.href}
-                >
-                  {insight.value}
-                </Link>
-              ) : (
-                <span
-                  className={`truncate text-lg font-semibold tracking-tight tabular-nums ${insight.valueClassName ?? ''}`}
-                >
-                  {insight.value}
+        <TimeGroup label="Range highlights">
+          <ul className="bg-border grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2 xl:grid-cols-4">
+            {insights.map((insight) => (
+              <li className="bg-card flex min-w-0 flex-col gap-1 px-4 py-3.5" key={insight.label}>
+                <span className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ background: insight.color }}
+                  />
+                  {insight.label}
                 </span>
-              )}
-              <span className="text-muted-foreground text-xs">{insight.sub}</span>
-            </li>
-          ))}
-        </ul>
+                {insight.href ? (
+                  <Link
+                    className="hover:text-primary focus-visible:ring-ring truncate rounded-sm text-lg font-semibold tracking-tight underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"
+                    href={insight.href}
+                  >
+                    {insight.value}
+                  </Link>
+                ) : (
+                  <span
+                    className={`truncate text-lg font-semibold tracking-tight tabular-nums ${insight.valueClassName ?? ''}`}
+                  >
+                    {insight.value}
+                  </span>
+                )}
+                <div className="text-muted-foreground mt-2 text-xs">{insight.chart}</div>
+                <span className={insight.chart ? styles.extra : 'text-muted-foreground text-xs'}>
+                  {insight.sub}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </TimeGroup>
       </Widget>
     </QueryState>
   );
