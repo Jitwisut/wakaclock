@@ -1,0 +1,133 @@
+.create,
+.callback {
+  --tone: var(--primary);
+  min-width: 0;
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--tone) 8%, var(--card)),
+    var(--card) 68%
+  );
+  border: 1px solid color-mix(in oklab, var(--tone) 18%, var(--border));
+  border-radius: 1.2rem;
+  box-shadow:
+    inset 0 2px #fff1,
+    0 4px #0002,
+    0 12px 26px #0000000b;
+}
+.title,
+.note,
+.callback a {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.title {
+  font-size: 1.15rem;
+  line-height: 1.3;
+}
+.badge {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.85rem;
+  aspect-ratio: 1;
+  border-radius: 0.9rem;
+  color: color-mix(in oklab, var(--tone) 73%, var(--foreground));
+  background: linear-gradient(
+    155deg,
+    color-mix(in oklab, var(--tone) 24%, var(--card)),
+    var(--card)
+  );
+  box-shadow:
+    inset 0 2px #fff2,
+    0 3px color-mix(in oklab, var(--tone) 32%, var(--border));
+}
+.form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  margin-top: 0.5rem;
+}
+.form input {
+  flex: 1 1 16rem;
+  box-shadow: inset 0 2px 4px #0002;
+}
+.create .form button,
+.callback a {
+  min-height: 2.75rem;
+  padding: 0.65rem 1.2rem;
+  box-shadow:
+    inset 0 2px #fff2,
+    0 3px color-mix(in oklab, var(--primary), black 30%);
+  border-radius: 0.75rem;
+}
+.note,
+.create [role='alert'],
+.create form + p {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  margin-top: 1rem;
+  color: var(--muted-foreground);
+}
+.note svg {
+  flex: none;
+}
+.create [role='alert'] {
+  color: var(--destructive);
+}
+.callback {
+  margin: clamp(1rem, 6vh, 5rem) auto;
+  width: min(100%, 32rem);
+  padding: clamp(1.25rem, 5vw, 3rem);
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 1rem;
+}
+.callback[data-tone='success'] {
+  --tone: #28b58c;
+}
+.callback[data-tone='error'] {
+  --tone: #df913f;
+}
+.callback .badge {
+  width: 4rem;
+  border-radius: 50%;
+}
+.callback .badge svg {
+  width: 2rem;
+  height: 2rem;
+}
+.callback h1 {
+  font-size: 1.45rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.callback p {
+  max-width: 36ch;
+  color: var(--muted-foreground);
+  line-height: 1.6;
+}
+.callback a {
+  margin-top: 0.5rem;
+  justify-content: center;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.callback a:hover {
+  text-decoration: underline;
+}
+.callback a:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 4px;
+}
+@container (max-width:30rem) {
+  .create .form button {
+    width: 100%;
+  }
+  .create :is([data-slot='card-header'], [data-slot='card-content']) {
+    padding-inline: 0.85rem;
+  }
+}

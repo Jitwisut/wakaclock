@@ -1,12 +1,15 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Building2, LockKeyhole } from 'lucide-react';
 
+import { useActivePreset } from '@/components/active-theme';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { WakaclockError } from '@/lib/wakaclock/client';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
@@ -18,6 +21,8 @@ import {
   readPendingOrganizationCreation,
 } from '@/lib/wakaclock/team-organization-endpoints';
 
+import styles from '../team-actions.module.css';
+
 /** Parent keys this component by authenticated user so old callbacks cannot
  * clear another account's draft, form, or cached organization list. */
 export function TeamOrganizationCreatePanel({
@@ -27,6 +32,8 @@ export function TeamOrganizationCreatePanel({
   sessionToken: null | string;
   userId: string;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
+  const fieldId = useId();
   const client = useQueryClient();
   const live = useRef(false);
   const attempt = useRef<null | PendingOrganizationCreation>(null);
@@ -123,28 +130,50 @@ export function TeamOrganizationCreatePanel({
     },
   });
   return (
-    <Card>
+    <Card className={cinema ? styles.create : undefined}>
       <CardHeader>
-        <CardTitle>Create an organization</CardTitle>
+        <CardTitle className={cinema ? styles.title : undefined}>
+          {cinema && (
+            <span className={styles.badge}>
+              <Building2 aria-hidden />
+            </span>
+          )}
+          Create an organization
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
         {storageError && <p role="alert">{storageError.message}</p>}
         <QueryState error={storageError} isLoading={!ready}>
-          <div className="flex flex-wrap gap-2">
+          {cinema && (
+            <label className="text-sm font-medium" htmlFor={fieldId}>
+              Organization name
+            </label>
+          )}
+          <form
+            className={cinema ? styles.form : 'flex flex-wrap gap-2'}
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (userId && name.trim() && !create.isPending) create.mutate();
+            }}
+          >
             <Input
               aria-label="Organization name"
-              className="max-w-xs"
+              className={cinema ? 'h-11' : 'max-w-xs'}
               disabled={Boolean(pending) || create.isPending}
+              id={fieldId}
               onChange={(event) => setName(event.target.value)}
               value={name}
             />
-            <Button
-              disabled={!userId || !name.trim() || create.isPending}
-              onClick={() => create.mutate()}
-            >
+            <Button disabled={!userId || !name.trim() || create.isPending} type="submit">
               {pending ? 'Retry saved organization request' : 'Create'}
             </Button>
-          </div>
+          </form>
+          {cinema && !pending && (
+            <p className={styles.note}>
+              <LockKeyhole aria-hidden size={16} />
+              Creating an organization does not start a trial or enable sharing.
+            </p>
+          )}
           {pending && (
             <p>
               The original request is saved for this account and server. Retry checks it without

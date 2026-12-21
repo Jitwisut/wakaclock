@@ -5,10 +5,18 @@ import { useEffect, useState } from 'react';
 import { ReplaySnapshotList } from '@/components/wakaclock/replay-snapshot';
 import { getPublicProjectReplay } from '@/lib/wakaclock/project-intelligence';
 
+import styles from './shared-replay.module.css';
+
+const groups = [
+  ['verified_agent', 'Verified AI'],
+  ['unattributed_agent', 'Unattributed AI'],
+  ['other', 'Other'],
+] as const;
+
 type ReplayState =
   | { kind: 'loading' }
-  | { kind: 'unavailable' }
-  | { kind: 'ready'; value: Awaited<ReturnType<typeof getPublicProjectReplay>> };
+  | { kind: 'ready'; value: Awaited<ReturnType<typeof getPublicProjectReplay>> }
+  | { kind: 'unavailable' };
 
 export function SharedReplay() {
   const [state, setState] = useState<ReplayState>({ kind: 'loading' });
@@ -22,6 +30,7 @@ export function SharedReplay() {
       void getPublicProjectReplay(window.location.hash.slice(1), signal).then(
         (value) => {
           if (!signal.aborted) setState({ kind: 'ready', value });
+          return undefined;
         },
         () => {
           if (!signal.aborted) setState({ kind: 'unavailable' });
@@ -36,14 +45,46 @@ export function SharedReplay() {
     };
   }, []);
 
-  if (state.kind === 'loading') return <p role="status">Loading replay…</p>;
-  if (state.kind === 'unavailable') return <p role="alert">This replay is unavailable.</p>;
-  return (
-    <section aria-label="Shared operations" className="space-y-3 rounded-lg border p-4">
-      <p className="text-muted-foreground text-sm">
-        Snapshot created {new Date(state.value.created_at).toLocaleDateString()}
+  if (state.kind === 'loading') {
+    return (
+      <p className={styles.panel} role="status">
+        Loading replay…
       </p>
-      <ReplaySnapshotList snapshot={state.value.snapshot} />
+    );
+  }
+  if (state.kind === 'unavailable') {
+    return (
+      <p className={styles.panel} role="alert">
+        This replay is unavailable.
+      </p>
+    );
+  }
+  const { snapshot, created_at } = state.value;
+  const total = snapshot.events.length;
+  return (
+    <section aria-label="Shared operations" className={styles.panel}>
+      <p>Snapshot created {new Date(created_at).toLocaleDateString()}</p>
+      {total > 0 && (
+        <figure>
+          <figcaption>
+            <strong>{total}</strong> recorded {total === 1 ? 'operation' : 'operations'}
+          </figcaption>
+          {groups.map(([category, label]) => {
+            const count = snapshot.events.filter((event) => event.category === category).length;
+            return (
+              <div className={styles.row} key={category}>
+                <span>{label}</span>
+                <div aria-hidden className={styles.track}>
+                  <div style={{ width: `${(100 * count) / total}%` }} />
+                </div>
+                <b>{count}</b>
+              </div>
+            );
+          })}
+        </figure>
+      )}
+      {total > 0 && <h2>Activity by day</h2>}
+      <ReplaySnapshotList snapshot={snapshot} />
     </section>
   );
 }
