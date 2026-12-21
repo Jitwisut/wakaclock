@@ -1,25 +1,23 @@
 'use client';
-
 import * as React from 'react';
 
-import { BadgeCheck, Bell, ChevronRightIcon, CreditCard, LogOut, Sparkles } from 'lucide-react';
+import { ArrowUpRight, CreditCard, LogOut, Settings, UserRound } from 'lucide-react';
 import Link from 'next/link';
 
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Progress } from '@/components/ui/progress';
+import { useVisibleNavItems } from '@/hooks/use-visible-nav-items';
 
-/**
- * Labels for the UserMenu component
- */
+import styles from './header-tools.module.css';
+import { useHeaderAccount } from './use-header-account';
+
 export interface UserMenuLabels {
   account?: string;
   avatarAlt?: string;
@@ -50,140 +48,102 @@ export interface UserMenuProps extends React.HTMLAttributes<HTMLDivElement> {
   testId?: string;
 }
 
-/**
- * UserMenu component - Dropdown menu for user account actions
- *
- * @description
- * A comprehensive user menu dropdown with account actions,
- * upgrade prompts, and usage credits display.
- *
- * ## Features
- * - **User Profile**: Avatar, name, email display
- * - **Account Actions**: Account, billing, notifications links
- * - **Upgrade Prompt**: Pro plan upgrade link
- * - **Credits Display**: Usage progress bar
- * - **Log Out**: Session termination action
- *
- * ## Accessibility
- * - Avatar acts as button with `aria-haspopup="menu"`
- * - Keyboard navigable menu items
- * - Focus management on open/close
- *
- * @example
- * ```tsx
- * <UserMenu labels={{ logOut: 'Sign out', account: 'Profile' }} />
- * ```
- */
 const UserMenu = React.forwardRef<HTMLDivElement, UserMenuProps>(
   ({ labels, onLogout, testId = 'header-user-menu', ...props }, ref) => {
-    const triggerAriaLabel = labels?.triggerAriaLabel ?? 'User menu';
-    const avatarAlt = labels?.avatarAlt ?? 'User avatar';
-    const upgradeToPro = labels?.upgradeToPro ?? 'Upgrade to Pro';
-    const account = labels?.account ?? 'Account';
-    const billing = labels?.billing ?? 'Billing';
-    const notifications = labels?.notifications ?? 'Notifications';
-    const logOut = labels?.logOut ?? 'Log out';
-    const creditsTitle = labels?.creditsTitle ?? 'Credits';
-    const creditsRemaining = labels?.creditsRemaining ?? '5 left';
-    const creditsHelper = labels?.creditsHelper ?? 'Daily credits used first';
-
+    const { userId, user, name, failed } = useHeaderAccount();
+    const items = useVisibleNavItems().flatMap((group) => group.items);
+    const teams = items.find((item) => item.href === '/dashboard/wakaclock/teams');
+    const [org, setOrg] = React.useState<null | string>(null);
+    const settings = items.find((item) => item.href === '/dashboard/wakaclock/settings');
+    const initials = [...name.trim()].slice(0, 2).join('').toUpperCase();
+    const avatar = (
+      <span aria-hidden className={styles.avatar}>
+        {initials || <UserRound />}
+      </span>
+    );
     return (
       <div data-slot="user-menu" data-testid={testId} ref={ref} {...props}>
-        <DropdownMenu>
+        <DropdownMenu
+          key={userId}
+          onOpenChange={(open) => {
+            const { pathname, search } = window.location;
+            setOrg(
+              open && teams?.href === pathname ? new URLSearchParams(search).get('org') : null
+            );
+          }}
+        >
           <DropdownMenuTrigger asChild>
-            <Avatar
-              aria-haspopup="menu"
-              aria-label={triggerAriaLabel}
+            <Button
+              aria-label={
+                labels?.triggerAriaLabel ?? (name ? `Account menu for ${name}` : 'Account menu')
+              }
+              className={styles.profile}
               data-testid={`${testId}-trigger`}
-              role="button"
-              tabIndex={0}
+              variant="ghost"
             >
-              <AvatarImage alt={avatarAlt} src="/images/avatars/01.png" />
-              <AvatarFallback className="rounded-lg">TB</AvatarFallback>
-            </Avatar>
+              {avatar}
+              <span className={styles.username}>{name}</span>
+            </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            className="w-(--radix-dropdown-menu-trigger-width) min-w-60"
+            className={styles.panel}
+            collisionPadding={10}
             data-testid={`${testId}-content`}
+            sideOffset={9}
           >
-            <DropdownMenuLabel className="p-0">
-              <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
-                <Avatar>
-                  <AvatarImage alt={avatarAlt} src="/images/avatars/01.png" />
-                  <AvatarFallback className="rounded-lg">TB</AvatarFallback>
-                </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-semibold">Toby Belhome</span>
-                  <span className="text-muted-foreground truncate text-xs">
-                    hello@tobybelhome.com
+            <DropdownMenuLabel className={styles.hero}>
+              {avatar}
+              <span className={styles.identity}>
+                <strong>{name || 'Account'}</strong>
+                {user?.email && <small>{user.email}</small>}
+                {user?.subscription_status && (
+                  <span className={styles.tag}>
+                    Plan · {user.subscription_status.replaceAll('_', ' ')}
                   </span>
-                </div>
-              </div>
+                )}
+                {failed && <small>Account details unavailable</small>}
+              </span>
             </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuItem asChild>
-                <Link
-                  data-testid={`${testId}-upgrade`}
-                  href="https://shadcnuikit.com/pricing"
-                  target="_blank"
-                >
-                  <Sparkles /> {upgradeToPro}
+            {settings && (
+              <DropdownMenuItem asChild data-testid={`${testId}-account`}>
+                <Link href={settings.href} prefetch={false}>
+                  <Settings />
+                  {labels?.account ?? 'Settings'}
+                  <ArrowUpRight className={styles.end} />
                 </Link>
               </DropdownMenuItem>
-            </DropdownMenuGroup>
-            <DropdownMenuGroup>
-              <DropdownMenuItem data-testid={`${testId}-account`}>
-                <BadgeCheck />
-                {account}
-              </DropdownMenuItem>
-              <DropdownMenuItem data-testid={`${testId}-billing`}>
-                <CreditCard />
-                {billing}
-              </DropdownMenuItem>
-              <DropdownMenuItem data-testid={`${testId}-notifications`}>
-                <Bell />
-                {notifications}
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem data-testid={`${testId}-logout`} onSelect={onLogout}>
-              <LogOut />
-              {logOut}
-            </DropdownMenuItem>
-            <div className="bg-muted mt-1.5 rounded-md border" data-testid={`${testId}-credits`}>
-              <div className="space-y-3 p-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-medium" data-testid={`${testId}-credits-title`}>
-                    {creditsTitle}
-                  </h4>
-                  <div className="text-muted-foreground flex cursor-pointer items-center text-sm">
-                    <span data-testid={`${testId}-credits-remaining`}>{creditsRemaining}</span>
-                    <ChevronRightIcon className="ml-1 h-4 w-4" />
-                  </div>
-                </div>
-                <Progress
-                  data-testid={`${testId}-credits-progress`}
-                  indicatorColor="bg-primary"
-                  value={40}
-                />
-                <div
-                  className="text-muted-foreground flex items-center text-sm"
-                  data-testid={`${testId}-credits-helper`}
+            )}
+            {teams && (
+              <DropdownMenuItem asChild data-testid={`${testId}-billing`}>
+                <Link
+                  href={{
+                    pathname: teams.href,
+                    query: org ? { section: 'billing', org } : { section: 'billing' },
+                  }}
+                  prefetch={false}
                 >
-                  {creditsHelper}
-                </div>
-              </div>
-            </div>
+                  <CreditCard />
+                  {labels?.billing ?? 'Team billing'}
+                  <ArrowUpRight className={styles.end} />
+                </Link>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid={`${testId}-logout`}
+              disabled={!onLogout}
+              onSelect={onLogout}
+            >
+              <LogOut />
+              {labels?.logOut ?? 'Log out'}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
     );
   }
 );
-
 UserMenu.displayName = 'UserMenu';
-
 export { UserMenu };
 export default UserMenu;

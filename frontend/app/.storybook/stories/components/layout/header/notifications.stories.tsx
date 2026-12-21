@@ -35,7 +35,7 @@ import {
 } from '@/.storybook/stories/_factories/layout.factory';
 
 import Notifications, { type NotificationsLabels } from '@/components/layout/header/notifications';
-import { notifications } from '@/components/layout/header/data';
+import { notifications } from './notification-fixtures';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';

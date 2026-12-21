@@ -3,21 +3,24 @@
 import * as React from 'react';
 import { useEffect, useState } from 'react';
 
-import { CommandIcon, SearchIcon } from 'lucide-react';
+import { ArrowUpRight, CommandIcon, CornerDownLeft, SearchIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
+import { preserveAnalyticsQuery } from '@/components/layout/sidebar/nav-main';
 import { Button } from '@/components/ui/button';
 import {
-  CommandDialog,
+  Command,
   CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
-  CommandSeparator,
 } from '@/components/ui/command';
-import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { teamSectionGroups } from '@/components/wakaclock/team-sections';
 import { useVisibleNavItems } from '@/hooks/use-visible-nav-items';
+
+import styles from './header-tools.module.css';
 
 /**
  * Labels for the Search component
@@ -47,30 +50,13 @@ export interface SearchProps extends React.HTMLAttributes<HTMLDivElement> {
   testId?: string;
 }
 
-/**
- * Search component - Command palette style search
- *
- * @description
- * A responsive search component with keyboard shortcut support.
- * Shows an input on desktop and icon button on mobile, opening
- * a full command dialog for navigation.
- *
- * ## Features
- * - **Keyboard Shortcut**: Ctrl/Cmd+K to open
- * - **Responsive**: Input on desktop, icon on mobile
- * - **Command Palette**: Full navigation with categories
- * - **i18n Ready**: All labels customizable
- *
- * ## Accessibility
- * - `role="search"` on container
- * - Keyboard navigable command list
- * - Focus management on open/close
- *
- * @example
- * ```tsx
- * <Search labels={{ inputPlaceholder: 'Search commands...' }} />
- * ```
- */
+function matchPage(value: string, search: string, keywords: string[] = []) {
+  const text = [value, ...keywords].join(' ').toLowerCase();
+  const query = search.toLowerCase().trim();
+  if (value.toLowerCase().startsWith(query)) return 1;
+  return query.split(/\s+/).every((word) => text.includes(word)) ? 0.8 : 0;
+}
+
 const Search = React.forwardRef<HTMLDivElement, SearchProps>(
   ({ labels, testId = 'header-search', ...props }, ref) => {
     const [open, setOpen] = useState(false);
@@ -81,14 +67,21 @@ const Search = React.forwardRef<HTMLDivElement, SearchProps>(
     const inputPlaceholder = labels?.inputPlaceholder ?? 'Search...';
     const desktopInputAriaLabel = labels?.desktopInputAriaLabel ?? inputPlaceholder;
     const mobileButtonAriaLabel = labels?.mobileButtonAriaLabel ?? inputPlaceholder;
-    const dialogTitle = labels?.dialogTitle ?? 'Command Palette';
-    const dialogDescription = labels?.dialogDescription ?? 'Search for a command to run...';
-    const dialogInputPlaceholder = labels?.dialogInputPlaceholder ?? 'Type a command or search...';
+    const dialogTitle = labels?.dialogTitle ?? 'Search dashboard';
+    const dialogDescription =
+      labels?.dialogDescription ??
+      'Find pages and sections. Use the arrow keys and Enter to open a result.';
+    const dialogInputPlaceholder = labels?.dialogInputPlaceholder ?? 'Search pages and sections…';
     const emptyState = labels?.emptyState ?? 'No results found.';
 
     useEffect(() => {
       const down = (e: KeyboardEvent) => {
-        if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
+        if (
+          !e.repeat &&
+          !e.isComposing &&
+          e.key.toLowerCase() === 'k' &&
+          (e.metaKey || e.ctrlKey)
+        ) {
           e.preventDefault();
           setOpen((prev) => !prev);
         }
@@ -106,21 +99,20 @@ const Search = React.forwardRef<HTMLDivElement, SearchProps>(
         role="search"
         {...props}
       >
-        <div className="relative hidden max-w-sm flex-1 lg:block">
-          <SearchIcon className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
-          <Input
-            aria-label={desktopInputAriaLabel}
-            className="h-9 w-full cursor-pointer rounded-md border pr-4 pl-10 text-sm shadow-xs"
-            data-testid={`${testId}-desktop-input`}
-            onFocus={() => setOpen(true)}
-            placeholder={inputPlaceholder}
-            type="search"
-          />
-          <div className="absolute top-1/2 right-2 hidden -translate-y-1/2 items-center gap-0.5 rounded-sm bg-zinc-200 p-1 font-mono text-xs font-medium sm:flex dark:bg-neutral-700">
-            <CommandIcon className="size-3" />
-            <span>k</span>
-          </div>
-        </div>
+        <button
+          aria-haspopup="dialog"
+          aria-label={desktopInputAriaLabel}
+          className={styles.launch}
+          data-testid={`${testId}-desktop-input`}
+          onClick={() => setOpen(true)}
+          type="button"
+        >
+          <SearchIcon size={16} />
+          <span>{inputPlaceholder}</span>
+          <kbd>
+            <CommandIcon size={12} /> K
+          </kbd>
+        </button>
         <div className="block lg:hidden">
           <Button
             aria-label={mobileButtonAriaLabel}
@@ -133,39 +125,83 @@ const Search = React.forwardRef<HTMLDivElement, SearchProps>(
             <SearchIcon />
           </Button>
         </div>
-        <CommandDialog
-          description={dialogDescription}
-          onOpenChange={setOpen}
-          open={open}
-          title={dialogTitle}
-        >
-          <CommandInput
-            data-testid={`${testId}-command-input`}
-            placeholder={dialogInputPlaceholder}
-          />
-          <CommandList>
-            <CommandEmpty data-testid={`${testId}-empty`}>{emptyState}</CommandEmpty>
-            {visibleNavItems.map((route) => (
-              <React.Fragment key={route.title}>
-                <CommandGroup heading={route.title}>
-                  {route.items.map((item) => (
-                    <CommandItem
-                      key={item.href}
-                      onSelect={() => {
-                        setOpen(false);
-                        router.push(item.href);
-                      }}
-                    >
-                      {item.icon && <item.icon />}
-                      <span>{item.title}</span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-                <CommandSeparator />
-              </React.Fragment>
-            ))}
-          </CommandList>
-        </CommandDialog>
+        <Dialog onOpenChange={setOpen} open={open}>
+          <DialogContent className={styles.palette}>
+            <DialogTitle className="sr-only">{dialogTitle}</DialogTitle>
+            <DialogDescription className="sr-only">{dialogDescription}</DialogDescription>
+            <Command filter={matchPage} label={dialogTitle} loop>
+              <CommandInput
+                data-testid={`${testId}-command-input`}
+                placeholder={dialogInputPlaceholder}
+              />
+              <CommandList>
+                <CommandEmpty data-testid={`${testId}-empty`}>{emptyState}</CommandEmpty>
+                {visibleNavItems.map((route) => (
+                  <CommandGroup heading={route.title} key={route.title}>
+                    {route.items.flatMap((item) => {
+                      const teams = item.href === '/dashboard/wakaclock/teams';
+                      const pages = teams
+                        ? teamSectionGroups(true).flatMap((group) =>
+                            group.items.map((section) => ({
+                              title: section.label,
+                              href: `${item.href}?section=${section.id}`,
+                              keywords: section.keywords,
+                            }))
+                          )
+                        : item.items?.map((child) => ({
+                            title: child.title,
+                            href: child.href,
+                            keywords: [],
+                          }));
+                      const entries = pages?.length
+                        ? pages
+                        : [{ title: item.title, href: item.href, keywords: [] }];
+                      return entries.map((page) => (
+                        <CommandItem
+                          key={page.href}
+                          keywords={page.keywords}
+                          onSelect={() => {
+                            const { pathname, search } = window.location;
+                            const org =
+                              pathname === item.href && teams
+                                ? new URLSearchParams(search).get('org')
+                                : null;
+                            const href = org
+                              ? `${page.href}&org=${encodeURIComponent(org)}`
+                              : preserveAnalyticsQuery(pathname, search, page.href);
+                            setOpen(false);
+                            router.push(href);
+                          }}
+                          value={pages?.length ? `${item.title} ${page.title}` : page.title}
+                        >
+                          {item.icon && (
+                            <span className={styles.icon}>
+                              <item.icon />
+                            </span>
+                          )}
+                          <span>
+                            {pages?.length && (
+                              <span className={styles.parent}>{item.title} / </span>
+                            )}
+                            {page.title}
+                          </span>
+                          <ArrowUpRight className={styles.end} />
+                        </CommandItem>
+                      ));
+                    })}
+                  </CommandGroup>
+                ))}
+              </CommandList>
+              <footer className={styles.keys}>
+                <span>↑ ↓ Navigate</span>
+                <span>
+                  <CornerDownLeft size={13} /> Open
+                </span>
+                <span>Esc Close</span>
+              </footer>
+            </Command>
+          </DialogContent>
+        </Dialog>
       </div>
     );
   }
