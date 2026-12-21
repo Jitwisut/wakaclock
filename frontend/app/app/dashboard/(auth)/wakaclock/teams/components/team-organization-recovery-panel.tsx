@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ShieldCheck } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { QueryState } from '@/components/wakaclock/query-state';
@@ -12,6 +13,9 @@ import {
   inspectOrganizationBirth,
   type OrganizationBirthRecovery,
 } from '@/lib/wakaclock/team-organization-endpoints';
+
+import { SetupTitle, useCinemaSetup } from './team-setup-visuals';
+import styles from './team-setup.module.css';
 
 type Review = { id: string; observed: OrganizationBirthRecovery };
 
@@ -24,6 +28,7 @@ export function TeamOrganizationRecoveryPanel({
   sessionToken: null | string;
   userId: string;
 }) {
+  const cinema = useCinemaSetup();
   const client = useQueryClient();
   const live = useRef(false);
   const original = useRef<null | Review>(null);
@@ -62,8 +67,20 @@ export function TeamOrganizationRecoveryPanel({
     ? `${data.creation_id}:${data.observation}:${data.confirmation_id ?? ''}`
     : '';
   return (
-    <section aria-label="Organization creation recovery" className="space-y-2 rounded border p-3">
+    <section
+      aria-label="Organization creation recovery"
+      className={cinema ? styles.recovery : 'space-y-2 rounded border p-3'}
+    >
+      {cinema && (
+        <h4>
+          <SetupTitle icon={ShieldCheck} title="Organization recovery" />
+        </h4>
+      )}
+      {cinema && !open && (
+        <p>Check an existing organization after a lost response or a change of owner.</p>
+      )}
       <Button
+        aria-expanded={open}
         onClick={() => {
           setOpen(!open);
           setConfirmed('');
@@ -106,7 +123,9 @@ export function TeamOrganizationRecoveryPanel({
           >
             {data && (
               <>
-                <p>Creation status: {data.disposition}</p>
+                <p className={cinema ? styles.disposition : undefined}>
+                  Creation status: {data.disposition}
+                </p>
                 {data.confirmation_recorded && (
                   <p>
                     The original confirmation request is recorded. Trial and sharing remain separate

@@ -10,7 +10,6 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { SettingsShell } from '@/components/wakaclock/settings-shell';
-import { Tilt3D } from '@/components/wakaclock/tilt-3d';
 import { listOrganizations } from '@/lib/wakaclock/endpoints-v2';
 import type { Organization } from '@/lib/wakaclock/measurement-types';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
@@ -158,20 +157,24 @@ function SectionContent({
             onNavigate={onNavigate}
             organization={organization}
           />
-          <Tilt3D>
-            <TeamOnboardingPanel key={`setup:${userId}:${orgId}`} organizationId={orgId} />
-          </Tilt3D>
-          <Tilt3D>
+          <TeamSurface>
+            <TeamOnboardingPanel
+              key={`setup:${userId}:${orgId}`}
+              onNavigate={onNavigate}
+              organizationId={orgId}
+            />
+          </TeamSurface>
+          <TeamSurface>
             <TeamOrganizationRecoveryPanel
               key={`birth:${userId}:${orgId}`}
               organizationId={orgId}
               sessionToken={sessionToken}
               userId={userId}
             />
-          </Tilt3D>
-          <Tilt3D>
+          </TeamSurface>
+          <TeamSurface>
             <TeamTrustPanel organizationId={orgId} />
-          </Tilt3D>
+          </TeamSurface>
           <TeamPrivacyNote />
         </>
       );

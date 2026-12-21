@@ -1,0 +1,326 @@
+.title {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+.icon,
+.count {
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: linear-gradient(
+    150deg,
+    color-mix(in oklab, var(--primary) 23%, var(--card)),
+    var(--card)
+  );
+  color: color-mix(in oklab, var(--primary) 70%, var(--foreground));
+  box-shadow:
+    inset 0 2px #fff2,
+    0 2px color-mix(in oklab, var(--primary) 30%, var(--border));
+}
+.icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.8rem;
+}
+.count {
+  border-radius: 2rem;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.65rem;
+  margin-inline-start: auto;
+}
+.setup,
+.trust,
+.inbox,
+.outgoing,
+.recovery {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid color-mix(in oklab, var(--primary) 17%, var(--border));
+  border-radius: 1rem;
+  background: linear-gradient(
+    130deg,
+    color-mix(in oklab, var(--primary) 6%, var(--card)),
+    var(--card) 65%
+  );
+  box-shadow:
+    inset 0 2px #fff1,
+    0 3px #0002,
+    0 10px 20px #0000000a;
+}
+.inbox {
+  container-type: inline-size;
+  gap: 0.8rem;
+}
+.setup,
+.trust,
+.recovery,
+.outgoing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.9rem;
+  padding: clamp(0.9rem, 3cqi, 1.4rem);
+}
+.recovery > button {
+  justify-self: start;
+}
+.recovery > p,
+.outgoing > p {
+  text-align: left;
+  line-height: 1.55;
+}
+.recovery label,
+.disposition {
+  background: var(--muted);
+  border-radius: 0.8rem;
+  padding: 0.85rem;
+}
+.recovery label input[type='checkbox'] {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+  accent-color: var(--primary);
+}
+.inbox ul,
+.outgoing ul[aria-label] {
+  border-radius: 0.85rem;
+  background: color-mix(in oklab, var(--background) 55%, transparent);
+}
+.inbox li,
+.outgoing ul[aria-label] li {
+  padding: 0.9rem;
+  gap: 0.75rem;
+}
+.inbox li > span,
+.outgoing ul[aria-label] li > span {
+  flex: 1 1 12rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.inbox li > span > span:first-child,
+.outgoing li > span > span:first-child {
+  font-weight: 600;
+}
+.inbox button,
+.outgoing button,
+.recovery button {
+  min-height: 2.65rem;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  border-radius: 0.7rem;
+  box-shadow:
+    inset 0 1px #fff2,
+    0 2px #0002;
+}
+.outgoing form {
+  align-items: end;
+}
+.field {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  flex: 1 1 9rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+.field :is(input, select) {
+  width: 100%;
+  max-width: none;
+  min-height: 2.65rem;
+  box-shadow: inset 0 2px 4px #0001;
+}
+@container (max-width:30rem) {
+  .inbox [data-slot='card-content'],
+  .inbox [data-slot='card-header'] {
+    padding-inline: 1rem;
+  }
+  .inbox li > span,
+  .outgoing ul[aria-label] li > span,
+  .field {
+    flex-basis: 100%;
+  }
+  .inbox li button {
+    flex: 1 1 6rem;
+  }
+  .outgoing button,
+  .recovery button {
+    width: 100%;
+  }
+}
+.setup > p,
+.health > p:not([data-health]),
+.evidence p {
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+.steps,
+.health {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+.steps {
+  counter-reset: step;
+  list-style: none;
+  padding: 0;
+}
+.steps li,
+.health [data-health],
+.evidence li {
+  position: relative;
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  background: linear-gradient(
+    145deg,
+    var(--card),
+    color-mix(in oklab, var(--background) 55%, var(--card))
+  );
+  box-shadow:
+    inset 0 1px #ffffff12,
+    0 2px #0002;
+}
+.steps li {
+  counter-increment: step;
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--muted-foreground);
+}
+.steps strong {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  font-size: 0.95rem;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.steps strong::before {
+  content: counter(step, decimal-leading-zero);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+  border-radius: 50%;
+  color: color-mix(in oklab, var(--primary) 70%, var(--foreground));
+  background: linear-gradient(
+    145deg,
+    color-mix(in oklab, var(--primary) 18%, var(--card)),
+    var(--card)
+  );
+  box-shadow:
+    inset 0 1px #ffffff24,
+    0 2px color-mix(in oklab, var(--primary) 30%, var(--border));
+}
+.setup .steps button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: auto;
+  min-height: 2.6rem;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.health h5,
+.health > p:not([data-health]) {
+  grid-column: 1/-1;
+}
+.health h5 {
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.health h5:not(:first-child) {
+  margin-top: 0.45rem;
+}
+.health [data-health] {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+  font-size: 0.875rem;
+}
+.health [data-health]::before {
+  content: '';
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background: var(--signal, var(--muted-foreground));
+  box-shadow:
+    inset 0 2px #fff4,
+    0 0 0 4px color-mix(in oklab, var(--signal, var(--muted-foreground)) 14%, transparent);
+}
+.health :is([data-health='healthy'], [data-health='protected'], [data-health='synced']) {
+  --signal: var(--primary);
+}
+.health :is([data-health='pending'], [data-health='stale']) {
+  --signal: #dfa348;
+}
+.health :is([data-health='failed'], [data-health='blocked'], [data-health='error']) {
+  --signal: var(--destructive);
+}
+.health [data-health='observed'] {
+  --signal: #649fd8;
+}
+.privacy {
+  border-inline-start: 3px solid var(--border);
+  padding-inline-start: 0.8rem;
+}
+.trust .evidence {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.85rem;
+  justify-items: start;
+  padding: 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+}
+.trust .evidence button {
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+  min-height: 2.7rem;
+  line-height: 1.4;
+  padding: 0.6rem 0.9rem;
+  overflow-wrap: anywhere;
+}
+.evidence section,
+.evidence ul {
+  width: 100%;
+  min-width: 0;
+}
+.evidence h5 {
+  margin-bottom: 0.55rem;
+}
+.evidence li + li {
+  margin-top: 0.5rem;
+}
+.evidence li p:first-child {
+  color: var(--foreground);
+  margin-bottom: 0.25rem;
+}
+@container (min-width:50rem) {
+  .steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container (max-width:35rem) {
+  .steps,
+  .health {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .trust .evidence button {
+    width: 100%;
+  }
+}
