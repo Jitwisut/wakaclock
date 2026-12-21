@@ -3,6 +3,12 @@
 Read [CLAUDE.md](CLAUDE.md) before working in this repository. It is the shared
 project index, including context routing, protected code and Git rules.
 
+## Repository hygiene — owner request recorded 2026-12-22
+
+No versioned copies, build output, archives or files over 5 MB. Stage explicit paths,
+never `git add -A`. Read [.context/repo-hygiene.md](.context/repo-hygiene.md) before
+adding files, assets or dependencies.
+
 ## Build storage — owner preference recorded 2026-10-14
 
 The owner does not want build caches and abandoned worktrees to grow unchecked.
