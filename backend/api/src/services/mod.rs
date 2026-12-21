@@ -15,6 +15,7 @@ pub mod coworking_session;
 pub mod dashboard_analytics;
 pub mod delivery_status;
 pub mod duration;
+pub mod early_access;
 pub mod enterprise;
 pub mod exports;
 pub mod external_durations;
