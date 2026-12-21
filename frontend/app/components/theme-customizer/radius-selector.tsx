@@ -11,6 +11,7 @@ import type { ThemeRadius } from '@/lib/themes';
 
 /** Labels configuration for ThemeRadiusSelector component */
 export type ThemeRadiusSelectorLabels = {
+  default?: string;
   /** Main label for the selector */
   label?: string;
   /** Label for large radius option */
@@ -93,6 +94,15 @@ const ThemeRadiusSelector = React.forwardRef<HTMLDivElement, ThemeRadiusSelector
           type="single"
           value={theme.radius}
         >
+          <ToggleGroupItem
+            aria-label={labels?.default ?? 'Theme default'}
+            className="text-xs"
+            data-testid="radius-selector-default"
+            value="default"
+            variant="outline"
+          >
+            {labels?.default ?? 'Auto'}
+          </ToggleGroupItem>
           <ToggleGroupItem
             aria-label={none}
             data-testid="radius-selector-none"

@@ -271,10 +271,10 @@ function CinemaSlate({
         <span aria-hidden className={`${styles.slateRule} hidden sm:block`} />
         <SyncStatusIndicator />
         <Notifications />
-        <ThemeSwitch />
         <div className="hidden md:contents">
-          <ThemeCustomizerPanel />
+          <ThemeSwitch />
         </div>
+        <ThemeCustomizerPanel />
         <span aria-hidden className={`${styles.slateRule} hidden sm:block`} />
         <UserMenu onLogout={logout} />
       </div>
