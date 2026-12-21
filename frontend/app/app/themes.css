@@ -419,6 +419,250 @@ body {
     letter-spacing: -0.025em;
   }
 
+  /* Shared feedback surfaces. Keep empty, pending and failed reads distinct. */
+  & [data-slot='empty'] {
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    padding: clamp(1.25rem, 4vw, 2.75rem) clamp(0.85rem, 3vw, 2rem);
+    gap: 1.25rem;
+    background:
+      radial-gradient(
+        ellipse 19rem 11rem at 50% 0%,
+        color-mix(in oklab, var(--primary) 9%, transparent),
+        transparent
+      ),
+      linear-gradient(150deg, var(--card), color-mix(in oklab, var(--background) 54%, var(--card)));
+    box-shadow:
+      inset 0 1px #ffffff14,
+      0 3px #0001;
+    overflow-wrap: anywhere;
+    & [data-slot='empty-icon'][data-variant='icon'] {
+      width: 3.25rem;
+      height: 3.25rem;
+      margin-bottom: 0.65rem;
+      color: var(--primary);
+      border: 1px solid color-mix(in oklab, var(--primary) 30%, var(--border));
+      border-radius: 1rem;
+      background: linear-gradient(
+        150deg,
+        color-mix(in oklab, var(--primary) 17%, var(--card)),
+        var(--card)
+      );
+      box-shadow:
+        inset 0 2px #fff2,
+        0 4px color-mix(in oklab, var(--primary) 15%, var(--border)),
+        0 8px 15px #0002;
+    }
+    & [data-slot='empty-title'] {
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    & [data-slot='empty-description'] {
+      line-height: 1.6;
+      max-width: 44ch;
+    }
+  }
+
+  /* Use a flat scrim instead of blurring an entire chart or 3D canvas. */
+  & :is([data-slot='dialog-overlay'], [data-slot='alert-dialog-overlay']) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    /* globals.css forces a translucent overlay color, so tint it with a static layer. */
+    background-image: linear-gradient(#06090f99, #06090f99);
+    animation: none;
+  }
+
+  & :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):not(:has([cmdk-root])) {
+    --panel-edge: color-mix(in oklab, var(--primary) 19%, var(--border));
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    border-radius: 1.1rem;
+    border-color: var(--panel-edge);
+    background: linear-gradient(
+      148deg,
+      color-mix(in oklab, var(--primary) 6%, var(--popover)),
+      var(--popover) 48%
+    );
+    color: var(--popover-foreground);
+    box-shadow:
+      inset 0 2px #ffffff14,
+      0 4px #0003,
+      0 18px 46px #0004;
+    animation: none;
+    & > * {
+      min-width: 0;
+    }
+    & :is([data-slot='dialog-header'], [data-slot='alert-dialog-header']) {
+      text-align: start;
+      gap: 0.55rem;
+    }
+    & [data-slot='dialog-title'] {
+      padding-inline-end: 2.25rem;
+    }
+    & :is([data-slot='dialog-title'], [data-slot='alert-dialog-title']) {
+      font-weight: 600;
+      line-height: 1.3;
+      font-size: 1.2rem;
+    }
+    & :is([data-slot='dialog-description'], [data-slot='alert-dialog-description']) {
+      line-height: 1.55;
+    }
+    & :is([data-slot='dialog-footer'], [data-slot='alert-dialog-footer']) {
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      gap: 0.7rem;
+      & button {
+        min-height: 2.6rem;
+        border-radius: 0.68rem;
+        white-space: normal;
+        height: auto;
+        padding-block: 0.55rem;
+        box-shadow:
+          inset 0 1px #fff2,
+          0 2px #0002;
+      }
+    }
+    & > button:has(> svg.lucide-x) {
+      width: 2.25rem;
+      height: 2.25rem;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border);
+      border-radius: 0.65rem;
+      background: var(--card);
+      opacity: 1;
+    }
+    & :is([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger']) {
+      min-height: 2.55rem;
+      border-radius: 0.6rem;
+      background: color-mix(in oklab, var(--background) 65%, transparent);
+      box-shadow: inset 0 2px 3px #0001;
+    }
+    & :is(button, input, textarea, select):focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 2px;
+    }
+    @media (max-width: 480px) {
+      padding: 1.1rem;
+      & :is([data-slot='input'], [data-slot='textarea']) {
+        font-size: 1rem;
+      }
+      & :is([data-slot='dialog-footer'], [data-slot='alert-dialog-footer']) button {
+        min-height: 2.75rem;
+      }
+    }
+  }
+
+  & [data-slot='alert-dialog-content']:not(:has([cmdk-root])) {
+    --caution: oklch(0.81 0.13 72);
+    --panel-edge: color-mix(in oklab, var(--caution) 33%, var(--border));
+    background: linear-gradient(
+      145deg,
+      color-mix(in oklab, var(--caution) 9%, var(--popover)),
+      var(--popover) 55%
+    );
+    & [data-slot='alert-dialog-action'] {
+      background: linear-gradient(#fff2, transparent), var(--caution);
+      color: oklch(0.22 0.03 55);
+      border: 1px solid color-mix(in oklab, var(--caution) 75%, black);
+    }
+    & [data-slot='alert-dialog-action']:enabled:hover {
+      background: oklch(0.86 0.13 72);
+    }
+  }
+
+  & [data-slot='tooltip-content'] {
+    max-width: min(
+      22rem,
+      calc(100vw - 1.5rem),
+      var(--radix-tooltip-content-available-width, 100vw)
+    );
+    overflow-wrap: anywhere;
+    white-space: normal;
+    padding: 0.5rem 0.8rem;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--popover-foreground);
+    background: var(--popover);
+    border: 1px solid color-mix(in oklab, var(--primary) 23%, var(--border));
+    border-radius: 0.65rem;
+    box-shadow:
+      inset 0 1px #fff1,
+      0 3px #0002,
+      0 7px 16px #0002;
+    animation: none;
+    & > span > svg {
+      background: var(--popover);
+      fill: var(--popover);
+    }
+  }
+
+  /* Sonner owns placement, swiping, dismissal and the stack transforms. */
+  & [data-sonner-toaster] [data-sonner-toast][data-styled='true'] {
+    --tone: var(--primary);
+    &[data-type='success'] {
+      --tone: var(--success-text);
+    }
+    &[data-type='warning'] {
+      --tone: var(--warning-text);
+    }
+    &[data-type='error'] {
+      --tone: var(--error-text);
+    }
+    &[data-type='info'] {
+      --tone: var(--info-text);
+    }
+    padding: 0.85rem 1rem;
+    gap: 0.8rem;
+    background: linear-gradient(
+      110deg,
+      color-mix(in oklab, var(--tone) 8%, var(--popover)),
+      var(--popover) 75%
+    );
+    color: var(--popover-foreground);
+    border: 1px solid color-mix(in oklab, var(--tone) 26%, var(--border));
+    border-radius: 0.9rem;
+    box-shadow:
+      inset 0 1px #fff2,
+      0 3px #0002,
+      0 10px 24px #0002;
+    & [data-content] {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    & [data-title] {
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    & [data-description] {
+      line-height: 1.5;
+      color: var(--muted-foreground);
+    }
+    & [data-icon]:not(:has([data-loader])) {
+      display: grid;
+      place-items: center;
+      width: 2rem;
+      height: 2rem;
+      margin: 0;
+      color: var(--tone);
+      border-radius: 0.6rem;
+      background: color-mix(in oklab, var(--tone) 12%, var(--card));
+      box-shadow:
+        inset 0 1px #fff2,
+        0 2px #0002;
+    }
+    & [data-button] {
+      min-height: 2rem;
+      border-radius: 0.5rem;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+      animation: none;
+    }
+  }
+
   /* Tabs: a ruled strip with a green underline, not a pill segmented control. */
   & [data-slot='tabs-list'] {
     gap: 0.25rem;
