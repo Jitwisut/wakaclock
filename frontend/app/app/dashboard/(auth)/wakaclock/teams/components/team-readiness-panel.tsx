@@ -14,6 +14,9 @@ import {
 } from '@/lib/wakaclock/team-readiness-endpoints';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { useCinemaSetup } from './team-setup-visuals';
+import styles from './team-setup.module.css';
+
 function validRecords(rows: unknown): boolean {
   return (
     Array.isArray(rows) &&
@@ -87,6 +90,7 @@ function ReadinessScope({
   session: null | string;
   user: string;
 }) {
+  const cinema = useCinemaSetup();
   const [open, setOpen] = useState(false);
   const query = useQuery({
     queryKey: wakaclockKeys.teamReadiness(user, organizationId, session),
@@ -107,8 +111,16 @@ function ReadinessScope({
       ? data.evidence_details
       : undefined;
   return (
-    <section aria-label="Recorded release evidence" className="mt-3 space-y-2 rounded border p-3">
-      <Button disabled={!user || !session} onClick={() => setOpen(!open)} variant="outline">
+    <section
+      aria-label="Recorded release evidence"
+      className={cinema ? styles.evidence : 'mt-3 space-y-2 rounded border p-3'}
+    >
+      <Button
+        aria-expanded={open}
+        disabled={!user || !session}
+        onClick={() => setOpen(!open)}
+        variant="outline"
+      >
         {open ? 'Close evidence review' : 'Review release evidence (Owner/Admin)'}
       </Button>
       {open && (

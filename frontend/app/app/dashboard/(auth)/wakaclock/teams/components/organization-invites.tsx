@@ -3,7 +3,7 @@
 import * as React from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckIcon, XIcon } from 'lucide-react';
+import { CheckIcon, MailOpen, UserPlus, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -24,6 +24,8 @@ import type {
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { SetupTitle, useCinemaSetup } from './team-setup-visuals';
+import styles from './team-setup.module.css';
 import { TeamMix } from './team-visuals';
 
 const ROLE_LABELS: Record<OrganizationInviteRole, string> = {
@@ -57,6 +59,7 @@ function formatDate(value: string): string {
  * invite. Non-admins never see it (the server answers 403 and the panel stays hidden).
  */
 export function OrganizationInvitesPanel({ organizationId }: { organizationId: string }) {
+  const cinema = useCinemaSetup();
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const client = useQueryClient();
   const invitesKey = wakaclockKeys.organizationInvites(userId, organizationId);
@@ -90,8 +93,14 @@ export function OrganizationInvitesPanel({ organizationId }: { organizationId: s
   const failure = invite.error ?? revoke.error;
 
   return (
-    <div className="space-y-3 rounded-md border p-3">
-      <p className="text-center font-medium">Invite people</p>
+    <div className={cinema ? styles.outgoing : 'space-y-3 rounded-md border p-3'}>
+      {cinema ? (
+        <h4>
+          <SetupTitle icon={UserPlus} title="Invite people" />
+        </h4>
+      ) : (
+        <p className="text-center font-medium">Invite people</p>
+      )}
       <form
         aria-label="Invite by username"
         className="flex flex-wrap items-center justify-center gap-2"
@@ -101,38 +110,47 @@ export function OrganizationInvitesPanel({ organizationId }: { organizationId: s
           if (username.trim()) invite.mutate();
         }}
       >
-        <Input
-          aria-label="Username"
-          className="max-w-48"
-          maxLength={64}
-          onChange={(event) => setUsername(event.target.value)}
-          placeholder="Their username"
-          value={username}
-        />
-        <select
-          aria-label="Organization role"
-          className={selectClass}
-          onChange={(event) => setRole(event.target.value as OrganizationInviteRole)}
-          value={role}
-        >
-          {(Object.keys(ROLE_LABELS) as OrganizationInviteRole[]).map((option) => (
-            <option key={option} value={option}>
-              {ROLE_LABELS[option]}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Seat type"
-          className={selectClass}
-          onChange={(event) => setSeatType(event.target.value as OrganizationSeatType)}
-          value={seatType}
-        >
-          {(Object.keys(SEAT_LABELS) as OrganizationSeatType[]).map((option) => (
-            <option key={option} value={option}>
-              {SEAT_LABELS[option]}
-            </option>
-          ))}
-        </select>
+        <label className={cinema ? styles.field : 'contents'}>
+          {cinema && <span>Username</span>}
+          <Input
+            aria-label="Username"
+            className="max-w-48"
+            maxLength={64}
+            onChange={(event) => setUsername(event.target.value)}
+            placeholder="Their username"
+            value={username}
+          />
+        </label>
+        <label className={cinema ? styles.field : 'contents'}>
+          {cinema && <span>Organization role</span>}
+          <select
+            aria-label="Organization role"
+            className={selectClass}
+            onChange={(event) => setRole(event.target.value as OrganizationInviteRole)}
+            value={role}
+          >
+            {(Object.keys(ROLE_LABELS) as OrganizationInviteRole[]).map((option) => (
+              <option key={option} value={option}>
+                {ROLE_LABELS[option]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={cinema ? styles.field : 'contents'}>
+          {cinema && <span>Seat type</span>}
+          <select
+            aria-label="Seat type"
+            className={selectClass}
+            onChange={(event) => setSeatType(event.target.value as OrganizationSeatType)}
+            value={seatType}
+          >
+            {(Object.keys(SEAT_LABELS) as OrganizationSeatType[]).map((option) => (
+              <option key={option} value={option}>
+                {SEAT_LABELS[option]}
+              </option>
+            ))}
+          </select>
+        </label>
         <Button disabled={!username.trim() || invite.isPending} type="submit">
           Send invite
         </Button>
@@ -190,6 +208,7 @@ export function OrganizationInvitesPanel({ organizationId }: { organizationId: s
  * choice, never automatic. Renders nothing when there is nothing to answer.
  */
 export function MyOrganizationInvites() {
+  const cinema = useCinemaSetup();
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const client = useQueryClient();
   const key = wakaclockKeys.myOrganizationInvites(userId);
@@ -211,9 +230,15 @@ export function MyOrganizationInvites() {
   if (!invites.data?.length) return null;
 
   return (
-    <Card>
+    <Card className={cinema ? styles.inbox : undefined}>
       <CardHeader>
-        <CardTitle>Invitations</CardTitle>
+        <CardTitle>
+          {cinema ? (
+            <SetupTitle count={invites.data.length} icon={MailOpen} title="Invitations" />
+          ) : (
+            'Invitations'
+          )}
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-muted-foreground">
