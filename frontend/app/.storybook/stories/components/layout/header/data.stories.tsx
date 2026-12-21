@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react';
 import { normalizeDecorators } from '@/.storybook/stories/_utils/normalize-decorators';
 import { seedFaker } from '@/.storybook/stories/_utils/faker-seed';
 import { STORY_NO_DOM_ERROR } from '@/.storybook/stories/_utils/story-helpers';
-import { notifications } from '@/components/layout/header/data';
+import { notifications } from './notification-fixtures';
 import { useTranslation } from 'react-i18next';
 
 import { formHandlers, formStatusHandlers } from '@/.storybook/stories/_handlers/form.handlers';

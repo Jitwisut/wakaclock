@@ -21,7 +21,6 @@ import { useSidebar } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { SubscriptionBadge } from '@/components/wakaclock/subscription-badge';
 import { SyncStatusIndicator } from '@/components/wakaclock/sync-status-indicator';
-import { UserSwitcher } from '@/components/wakaclock/user-switcher';
 import { useVisibleNavItems } from '@/hooks/use-visible-nav-items';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
@@ -269,7 +268,6 @@ function CinemaSlate({
       <Search labels={{ inputPlaceholder: 'Search dashboard' }} />
       <div className={styles.slateTools}>
         <SubscriptionBadge />
-        <UserSwitcher />
         <span aria-hidden className={`${styles.slateRule} hidden sm:block`} />
         <SyncStatusIndicator />
         <Notifications />
