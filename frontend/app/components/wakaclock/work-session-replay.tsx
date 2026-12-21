@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -8,8 +8,11 @@ import { Button } from '@/components/ui/button';
 import { WakaclockError } from '@/lib/wakaclock/client';
 import { getSessionEvidence, sessionKeys } from '@/lib/wakaclock/work-sessions';
 
+import { EventTimeline, useCinemaSessions } from './work-session-visuals';
+import styles from './work-session-visuals.module.css';
+
 const FIRST_EVENT = { index: 0, playing: false };
-const replayDigest = /^[a-f0-9]{64}$/;
+const replayDigest = /^[\da-f]{64}$/;
 type EvidenceRevisionStatus = 'changed' | 'same' | 'unavailable';
 
 function cursorNeedsReload(error: unknown) {
@@ -18,10 +21,38 @@ function cursorNeedsReload(error: unknown) {
 
 function replayDiffHref(receipt: string, event: string, evidence: string, revision: number) {
   if (![receipt, event, evidence].every((value) => replayDigest.test(value))) return;
-  if (!Number.isInteger(revision) || revision < 0 || revision > 0xffffffff) return;
+  if (!Number.isInteger(revision) || revision < 0 || revision > 4_294_967_295) return;
   const params = new URLSearchParams({ receipt, event, evidence, revision: String(revision) });
   return `vscode://atoaxis.atoaxis-vscode/project-intelligence/replay/diff?${params.toString()}`;
 }
+
+const EventRow = memo(function RecordedEvent({
+  active,
+  position,
+  timestamp,
+  seek,
+}: {
+  active: boolean;
+  position: number;
+  seek: (index: number) => void;
+  timestamp: number;
+}) {
+  const date = new Date(timestamp * 1000).toLocaleString();
+  return (
+    <li>
+      <button
+        aria-current={active ? 'step' : undefined}
+        aria-label={`Event ${position + 1} · ${date}`}
+        className="hover:bg-muted aria-current:bg-muted flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
+        onClick={() => seek(position)}
+        type="button"
+      >
+        <span>Event {position + 1}</span>
+        <span>{date}</span>
+      </button>
+    </li>
+  );
+});
 
 export function WorkSessionReplay({
   checkEvidenceRevision,
@@ -34,8 +65,10 @@ export function WorkSessionReplay({
   revision: string;
   userId: string;
 }) {
+  const cinema = useCinemaSessions();
   const client = useQueryClient();
   const [playback, setPlayback] = useState(FIRST_EVENT);
+  const seek = useCallback((next: number) => setPlayback({ index: next, playing: false }), []);
   const [reloaded, setReloaded] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
@@ -58,12 +91,14 @@ export function WorkSessionReplay({
     retry: false,
     staleTime: Infinity,
   });
-  const operations = data?.pages.flatMap((page) => page.operations) ?? [];
+  const operations = useMemo(() => data?.pages.flatMap((page) => page.operations) ?? [], [data]);
   const { index, playing } = playback;
   const operation = operations[index];
-  const localDiff = (operation?.agent === 'codex' || operation?.agent === 'claude-code') && operation.actor === 'ai_verified'
-    ? replayDiffHref(id, operation.event_id, revision, operation.revision)
-    : undefined;
+  const localDiff =
+    (operation?.agent === 'codex' || operation?.agent === 'claude-code') &&
+    operation.actor === 'ai_verified'
+      ? replayDiffHref(id, operation.event_id, revision, operation.revision)
+      : undefined;
   const hasNextLoaded = index + 1 < operations.length;
   const canAdvance = hasNextLoaded || hasNextPage;
   const nextPageFailed = !hasNextLoaded && isFetchNextPageError;
@@ -141,7 +176,10 @@ export function WorkSessionReplay({
   }
 
   return (
-    <section aria-label="Session replay" className="space-y-3 rounded-md border p-3 text-sm">
+    <section
+      aria-label="Session replay"
+      className={cinema ? styles.replay : 'space-y-3 rounded-md border p-3 text-sm'}
+    >
       <h3 className="font-medium">Session replay</h3>
       {reloaded && <p role="status">Evidence changed or expired. Replay restarted.</p>}
       {checking && <p role="status">Checking for updated evidence…</p>}
@@ -203,6 +241,14 @@ export function WorkSessionReplay({
               </Button>
             )}
           </div>
+          {cinema && (
+            <EventTimeline
+              events={operations}
+              index={index}
+              more={Boolean(hasNextPage)}
+              seek={seek}
+            />
+          )}
           <div aria-label="Replay controls" className="flex flex-wrap gap-2" role="group">
             <Button
               disabled={index === 0}
@@ -242,18 +288,13 @@ export function WorkSessionReplay({
             className="max-h-48 divide-y overflow-y-auto rounded-md border"
           >
             {operations.map((event, eventIndex) => (
-              <li key={event.event_id}>
-                <button
-                  aria-current={eventIndex === index ? 'step' : undefined}
-                  aria-label={`Event ${eventIndex + 1} · ${new Date(event.occurred_at * 1000).toLocaleString()}`}
-                  className="hover:bg-muted aria-current:bg-muted flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
-                  onClick={() => setPlayback({ index: eventIndex, playing: false })}
-                  type="button"
-                >
-                  <span>Event {eventIndex + 1}</span>
-                  <span>{new Date(event.occurred_at * 1000).toLocaleString()}</span>
-                </button>
-              </li>
+              <EventRow
+                active={eventIndex === index}
+                key={event.event_id}
+                position={eventIndex}
+                seek={seek}
+                timestamp={event.occurred_at}
+              />
             ))}
           </ol>
         </>

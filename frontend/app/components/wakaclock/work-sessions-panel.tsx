@@ -15,6 +15,9 @@ import { getProjectAnalytics } from '@/lib/wakaclock/endpoints';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 import { getWorkSessions, isWorkSessionAgent, sessionKeys } from '@/lib/wakaclock/work-sessions';
 
+import { Meter, useCinemaSessions } from './work-session-visuals';
+import styles from './work-session-visuals.module.css';
+
 /** The agents offered before any link brings another one in. */
 const LISTED_AGENTS = [
   { id: 'codex', label: 'Codex' },
@@ -22,6 +25,7 @@ const LISTED_AGENTS = [
 ];
 
 export function WorkSessionsPanel() {
+  const cinema = useCinemaSessions();
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const { featureAvailability } = useCapabilities();
   const enabled = Boolean(userId && featureAvailability?.work_session_receipts);
@@ -71,8 +75,10 @@ export function WorkSessionsPanel() {
   };
   const open = (id?: string) => setParam('session', id);
   if (!enabled) return null;
+  const rows = sessions.data?.pages.flatMap((page) => page.items) ?? [];
+  const peak = rows.reduce((max, row) => Math.max(max, row.usage_events), 0);
   return (
-    <Card id="work-sessions" ref={card}>
+    <Card className={cinema ? styles.panel : undefined} id="work-sessions" ref={card}>
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>Work sessions</CardTitle>
@@ -131,28 +137,30 @@ export function WorkSessionsPanel() {
         {sessions.data && sessions.data.pages[0].items.length === 0 && (
           <p>No received usage sessions in this range.</p>
         )}
+        {cinema && rows.length > 0 && (
+          <p className={styles.scale}>Usage events · Scaled to the busiest loaded session</p>
+        )}
         <ul className="divide-y rounded-md border">
-          {sessions.data?.pages
-            .flatMap((page) => page.items)
-            .map((session) => (
-              <li key={session.id}>
-                <button
-                  className="hover:bg-muted flex w-full flex-wrap items-center justify-between gap-2 p-3 text-left"
-                  onClick={() => open(session.id)}
-                  type="button"
-                >
-                  <span>
-                    <span className="block font-medium">{session.agent}</span>
-                    <span className="text-muted-foreground text-xs">
-                      {new Date(session.first_observed_at * 1000).toLocaleString()}
-                    </span>
-                  </span>
+          {rows.map((session) => (
+            <li key={session.id}>
+              <button
+                className="hover:bg-muted flex w-full flex-wrap items-center justify-between gap-2 p-3 text-left"
+                onClick={() => open(session.id)}
+                type="button"
+              >
+                <span>
+                  <span className="block font-medium">{session.agent}</span>
                   <span className="text-muted-foreground text-xs">
-                    {session.usage_events} received usage events · {session.identity_status}
+                    {new Date(session.first_observed_at * 1000).toLocaleString()}
                   </span>
-                </button>
-              </li>
-            ))}
+                </span>
+                <span className="text-muted-foreground text-xs">
+                  {session.usage_events} received usage events · {session.identity_status}
+                </span>
+                {cinema && <Meter peak={peak} value={session.usage_events} />}
+              </button>
+            </li>
+          ))}
         </ul>
         {sessions.hasNextPage && (
           <Button

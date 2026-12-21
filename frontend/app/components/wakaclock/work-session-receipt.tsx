@@ -25,11 +25,17 @@ import {
 } from '@/lib/wakaclock/work-sessions';
 import type { MeasuredValue, Outcome, WorkSessionReceipt } from '@/lib/wakaclock/work-sessions';
 
-function Metric({ label, metric }: { label: string; metric: MeasuredValue }) {
+import { Meter, TimeChart, useCinemaSessions } from './work-session-visuals';
+import styles from './work-session-visuals.module.css';
+
+function Metric({ label, metric, peak }: { label: string; metric: MeasuredValue; peak?: number }) {
   return (
     <div className="rounded-md border p-3">
       <dt className="text-muted-foreground text-xs">{label}</dt>
-      <dd className="text-lg font-medium">{measuredLabel(metric)}</dd>
+      <dd className="text-lg font-medium">
+        {measuredLabel(metric)}
+        {peak != null && <Meter peak={peak} value={metric.value} />}
+      </dd>
       <dd className="text-muted-foreground text-xs">
         {metric.coverage.status} · {metric.coverage.reported_events}/{metric.coverage.total_events}{' '}
         received records
@@ -57,6 +63,7 @@ export function WorkSessionReceiptDrawer({
   onClose: () => void;
   userId: string;
 }) {
+  const cinema = useCinemaSessions();
   const client = useQueryClient();
   const [replayOpen, setReplayOpen] = useState(false);
   const receipt = useQuery({
@@ -66,6 +73,19 @@ export function WorkSessionReceiptDrawer({
     refetchOnWindowFocus: replayOpen ? 'always' : false,
   });
   const { data, refetch: refetchReceipt } = receipt;
+  const tokenPeak =
+    cinema && data
+      ? Math.max(
+          data.usage.input_tokens.value ?? 0,
+          data.usage.output_tokens.value ?? 0,
+          data.usage.cache_read_tokens.value ?? 0,
+          data.usage.cache_write_tokens.value ?? 0
+        )
+      : undefined;
+  const linePeak =
+    cinema && data
+      ? Math.max(data.lines.verified_ai_added.value ?? 0, data.lines.verified_ai_deleted.value ?? 0)
+      : undefined;
   const evidenceRevision = data?.evidence_revision;
   const checkEvidenceRevision = useCallback(async () => {
     const result = await refetchReceipt({ cancelRefetch: false });
@@ -97,7 +117,7 @@ export function WorkSessionReceiptDrawer({
             One agent session. Received evidence, with missing measurements kept visible.
           </SheetDescription>
         </SheetHeader>
-        <div className="space-y-5 px-4 pb-6">
+        <div className={cinema ? styles.receipt : 'space-y-5 px-4 pb-6'}>
           {receipt.isLoading && <p role="status">Loading receipt…</p>}
           {receipt.isError && (
             <p role="alert">
@@ -170,24 +190,28 @@ export function WorkSessionReceiptDrawer({
               </section>
               <section aria-label="Observed time">
                 <h3 className="font-medium">Observed activity</h3>
-                <dl className="grid grid-cols-2 gap-3 text-sm">
-                  <div>
-                    <dt>Human context in this window</dt>
-                    <dd>{duration(data.time.human_context_seconds)}</dd>
-                  </div>
-                  <div>
-                    <dt>Agent execution</dt>
-                    <dd>{duration(data.time.agent_execution_seconds)}</dd>
-                  </div>
-                  <div>
-                    <dt>Overlap</dt>
-                    <dd>{duration(data.time.overlap_seconds)}</dd>
-                  </div>
-                  <div>
-                    <dt>Combined observed activity</dt>
-                    <dd>{duration(data.time.combined_observed_seconds)}</dd>
-                  </div>
-                </dl>
+                {cinema ? (
+                  <TimeChart time={data.time} />
+                ) : (
+                  <dl className="grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <dt>Human context in this window</dt>
+                      <dd>{duration(data.time.human_context_seconds)}</dd>
+                    </div>
+                    <div>
+                      <dt>Agent execution</dt>
+                      <dd>{duration(data.time.agent_execution_seconds)}</dd>
+                    </div>
+                    <div>
+                      <dt>Overlap</dt>
+                      <dd>{duration(data.time.overlap_seconds)}</dd>
+                    </div>
+                    <div>
+                      <dt>Combined observed activity</dt>
+                      <dd>{duration(data.time.combined_observed_seconds)}</dd>
+                    </div>
+                  </dl>
+                )}
                 <p className="text-muted-foreground mt-2 text-xs">
                   Human context does not prove work on this task or code authorship. Times across
                   receipts can overlap and must not be added together.
@@ -198,11 +222,28 @@ export function WorkSessionReceiptDrawer({
               </section>
               <section aria-label="Reported usage">
                 <h3 className="mb-2 font-medium">Reported usage</h3>
+                {cinema && (
+                  <p className={styles.scale}>
+                    Token bars share one scale. Characters and estimated cost are separate.
+                  </p>
+                )}
                 <dl className="grid grid-cols-2 gap-3">
-                  <Metric label="Input tokens" metric={data.usage.input_tokens} />
-                  <Metric label="Output tokens" metric={data.usage.output_tokens} />
-                  <Metric label="Cache read tokens" metric={data.usage.cache_read_tokens} />
-                  <Metric label="Cache write tokens" metric={data.usage.cache_write_tokens} />
+                  <Metric label="Input tokens" metric={data.usage.input_tokens} peak={tokenPeak} />
+                  <Metric
+                    label="Output tokens"
+                    metric={data.usage.output_tokens}
+                    peak={tokenPeak}
+                  />
+                  <Metric
+                    label="Cache read tokens"
+                    metric={data.usage.cache_read_tokens}
+                    peak={tokenPeak}
+                  />
+                  <Metric
+                    label="Cache write tokens"
+                    metric={data.usage.cache_write_tokens}
+                    peak={tokenPeak}
+                  />
                   <Metric label="Prompt characters" metric={data.usage.prompt_characters} />
                   <Metric
                     label="Estimated cost (micro-USD)"
@@ -217,9 +258,18 @@ export function WorkSessionReceiptDrawer({
               </section>
               <section aria-label="Line evidence">
                 <h3 className="mb-2 font-medium">Measured line changes</h3>
+                {cinema && <p className={styles.scale}>Additions and deletions share one scale.</p>}
                 <dl className="grid grid-cols-2 gap-3">
-                  <Metric label="Verified AI additions" metric={data.lines.verified_ai_added} />
-                  <Metric label="Verified AI deletions" metric={data.lines.verified_ai_deleted} />
+                  <Metric
+                    label="Verified AI additions"
+                    metric={data.lines.verified_ai_added}
+                    peak={linePeak}
+                  />
+                  <Metric
+                    label="Verified AI deletions"
+                    metric={data.lines.verified_ai_deleted}
+                    peak={linePeak}
+                  />
                 </dl>
                 <p className="text-muted-foreground mt-2 text-xs">
                   {data.lines.inferred_operations} inferred operations ·{' '}
