@@ -47,6 +47,8 @@ import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import styles from '../settings.module.css';
 
+import { MergePath, useCinemaSettings } from './settings-visuals';
+import visual from './settings-visuals.module.css';
 import { Surface, SurfaceHeader } from './surface';
 
 function ProjectPill({ muted = false, name }: { muted?: boolean; name: string }) {
@@ -131,6 +133,7 @@ function MergeFormDialog({
 }
 
 export function ProjectMergesPanel() {
+  const cinema = useCinemaSettings();
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const queryClient = useQueryClient();
 
@@ -150,10 +153,11 @@ export function ProjectMergesPanel() {
   });
 
   const merges = data?.data ?? [];
-  const reduced = useReducedMotion();
+  const mergeTitle = merges.length === 1 ? '1 merge' : `${merges.length} merges`;
+  const reduced = useReducedMotion() || cinema;
 
   return (
-    <Surface>
+    <Surface className={cinema ? visual.panel : undefined}>
       <SurfaceHeader
         actions={
           <MergeFormDialog
@@ -168,7 +172,7 @@ export function ProjectMergesPanel() {
         }
         description="Summaries, stats and insights still show the source project separately."
         icon={FolderSyncIcon}
-        title={merges.length === 1 ? '1 merge' : `${merges.length} merges`}
+        title={cinema && (error || isLoading) ? 'Project merges' : mergeTitle}
       />
       <div className="px-3 pb-3 sm:px-4 sm:pb-4">
         <QueryState
@@ -178,7 +182,8 @@ export function ProjectMergesPanel() {
           isEmpty={!isLoading && !error && merges.length === 0}
           isLoading={isLoading}
         >
-          <ul className="flex flex-col gap-1.5">
+          {cinema && merges.length > 0 && <MergePath merges={merges} />}
+          <ul className={cn('flex flex-col gap-1.5', cinema && visual.merges)}>
             <AnimatePresence initial={false}>
               {merges.map((merge, index) => (
                 <motion.li
