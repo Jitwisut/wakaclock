@@ -5,6 +5,9 @@ import { cn } from '@/lib/utils';
 import type { AnalyticsExplorerResponse, AnalyticsFilterOption } from '@/lib/wakaclock/analytics';
 import { formatDurationShort } from '@/lib/wakaclock/format';
 
+import { Dial, TimeBar, TimeView } from './analytics-time-visuals';
+import visual from './analytics-time-visuals.module.css';
+
 /** Series colours for project breakdowns, read from the active theme's chart palette. */
 export const studioColors = [
   'var(--chart-1)',
@@ -74,7 +77,12 @@ export function ProjectStudio({ data, name }: { data: AnalyticsExplorerResponse;
           },
           {
             label: 'Consistency',
-            value: `${data.range.days_included ? Math.round((active / data.range.days_included) * 100) : 0}%`,
+            value: (
+              <Dial
+                total={data.range.days_included}
+                value={active}
+              >{`${data.range.days_included ? Math.round((active / data.range.days_included) * 100) : 0}%`}</Dial>
+            ),
             hint: `${active} of ${data.range.days_included} days active`,
           },
           {
@@ -119,51 +127,65 @@ export function StudioBreakdown({
       description={`${eyebrow} · Select a row to filter, again to clear.`}
       title={title}
     >
-      {ordered.length > 0 && (
-        <div aria-hidden className="bg-muted mb-2 flex h-2 gap-px overflow-hidden rounded-full">
+      <TimeView disabled={ordered.length === 0} label={title}>
+        {ordered.length > 0 && (
+          <div
+            aria-hidden
+            className={cn(visual.bevel, 'bg-muted mb-2 flex h-4 gap-px overflow-hidden')}
+          >
+            {ordered.map((item, i) => (
+              <i
+                key={item.key}
+                style={{
+                  flex: item.total_seconds,
+                  background: studioColors[i % studioColors.length],
+                }}
+              />
+            ))}
+          </div>
+        )}
+        <div className="-mx-2 flex flex-col">
+          {ordered.length === 0 && (
+            <p className="text-muted-foreground px-2 py-4 text-sm">
+              No activity recorded in this selection.
+            </p>
+          )}
           {ordered.map((item, i) => (
-            <i
+            <button
+              aria-pressed={selected === item.key}
+              className={cn(
+                'hover:bg-accent flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors',
+                selected === item.key && 'bg-primary/10'
+              )}
               key={item.key}
-              style={{
-                flex: item.total_seconds,
-                background: studioColors[i % studioColors.length],
-              }}
-            />
+              onClick={() => onSelect(selected === item.key ? '' : item.key)}
+              type="button"
+            >
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ background: studioColors[i % studioColors.length] }}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{item.name}</span>
+                <TimeBar
+                  color={studioColors[i % studioColors.length]}
+                  total={total}
+                  value={item.total_seconds}
+                />
+              </span>
+              <span className={visual.detail}>
+                <strong className="font-medium tabular-nums">
+                  {formatDurationShort(item.total_seconds)}
+                </strong>
+                <small className="text-muted-foreground w-12 text-right text-xs tabular-nums">
+                  {total ? ((item.total_seconds / total) * 100).toFixed(1) : '0.0'}%
+                </small>
+              </span>
+            </button>
           ))}
         </div>
-      )}
-      <div className="-mx-2 flex flex-col">
-        {ordered.length === 0 && (
-          <p className="text-muted-foreground px-2 py-4 text-sm">
-            No activity recorded in this selection.
-          </p>
-        )}
-        {ordered.map((item, i) => (
-          <button
-            aria-pressed={selected === item.key}
-            className={cn(
-              'hover:bg-accent flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors',
-              selected === item.key && 'bg-primary/10'
-            )}
-            key={item.key}
-            onClick={() => onSelect(selected === item.key ? '' : item.key)}
-            type="button"
-          >
-            <span
-              aria-hidden
-              className="size-2 shrink-0 rounded-full"
-              style={{ background: studioColors[i % studioColors.length] }}
-            />
-            <span className="min-w-0 flex-1 truncate">{item.name}</span>
-            <strong className="font-medium tabular-nums">
-              {formatDurationShort(item.total_seconds)}
-            </strong>
-            <small className="text-muted-foreground w-12 text-right text-xs tabular-nums">
-              {total ? ((item.total_seconds / total) * 100).toFixed(1) : '0.0'}%
-            </small>
-          </button>
-        ))}
-      </div>
+      </TimeView>
     </Widget>
   );
 }

@@ -4,6 +4,10 @@ import * as React from 'react';
 
 import { motion } from 'motion/react';
 
+import { useActivePreset } from '@/components/active-theme';
+import { TimeBar } from '@/components/wakaclock/analytics/analytics-time-visuals';
+import visual from '@/components/wakaclock/analytics/analytics-time-visuals.module.css';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { cn } from '@/lib/utils';
 import type { CountEntry, HeartbeatSummary } from '@/lib/wakaclock/heartbeat-stats';
@@ -36,8 +40,10 @@ export function CompositionCard({
   onToggle: (facet: CompositionFacet, value: string) => void;
   summary: HeartbeatSummary;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const reduced = useReducedMotion();
   const [facet, setFacet] = React.useState<CompositionFacet>('project');
+  const [counts, setCounts] = React.useState(false);
   const entries = entriesFor(summary, facet);
   const visible = entries.slice(0, VISIBLE);
   const rest = entries.slice(VISIBLE).reduce((sum, e) => sum + e.count, 0);
@@ -74,7 +80,7 @@ export function CompositionCard({
               {facet === f.key && (
                 <motion.span
                   className="bg-background absolute inset-0 rounded-md shadow-sm"
-                  layoutId="hb-composition-tab"
+                  layoutId={cinema ? undefined : 'hb-composition-tab'}
                   transition={reduced ? { duration: 0 } : { bounce: 0.2, type: 'spring' }}
                 />
               )}
@@ -82,22 +88,46 @@ export function CompositionCard({
             </button>
           ))}
         </div>
+        {cinema && entries.length > 0 && (
+          <button
+            aria-pressed={counts}
+            className="hover:bg-muted min-h-8 cursor-pointer border px-3 text-xs"
+            onClick={() => setCounts(!counts)}
+            type="button"
+          >
+            {counts ? 'Hide counts' : 'Show counts'}
+          </button>
+        )}
       </header>
       {facet === 'agent' && entries.length === 0 && (
         <p className="text-muted-foreground text-sm">No AI evidence received for this day.</p>
       )}
 
-      <div aria-hidden="true" className="flex h-2.5 gap-0.5 overflow-hidden rounded-full">
-        {visible.map((e) => (
-          <motion.span
-            animate={{ flexGrow: e.count }}
-            className="h-full min-w-[3px] rounded-full"
-            initial={reduced ? false : { flexGrow: 0 }}
-            key={`${facet}-${e.label}`}
-            style={{ background: timelineProjectColor(e.label) }}
-            transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-          />
-        ))}
+      <div
+        aria-hidden="true"
+        className={
+          cinema
+            ? cn(visual.bevel, 'bg-muted flex h-4 overflow-hidden')
+            : 'flex h-2.5 gap-0.5 overflow-hidden rounded-full'
+        }
+      >
+        {visible.map((e) =>
+          cinema ? (
+            <span
+              key={e.label}
+              style={{ background: timelineProjectColor(e.label), flexGrow: e.count }}
+            />
+          ) : (
+            <motion.span
+              animate={{ flexGrow: e.count }}
+              className="h-full min-w-[3px] rounded-full"
+              initial={cinema || reduced ? false : { flexGrow: 0 }}
+              key={`${facet}-${e.label}`}
+              style={{ background: timelineProjectColor(e.label) }}
+              transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+            />
+          )
+        )}
         {rest > 0 && <span className="bg-muted h-full rounded-full" style={{ flexGrow: rest }} />}
       </div>
 
@@ -108,7 +138,7 @@ export function CompositionCard({
           return (
             <motion.li
               animate={{ opacity: 1, x: 0 }}
-              initial={reduced ? false : { opacity: 0, x: -6 }}
+              initial={cinema || reduced ? false : { opacity: 0, x: -6 }}
               key={`${facet}-${e.label}`}
               transition={{ delay: index * 0.04, duration: 0.35 }}
             >
@@ -125,17 +155,35 @@ export function CompositionCard({
                   className="size-2 shrink-0 rounded-full"
                   style={{ background: timelineProjectColor(e.label) }}
                 />
-                <span className="min-w-0 flex-1 truncate">{e.label}</span>
-                <span className="bg-muted relative hidden h-1 w-16 overflow-hidden rounded-full sm:block">
-                  <span
-                    className="absolute inset-y-0 left-0 rounded-full"
-                    style={{ background: timelineProjectColor(e.label), width: `${pct * 100}%` }}
-                  />
-                </span>
+                {cinema ? (
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{e.label}</span>
+                    <TimeBar color={timelineProjectColor(e.label)} total={total} value={e.count} />
+                  </span>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate">{e.label}</span>
+                    <span className="bg-muted relative hidden h-1 w-16 overflow-hidden rounded-full sm:block">
+                      <span
+                        className="absolute inset-y-0 left-0 rounded-full"
+                        style={{
+                          background: timelineProjectColor(e.label),
+                          width: `${pct * 100}%`,
+                        }}
+                      />
+                    </span>
+                  </>
+                )}
                 <span className="text-muted-foreground w-10 text-right font-mono text-xs tabular-nums">
                   {Math.round(pct * 100)}%
                 </span>
-                <span className="w-12 text-right font-mono text-xs tabular-nums">{e.count}</span>
+                <span
+                  className={
+                    cinema && !counts ? 'sr-only' : 'w-12 text-right font-mono text-xs tabular-nums'
+                  }
+                >
+                  {e.count}
+                </span>
               </button>
             </motion.li>
           );

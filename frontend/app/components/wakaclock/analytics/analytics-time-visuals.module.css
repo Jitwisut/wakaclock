@@ -1,0 +1,124 @@
+.view {
+  min-width: 0;
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  margin-bottom: 0.875rem;
+}
+.header button {
+  border: 1px solid var(--border);
+  padding: 0.375rem 0.75rem;
+  min-height: 2.25rem;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.header button:hover,
+.header button[aria-checked='true'] {
+  background: var(--muted);
+}
+.view[data-values='false'] .detail {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.track,
+.bevel {
+  --shape: polygon(
+    0 4px,
+    min(5px, 25%) 0,
+    100% 0,
+    100% calc(100% - 4px),
+    max(calc(100% - 5px), 75%) 100%,
+    0 100%
+  );
+  clip-path: var(--shape);
+}
+.track {
+  display: block;
+  width: 100%;
+  height: 0.875rem;
+  background: var(--muted);
+  margin-top: 0.4rem;
+}
+.track > span {
+  display: block;
+  height: 100%;
+  clip-path: var(--shape);
+}
+.track > span:not([class]) {
+  background: var(--primary);
+}
+.bevel {
+  position: relative;
+}
+.track > span,
+.bevel::after,
+.column {
+  box-shadow:
+    inset 0 3px #ffffff42,
+    inset 0 -4px #0004;
+}
+.bevel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.dial {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.dial svg {
+  width: 3.75rem;
+  height: 3.25rem;
+  fill: none;
+  stroke-width: 9;
+  transform: scaleY(0.86);
+  filter: drop-shadow(0 4px 0 color-mix(in oklab, var(--primary) 28%, var(--background)));
+}
+.column {
+  border-right: 3px solid #0003;
+}
+.view[data-values='false'] .reading {
+  opacity: 0;
+}
+.view[data-values='false'] :is(button, a):is(:hover, :focus-visible) .reading {
+  opacity: 1;
+}
+
+.switch {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 0.5rem;
+  background: var(--muted-foreground);
+  border-radius: 1rem;
+  width: 1.625rem;
+  height: 0.875rem;
+  padding: 2px;
+}
+.switch::before {
+  content: '';
+  display: block;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--background);
+}
+.header button[aria-checked='true'] .switch {
+  background: var(--primary);
+}
+.header button[aria-checked='true'] .switch::before {
+  margin-left: auto;
+}

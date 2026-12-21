@@ -3,7 +3,7 @@
 import * as React from 'react';
 
 import { useQuery } from '@tanstack/react-query';
-import { Pause, Play } from 'lucide-react';
+import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 
 import {
   chooseTimeQuality,
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { ProjectCityCodeMapLink } from '@/components/wakaclock/project-city-code-map-link';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { SEGMENTED_GROUP, SEGMENTED_ITEM } from '@/components/wakaclock/workspace';
+import { cn } from '@/lib/utils';
 import type {
   ProjectCityModule,
   ProjectCityResponse,
@@ -41,6 +42,7 @@ import { eventsForProject, replayEventLabel, replayEventTone } from '@/lib/wakac
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import styles from './time-machine-city.module.css';
+import visual from './time-machine-visuals.module.css';
 
 import type { CityLens, CityScene } from './city/city-scene';
 
@@ -338,7 +340,7 @@ export function CityPlayer({
         )
       )}
 
-      <div className={styles.controls}>
+      <div className={cn(styles.controls, visual.controls)}>
         <div className={styles.track}>
           {markers.map((item) => (
             <i
@@ -352,7 +354,7 @@ export function CityPlayer({
         <input
           aria-label="Day in the project"
           aria-valuetext={shortDate(data.days[day])}
-          className={styles.scrub}
+          className={cn(styles.scrub, visual.scrub)}
           max={lastDay}
           min={0}
           onChange={(event) => moveTo(Number(event.target.value))}
@@ -361,10 +363,30 @@ export function CityPlayer({
           value={day}
         />
         <div className={styles.row}>
-          <Button aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback} type="button">
-            {playing ? <Pause /> : <Play />}
-            {playLabel}
-          </Button>
+          <div className={visual.transport}>
+            <Button
+              aria-label="Jump to start"
+              onClick={() => moveTo(0)}
+              size="icon"
+              type="button"
+              variant="outline"
+            >
+              <SkipBack />
+            </Button>
+            <Button aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback} type="button">
+              {playing ? <Pause /> : <Play />}
+              {playLabel}
+            </Button>
+            <Button
+              aria-label="Jump to end"
+              onClick={() => moveTo(lastDay)}
+              size="icon"
+              type="button"
+              variant="outline"
+            >
+              <SkipForward />
+            </Button>
+          </div>
           <div aria-label="Playback speed" className={SEGMENTED_GROUP} role="group">
             {SPEEDS.map((value) => (
               <button

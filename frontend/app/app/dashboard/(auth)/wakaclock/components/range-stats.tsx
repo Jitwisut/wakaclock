@@ -9,14 +9,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BreakdownChart } from '@/components/wakaclock/breakdown-chart';
 import { IncompleteTimeBadge } from '@/components/wakaclock/delivery-status-notice';
 import { EvidenceSplitPanel } from '@/components/wakaclock/evidence-split';
+import { LayoutSwitch } from '@/components/wakaclock/layout-switch';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { StatTile } from '@/components/wakaclock/stat-tile';
 import { getBrowserTimezone, getStats } from '@/lib/wakaclock/endpoints';
 import { formatDurationShort } from '@/lib/wakaclock/format';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
-import type { StatsRange } from '@/lib/wakaclock/types';
+import type { StatsBreakdownItem, StatsRange } from '@/lib/wakaclock/types';
 import { STATS_RANGES } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
+
+import styles from './range-stats.module.css';
+import { VisualStats } from './range-stats.native';
 
 const RANGE_LABELS: Record<StatsRange, string> = {
   today: 'Today',
@@ -49,6 +53,34 @@ export function RangeStats() {
   const stats = data?.data;
   const activeAvailable = stats?.active_coverage === 'measured';
 
+  const breakdowns = (chart: (items: StatsBreakdownItem[]) => React.ReactNode) =>
+    stats && (
+      <Tabs
+        className="max-w-full min-w-0"
+        onValueChange={(v) => setBreakdown(v as typeof breakdown)}
+        value={breakdown}
+      >
+        <TabsList className="no-scrollbar max-w-full justify-start overflow-x-auto">
+          {(Object.keys(BREAKDOWN_LABELS) as (keyof typeof BREAKDOWN_LABELS)[]).map((key) => (
+            <TabsTrigger key={key} value={key}>
+              {BREAKDOWN_LABELS[key]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {(Object.keys(BREAKDOWN_LABELS) as (keyof typeof BREAKDOWN_LABELS)[]).map((key) => (
+          <TabsContent key={key} value={key}>
+            {stats[key].length > 0 ? (
+              chart(stats[key])
+            ) : (
+              <p className="text-muted-foreground py-8 text-center text-sm">
+                No {BREAKDOWN_LABELS[key].toLowerCase()} recorded in this range.
+              </p>
+            )}
+          </TabsContent>
+        ))}
+      </Tabs>
+    );
+
   return (
     <Card>
       <CardHeader>
@@ -64,7 +96,7 @@ export function RangeStats() {
             content width and push the whole card past the viewport on a phone.
           */}
           <Tabs
-            className="max-w-full min-w-0"
+            className={`max-w-full min-w-0 ${styles.ranges}`}
             onValueChange={(v) => setRange(v as StatsRange)}
             value={range}
           >
@@ -86,56 +118,40 @@ export function RangeStats() {
           isLoading={isLoading}
         >
           {stats && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4">
-                <StatTile
-                  label={activeAvailable ? 'Active coding' : 'Total'}
-                  subtext={activeAvailable ? `WakaTime-compatible: ${stats.text}` : undefined}
-                  value={
-                    activeAvailable ? formatDurationShort(stats.active_seconds ?? 0) : stats.text
-                  }
-                />
-                <StatTile label="Daily average" value={stats.daily_average_text} />
-                <StatTile
-                  label="Days active"
-                  value={`${stats.days_with_activity}/${stats.days_included}`}
-                />
-                <StatTile
-                  label="Best day"
-                  subtext={stats.best_day?.date}
-                  value={stats.best_day?.text ?? '—'}
-                />
-              </div>
+            <LayoutSwitch
+              classic={
+                <div className="space-y-6">
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4">
+                    <StatTile
+                      label={activeAvailable ? 'Active coding' : 'Total'}
+                      subtext={activeAvailable ? `WakaTime-compatible: ${stats.text}` : undefined}
+                      value={
+                        activeAvailable
+                          ? formatDurationShort(stats.active_seconds ?? 0)
+                          : stats.text
+                      }
+                    />
+                    <StatTile label="Daily average" value={stats.daily_average_text} />
+                    <StatTile
+                      label="Days active"
+                      value={`${stats.days_with_activity}/${stats.days_included}`}
+                    />
+                    <StatTile
+                      label="Best day"
+                      subtext={stats.best_day?.date}
+                      value={stats.best_day?.text ?? '—'}
+                    />
+                  </div>
 
-              {stats.evidence && <EvidenceSplitPanel evidence={stats.evidence} />}
+                  {stats.evidence && <EvidenceSplitPanel evidence={stats.evidence} />}
 
-              <Tabs
-                className="max-w-full min-w-0"
-                onValueChange={(v) => setBreakdown(v as typeof breakdown)}
-                value={breakdown}
-              >
-                <TabsList className="no-scrollbar max-w-full justify-start overflow-x-auto">
-                  {(Object.keys(BREAKDOWN_LABELS) as (keyof typeof BREAKDOWN_LABELS)[]).map(
-                    (key) => (
-                      <TabsTrigger key={key} value={key}>
-                        {BREAKDOWN_LABELS[key]}
-                      </TabsTrigger>
-                    )
-                  )}
-                </TabsList>
-                {(Object.keys(BREAKDOWN_LABELS) as (keyof typeof BREAKDOWN_LABELS)[]).map((key) => (
-                  <TabsContent key={key} value={key}>
-                    {stats[key].length > 0 ? (
-                      <BreakdownChart data={stats[key]} />
-                    ) : (
-                      <p className="text-muted-foreground py-8 text-center text-sm">
-                        No {BREAKDOWN_LABELS[key].toLowerCase()} recorded in this range.
-                      </p>
-                    )}
-                  </TabsContent>
-                ))}
-              </Tabs>
-            </div>
+                  {breakdowns((items) => (
+                    <BreakdownChart data={items} />
+                  ))}
+                </div>
+              }
+              native={<VisualStats breakdowns={breakdowns} stats={stats} />}
+            />
           )}
         </QueryState>
       </CardContent>

@@ -7,6 +7,9 @@ import { cn } from '@/lib/utils';
 import type { AnalyticsExplorerResponse } from '@/lib/wakaclock/analytics';
 import { formatDurationShort } from '@/lib/wakaclock/format';
 
+import { Dial } from './analytics-time-visuals';
+import visual from './analytics-time-visuals.module.css';
+
 const pad = (hour: number) => String(hour).padStart(2, '0');
 
 function hourlyTotals(data: AnalyticsExplorerResponse) {
@@ -35,13 +38,10 @@ export function TimelineMetrics({ data }: { data: AnalyticsExplorerResponse }) {
         {
           label: 'Active days',
           value: (
-            <>
+            <Dial total={data.range.days_included} value={data.summary.active_days}>
               {data.summary.active_days}
-              <span className="text-muted-foreground text-sm font-normal">
-                {' '}
-                / {data.range.days_included}
-              </span>
-            </>
+              <span className="text-muted-foreground text-sm">/ {data.range.days_included}</span>
+            </Dial>
           ),
           hint: 'Days with recorded activity',
         },
@@ -101,6 +101,7 @@ export function DailyRhythm({ data }: { data: AnalyticsExplorerResponse }) {
           >
             <span
               className={cn(
+                visual.column,
                 'block w-full rounded-t-[3px] transition-[background-color,opacity] duration-150',
                 current.hour === hour ? 'bg-primary' : 'bg-primary/35 group-hover:bg-primary/60',
                 seconds === 0 && 'bg-muted'

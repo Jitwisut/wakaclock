@@ -22,6 +22,7 @@ import {
   useOptionalTeamBillingOwnerBoundary,
   useTeamBillingOwnerBoundary,
 } from './team-billing-owner-boundary';
+import { BillingHeading, TrialSeats } from './team-visuals';
 
 interface Props {
   organizationId: string;
@@ -92,6 +93,12 @@ function TrialScope({ organizationId, userId }: Props) {
     Number.isSafeInteger(data.developer_seats) &&
     data.developer_seats >= 0 &&
     Array.isArray(data.packages);
+  const preview = Boolean(
+    contract &&
+    data.disposition === 'not_started' &&
+    data.can_start &&
+    data.packages.includes(seats)
+  );
   const start =
     contract &&
     data.disposition === 'not_started' &&
@@ -108,7 +115,9 @@ function TrialScope({ organizationId, userId }: Props) {
     : '';
   return (
     <section aria-label="Team trial" className="space-y-2 rounded border p-3">
+      <BillingHeading trial />
       <Button
+        aria-expanded={open}
         onClick={() => {
           setOpen(!open);
           setConfirmed('');
@@ -139,6 +148,13 @@ function TrialScope({ organizationId, userId }: Props) {
           >
             {data && (
               <>
+                {contract && (
+                  <TrialSeats
+                    capacity={preview ? seats : data.package_seats}
+                    preview={preview}
+                    used={data.developer_seats}
+                  />
+                )}
                 <p>Trial status: {data.disposition}</p>
                 <p>
                   Current developer seats: {data.developer_seats}. Viewers do not use developer

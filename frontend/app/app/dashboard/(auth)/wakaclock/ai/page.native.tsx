@@ -1,29 +1,21 @@
 'use client';
 
-import { Suspense } from 'react';
+import { Suspense, useId } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
-import { Bar, BarChart, CartesianGrid, Label, Pie, PieChart, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
 
-import { DashboardPanel } from '@/components/dashboard-panels';
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-} from '@/components/ui/chart';
+import { DashboardPanel, useDashboardPanels } from '@/components/dashboard-panels';
+import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart';
 import type { ChartConfig } from '@/components/ui/chart';
-import { AiAgentsTable } from '@/components/wakaclock/ai-agents-table';
 import { AiAttributionLegend } from '@/components/wakaclock/ai-attribution-legend';
 import { AiDiagnosticsPanel } from '@/components/wakaclock/ai-diagnostics-panel';
+import { TimeBar } from '@/components/wakaclock/analytics/analytics-time-visuals';
 import { WakaclockPageHeader } from '@/components/wakaclock/page-header';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { RangePicker } from '@/components/wakaclock/range-picker';
 import { RequireUser } from '@/components/wakaclock/require-user';
-import { StatTile } from '@/components/wakaclock/stat-tile';
 import { WorkSessionsPanel } from '@/components/wakaclock/work-sessions-panel';
-import { MetricGroup } from '@/components/wakaclock/workspace';
 import { useWakaclockRange } from '@/hooks/use-wakaclock-range';
 import { formatAiIdentityReason } from '@/lib/wakaclock/ai-display';
 import { getAiDiagnostics, getAiDiagnosticsV2 } from '@/lib/wakaclock/endpoints';
@@ -32,23 +24,18 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 import { getEffectiveness } from '@/lib/wakaclock/work-sessions';
 
-const UNAVAILABLE = 'Not available';
-
-const attributionConfig = {
-  heartbeats: { label: 'Heartbeats' },
-  ai_verified: { label: 'AI verified', color: 'var(--chart-1)' },
-  ai_inferred: { label: 'AI inferred', color: 'var(--chart-2)' },
-  human: { label: 'Human', color: 'var(--chart-3)' },
-  unknown: { label: 'Unknown authorship', color: 'var(--chart-4)' },
-} satisfies ChartConfig;
+import { ActivitySummary, AgentComparison } from './ai-visuals';
+import styles from './ai-visuals.module.css';
 
 const dailyConfig = {
   ai_lines_added: { label: 'AI lines added', color: 'var(--chart-1)' },
-  human_lines_added: { label: 'Measured human additions', color: 'var(--chart-3)' },
+  human_lines_added: { label: 'Measured human additions', color: 'var(--chart-2)' },
   unknown_lines_added: { label: 'Unknown lines added', color: 'var(--chart-4)' },
 } satisfies ChartConfig;
 
 function AiStatsPanel() {
+  const gradientId = useId();
+  const charts = useDashboardPanels().isVisible('ai.charts');
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
   const { start, end } = useWakaclockRange(14);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -60,7 +47,6 @@ function AiStatsPanel() {
   });
 
   const stats = data?.stats;
-  const aiPct = stats?.ai_heartbeat_percentage ?? 0;
   const aiVerifiedPct = stats?.ai_verified_heartbeat_percentage ?? 0;
   const aiInferredPct = stats?.ai_inferred_heartbeat_percentage ?? 0;
   const humanPct = stats?.human_heartbeat_percentage ?? 0;
@@ -70,32 +56,6 @@ function AiStatsPanel() {
   const knownHeartbeatCount = stats?.coverage
     ? Math.max(0, stats.coverage.heartbeat_denominator - stats.coverage.unknown_heartbeats)
     : null;
-  const pieData =
-    stats && stats.total_heartbeats > 0
-      ? [
-          {
-            key: 'ai_verified',
-            heartbeats: Math.round(aiVerifiedPct * 10) / 10,
-            fill: 'var(--color-ai_verified)',
-          },
-          {
-            key: 'ai_inferred',
-            heartbeats: Math.round(aiInferredPct * 10) / 10,
-            fill: 'var(--color-ai_inferred)',
-          },
-          {
-            key: 'human',
-            heartbeats: Math.round(humanPct * 10) / 10,
-            fill: 'var(--color-human)',
-          },
-          {
-            key: 'unknown',
-            heartbeats: Math.round(unknownPct * 10) / 10,
-            fill: 'var(--color-unknown)',
-          },
-        ]
-      : [];
-
   return (
     <section aria-label="AI activity evidence" className="flex flex-col gap-5">
       <QueryState
@@ -110,79 +70,53 @@ function AiStatsPanel() {
       >
         {stats && (
           <div className="flex flex-col gap-5">
-            <MetricGroup className="grid-cols-2 sm:grid-cols-5">
-              <StatTile
-                label="AI heartbeats"
-                value={stats.total_heartbeats > 0 ? formatPercent(aiPct) : UNAVAILABLE}
-              />
-              <StatTile
-                label="AI lines added"
-                subtext={
-                  stats.line_measurements?.ai_deleted
-                    ? `${formatCompactNumber(stats.total_ai_lines_deleted)} deleted`
-                    : 'Deletions unavailable'
-                }
-                value={
-                  stats.line_measurements?.ai_added
-                    ? formatCompactNumber(stats.total_ai_lines_added)
-                    : UNAVAILABLE
-                }
-              />
-              <StatTile
-                label="Measured human additions"
-                subtext={
-                  stats.line_measurements?.human_deleted
-                    ? `${formatCompactNumber(stats.total_human_lines_deleted)} deleted`
-                    : 'Deletions unavailable'
-                }
-                value={
-                  stats.line_measurements?.human_added
-                    ? formatCompactNumber(stats.total_human_lines_added)
-                    : UNAVAILABLE
-                }
-              />
-              <StatTile
-                label="Human keystrokes"
-                value={
-                  stats.line_measurements?.human_keystrokes
-                    ? formatCompactNumber(stats.total_human_keystrokes)
-                    : UNAVAILABLE
-                }
-              />
-              <StatTile
-                label="Total heartbeats"
-                value={formatCompactNumber(stats.total_heartbeats)}
-              />
-            </MetricGroup>
-
-            <p className="text-muted-foreground text-sm">
-              AI share of measured line changes:{' '}
-              {data?.metrics_v2?.ai_line_share == null
-                ? UNAVAILABLE
-                : formatPercent(data.metrics_v2.ai_line_share * 100)}
-              . Human activity does not prove code authorship. Heartbeat shares are not code
-              percentages.
-            </p>
+            <ActivitySummary
+              charts={charts}
+              lineShare={data?.metrics_v2?.ai_line_share}
+              stats={stats}
+            />
             <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
               <div className="bg-card rounded-xl border p-4 text-sm" role="status">
                 <p className="font-medium">
                   Attribution coverage: {coverageStatus.replaceAll('_', ' ')}
                 </p>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  Coverage describes received events, not all coding activity. Line totals show
-                  measured changes; missing measurements are marked in the agent table. These
-                  changes are not retained code or a productivity score.
-                </p>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {stats.coverage
-                    ? `Event evidence: ${formatCompactNumber(knownHeartbeatCount ?? 0)} of ${formatCompactNumber(stats.coverage.heartbeat_denominator)} heartbeats have a known actor.`
-                    : 'Event evidence counts are unavailable on this server version.'}
-                </p>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {stats.coverage?.line_coverage_percent == null
-                    ? 'Line attribution coverage is unavailable for this range.'
-                    : `Line evidence: ${formatCompactNumber(stats.coverage.attributed_line_changes)} of ${formatCompactNumber(stats.coverage.line_change_denominator)} measured line changes have an explicit actor (${formatPercent(stats.coverage.line_coverage_percent)}).`}
-                </p>
+                {charts && stats.coverage && stats.coverage.heartbeat_denominator > 0 && (
+                  <div className="my-3 text-xs">
+                    Heartbeats with a known actor
+                    <TimeBar
+                      total={stats.coverage.heartbeat_denominator}
+                      value={knownHeartbeatCount ?? 0}
+                    />
+                  </div>
+                )}
+                {charts && stats.coverage?.line_coverage_percent != null && (
+                  <div className="my-3 text-xs">
+                    Line changes with a known actor
+                    <TimeBar
+                      color="var(--chart-2)"
+                      total={100}
+                      value={stats.coverage.line_coverage_percent}
+                    />
+                  </div>
+                )}
+                <details className={styles.more} open={!charts}>
+                  <summary>Coverage details</summary>
+                  <p className="text-muted-foreground mt-1 text-xs">
+                    Coverage describes received events, not all coding activity. Line totals show
+                    measured changes; missing measurements are marked in the agent table. These
+                    changes are not retained code or a productivity score.
+                  </p>
+                  <p className="text-muted-foreground mt-1 text-xs">
+                    {stats.coverage
+                      ? `Event evidence: ${formatCompactNumber(knownHeartbeatCount ?? 0)} of ${formatCompactNumber(stats.coverage.heartbeat_denominator)} heartbeats have a known actor.`
+                      : 'Event evidence counts are unavailable on this server version.'}
+                  </p>
+                  <p className="text-muted-foreground mt-1 text-xs">
+                    {stats.coverage?.line_coverage_percent == null
+                      ? 'Line attribution coverage is unavailable for this range.'
+                      : `Line evidence: ${formatCompactNumber(stats.coverage.attributed_line_changes)} of ${formatCompactNumber(stats.coverage.line_change_denominator)} measured line changes have an explicit actor (${formatPercent(stats.coverage.line_coverage_percent)}).`}
+                  </p>
+                </details>
               </div>
 
               {stats.identity && (
@@ -200,6 +134,15 @@ function AiStatsPanel() {
                       · {formatCompactNumber(stats.identity.incomplete_ai_heartbeats)} needs review
                     </p>
                   </div>
+                  {charts && stats.identity.confirmed_ai_heartbeat_percentage != null && (
+                    <div className="my-3 text-xs">
+                      Confirmed identities among verified AI heartbeats
+                      <TimeBar
+                        total={100}
+                        value={stats.identity.confirmed_ai_heartbeat_percentage}
+                      />
+                    </div>
+                  )}
                   <p className="text-muted-foreground mt-1 text-xs">
                     Confirmation rate uses all AI verified heartbeats in this range as the
                     denominator (
@@ -231,107 +174,117 @@ function AiStatsPanel() {
             </div>
 
             <DashboardPanel id="ai.charts">
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-                <div className="bg-card rounded-xl border p-4">
-                  <h3 className="mb-2 text-sm font-medium">Heartbeats by activity evidence</h3>
-                  <ChartContainer
-                    className="mx-auto aspect-square max-h-64"
-                    config={attributionConfig}
-                  >
-                    <PieChart>
-                      <ChartTooltip content={<ChartTooltipContent hideLabel />} />
-                      <Pie
-                        data={pieData}
-                        dataKey="heartbeats"
-                        innerRadius={60}
-                        nameKey="key"
-                        strokeWidth={4}
+              <div className="bg-card min-w-0 rounded-xl border p-4">
+                <h3 className="mb-2 text-sm font-medium">Daily line additions</h3>
+                <div
+                  aria-label="Daily line additions by date"
+                  className="overflow-x-auto"
+                  role="region"
+                >
+                  <div style={{ minWidth: 48 + stats.daily.length * 14 }}>
+                    <ChartContainer className="h-64 w-full" config={dailyConfig}>
+                      <BarChart
+                        barCategoryGap="8%"
+                        barGap={1}
+                        data={stats.daily.map((row) => ({
+                          ...row,
+                          unknown_lines_added:
+                            row.unknown_lines_added ?? row.unattributed_lines_added ?? 0,
+                        }))}
+                        margin={{ left: 4, right: 4 }}
                       >
-                        <Label
-                          content={({ viewBox }) => {
-                            if (viewBox && 'cx' in viewBox && 'cy' in viewBox) {
-                              return (
-                                <text
-                                  dominantBaseline="middle"
-                                  textAnchor="middle"
-                                  x={viewBox.cx}
-                                  y={viewBox.cy}
-                                >
-                                  <tspan
-                                    className="fill-foreground text-2xl font-bold"
-                                    x={viewBox.cx}
-                                    y={viewBox.cy}
-                                  >
-                                    {stats.total_heartbeats > 0
-                                      ? formatPercent(aiPct, 0)
-                                      : UNAVAILABLE}
-                                  </tspan>
-                                  <tspan
-                                    className="fill-muted-foreground text-xs"
-                                    x={viewBox.cx}
-                                    y={(viewBox.cy ?? 0) + 20}
-                                  >
-                                    AI heartbeats
-                                  </tspan>
-                                </text>
-                              );
-                            }
-                            return null;
-                          }}
+                        <defs>
+                          {Object.keys(dailyConfig).map((key) => (
+                            <linearGradient
+                              id={`${gradientId}-${key}`}
+                              key={key}
+                              x1="0"
+                              x2="1"
+                              y1="0"
+                              y2="0"
+                            >
+                              <stop offset="0%" stopColor={`var(--color-${key})`} />
+                              <stop offset="78%" stopColor={`var(--color-${key})`} />
+                              <stop
+                                offset="78%"
+                                stopColor={`color-mix(in oklab, var(--color-${key}) 68%, black)`}
+                              />
+                              <stop
+                                offset="100%"
+                                stopColor={`color-mix(in oklab, var(--color-${key}) 68%, black)`}
+                              />
+                            </linearGradient>
+                          ))}
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis
+                          axisLine={false}
+                          dataKey="date"
+                          tickFormatter={(v: string) => v.slice(5)}
+                          tickLine={false}
                         />
-                      </Pie>
-                      <ChartLegend content={<ChartLegendContent nameKey="key" />} />
-                    </PieChart>
-                  </ChartContainer>
+                        <YAxis axisLine={false} tickLine={false} width={40} />
+                        <ChartTooltip
+                          content={
+                            <ChartTooltipContent
+                              className="[&_.justify-between]:gap-2"
+                              hideIndicator
+                            />
+                          }
+                        />
+                        <Bar
+                          dataKey="ai_lines_added"
+                          fill={`url(#${gradientId}-ai_lines_added)`}
+                          isAnimationActive={false}
+                          radius={1}
+                        />
+                        <Bar
+                          dataKey="human_lines_added"
+                          fill={`url(#${gradientId}-human_lines_added)`}
+                          isAnimationActive={false}
+                          radius={1}
+                        />
+                        <Bar
+                          dataKey="unknown_lines_added"
+                          fill={`url(#${gradientId}-unknown_lines_added)`}
+                          isAnimationActive={false}
+                          radius={1}
+                        />
+                      </BarChart>
+                    </ChartContainer>
+                  </div>
                 </div>
-
-                <div className="bg-card rounded-xl border p-4">
-                  <h3 className="mb-2 text-sm font-medium">Daily AI vs. human activity</h3>
-                  <ChartContainer className="h-64 w-full" config={dailyConfig}>
-                    <BarChart
-                      data={stats.daily.map((row) => ({
-                        ...row,
-                        unknown_lines_added:
-                          row.unknown_lines_added ?? row.unattributed_lines_added ?? 0,
-                      }))}
-                      margin={{ left: 4, right: 4 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis
-                        axisLine={false}
-                        dataKey="date"
-                        tickFormatter={(v: string) => v.slice(5)}
-                        tickLine={false}
+                <ul
+                  aria-label="Daily line colors"
+                  className="text-muted-foreground flex flex-wrap gap-x-5 gap-y-2 text-xs"
+                >
+                  {Object.values(dailyConfig).map(({ color, label }) => (
+                    <li className="flex items-center gap-2" key={label}>
+                      <span
+                        aria-hidden
+                        className="size-2.5 shrink-0"
+                        style={{ backgroundColor: color }}
                       />
-                      <YAxis axisLine={false} tickLine={false} width={40} />
-                      <ChartTooltip content={<ChartTooltipContent />} />
-                      <Bar dataKey="ai_lines_added" fill="var(--color-ai_lines_added)" radius={3} />
-                      <Bar
-                        dataKey="human_lines_added"
-                        fill="var(--color-human_lines_added)"
-                        radius={3}
-                      />
-                      <Bar
-                        dataKey="unknown_lines_added"
-                        fill="var(--color-unknown_lines_added)"
-                        radius={3}
-                      />
-                    </BarChart>
-                  </ChartContainer>
-                </div>
+                      {label}
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <AiAttributionLegend
-                aiInferredPercent={stats.total_heartbeats > 0 ? aiInferredPct : null}
-                aiVerifiedPercent={stats.total_heartbeats > 0 ? aiVerifiedPct : null}
-                humanPercent={stats.total_heartbeats > 0 ? humanPct : null}
-                unknownPercent={stats.total_heartbeats > 0 ? unknownPct : null}
-              />
+              <details className={styles.more}>
+                <summary>Attribution rules and percentages</summary>
+                <AiAttributionLegend
+                  aiInferredPercent={stats.total_heartbeats > 0 ? aiInferredPct : null}
+                  aiVerifiedPercent={stats.total_heartbeats > 0 ? aiVerifiedPct : null}
+                  humanPercent={stats.total_heartbeats > 0 ? humanPct : null}
+                  unknownPercent={stats.total_heartbeats > 0 ? unknownPct : null}
+                />
+              </details>
             </DashboardPanel>
 
             <div>
               <h3 className="mb-2 text-sm font-medium">Which AI?</h3>
               {stats.agents.length > 0 ? (
-                <AiAgentsTable agents={stats.agents} title={null} />
+                <AgentComparison agents={stats.agents} charts={charts} />
               ) : (
                 <p className="text-muted-foreground rounded-md border p-4 text-sm">
                   No AI activity is available for this range.

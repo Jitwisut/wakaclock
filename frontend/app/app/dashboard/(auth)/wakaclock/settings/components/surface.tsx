@@ -2,12 +2,15 @@
 
 import * as React from 'react';
 
+import { useActivePreset } from '@/components/active-theme';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { cn } from '@/lib/utils';
 
 import styles from '../settings.module.css';
 
 /** Card surface with a soft highlight that follows the pointer. */
 export function Surface({ children, className, ...props }: React.ComponentProps<'div'>) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   return (
     <div
       className={cn(
@@ -15,11 +18,15 @@ export function Surface({ children, className, ...props }: React.ComponentProps<
         'bg-card text-card-foreground rounded-2xl border shadow-xs',
         className
       )}
-      onPointerMove={(event) => {
-        const rect = event.currentTarget.getBoundingClientRect();
-        event.currentTarget.style.setProperty('--mx', `${event.clientX - rect.left}px`);
-        event.currentTarget.style.setProperty('--my', `${event.clientY - rect.top}px`);
-      }}
+      onPointerMove={
+        cinema
+          ? undefined
+          : (event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              event.currentTarget.style.setProperty('--mx', `${event.clientX - rect.left}px`);
+              event.currentTarget.style.setProperty('--my', `${event.clientY - rect.top}px`);
+            }
+      }
       {...props}
     >
       {children}

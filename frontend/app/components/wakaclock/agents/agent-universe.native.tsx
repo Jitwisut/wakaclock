@@ -3,7 +3,7 @@
 import * as React from 'react';
 
 import { useQuery } from '@tanstack/react-query';
-import { Pause, Play, Radio } from 'lucide-react';
+import { Pause, Play, Radio, SkipBack, SkipForward } from 'lucide-react';
 
 import {
   chooseTimeQuality,
@@ -19,12 +19,9 @@ import { useCapabilities } from '@/hooks/use-capabilities';
 import { useDeliveryHealth } from '@/hooks/use-delivery-health';
 import { useWakaclockRange } from '@/hooks/use-wakaclock-range';
 import {
-  activityColumns,
   agentColour,
   agentSessionsUpTo,
   busiestClock,
-  formatAgo,
-  formatCost,
   formatTokens,
   layoutUniverse,
   LIVE_POLL_MS,
@@ -45,11 +42,11 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import styles from './agent-universe.module.css';
+import { ActivityStrip, AgentTotals, RecentActivity } from './agent-visuals';
 
-import type { UniverseScene } from './universe-scene';
+import type { UniverseScene, UniverseView } from './universe-scene';
 
 const SPEEDS = [1, 3, 8];
-const COLUMNS = 180;
 const LINKS = 4;
 const SESSION_LINKS = 5;
 const number = new Intl.NumberFormat('en-US');
@@ -65,7 +62,7 @@ export interface LiveView {
   onToggle: (enabled: boolean) => void;
 }
 
-function moment(clock: number, timezone: string) {
+function momentFormatter(timezone: string) {
   return new Intl.DateTimeFormat('en-GB', {
     day: 'numeric',
     hour: '2-digit',
@@ -73,11 +70,14 @@ function moment(clock: number, timezone: string) {
     minute: '2-digit',
     month: 'long',
     timeZone: timezone,
-  }).format(new Date(clock * 1000));
+  });
+}
+function moment(clock: number, timezone: string) {
+  return momentFormatter(timezone).format(clock * 1000);
 }
 
 /** The selected agent's sessions so far, each opening its receipt or the filtered list. */
-function AgentSessionItems({
+const AgentSessionItems = React.memo(function SessionItems({
   agent,
   clock,
   data,
@@ -100,7 +100,7 @@ function AgentSessionItems({
       <em>{moment(item.firstHour, data.range.timezone)}</em>
     </li>
   ));
-}
+});
 
 function coverageNote(data: AgentUniverseResponse, liveOn: boolean) {
   const { events, events_with_inferred_project, events_without_project, last_event_at } =
@@ -164,26 +164,7 @@ function LivePanel({
       {!live.data && !live.failed && <p className={styles.note}>Checking for agent activity…</p>}
       {live.data &&
         (live.data.activity.length > 0 ? (
-          <ul className={styles.links}>
-            {live.data.activity.map((item) => {
-              const index = data.agents.findIndex((agent) => agent.name === item.agent);
-              return (
-                <li key={`${item.agent}:${item.project_key}`}>
-                  <span>
-                    <span
-                      className={styles.dot}
-                      style={{ background: agentColour(item.agent, Math.max(index, 0)) }}
-                    />
-                    {item.agent} on {item.project_name}
-                    {item.model && ` · ${item.model}`}
-                  </span>
-                  <em>
-                    {formatAgo((live.data as AgentLiveResponse).server_time - item.last_seen_at)}
-                  </em>
-                </li>
-              );
-            })}
-          </ul>
+          <RecentActivity agents={data.agents} live={live.data} stale={live.failed} />
         ) : (
           <p className={styles.note}>No agent activity in the last {minutes} minutes.</p>
         ))}
@@ -207,6 +188,52 @@ function LivePanel({
   );
 }
 
+function lastActivityHour(activity: AgentUniverseResponse['activity'], clock: number) {
+  let low = 0;
+  let high = activity.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (activity[mid].hour <= clock) low = mid + 1;
+    else high = mid;
+  }
+  return activity[low - 1]?.hour ?? clock;
+}
+
+function SceneReadout({
+  live,
+  state,
+  timeLabel,
+}: {
+  live?: LiveView;
+  state: UniverseView['state'];
+  timeLabel: string;
+}) {
+  const liveOn = live?.enabled;
+  const count = new Set(state.live.map((item) => (liveOn ? item.agent : item.session))).size;
+  let heading = timeLabel;
+  if (liveOn) {
+    heading = live.failed ? 'Live: refresh failed' : 'Live: latest activity';
+  }
+  return (
+    <>
+      <div className={styles.hudLeft}>
+        <p className={styles.date}>{heading}</p>
+      </div>
+      <div className={styles.hudRight}>
+        <strong>{count}</strong>
+        {liveOn ? (
+          <span>agents drawn from the last {(live.data?.window_seconds ?? 900) / 60} minutes</span>
+        ) : (
+          <span>sessions in the last {UNIVERSE_LIVE_HOURS} hours</span>
+        )}
+        <span>
+          {formatTokens(state.tokens)} tokens {liveOn ? 'in range' : 'so far'}
+        </span>
+      </div>
+    </>
+  );
+}
+
 export function UniversePlayer({
   data,
   linkSessions = false,
@@ -219,7 +246,10 @@ export function UniversePlayer({
 }) {
   const layout = React.useMemo(() => layoutUniverse(data), [data]);
   const { first, last } = React.useMemo(() => universeBounds(data), [data]);
-  const columns = React.useMemo(() => activityColumns(data, COLUMNS), [data]);
+  const timeFormat = React.useMemo(
+    () => momentFormatter(data.range.timezone),
+    [data.range.timezone]
+  );
   const start = React.useMemo(() => busiestClock(data), [data]);
 
   const [quality, setQuality] = React.useState<null | TimeSceneQuality>(null);
@@ -236,7 +266,7 @@ export function UniversePlayer({
   const [clock, setClock] = React.useState(start);
   const [playing, setPlaying] = React.useState(false);
   const [speed, setSpeed] = React.useState(SPEEDS[0]);
-  const [hidden, setHidden] = React.useState<ReadonlySet<number>>(new Set());
+  const [hidden, setHidden] = React.useState<ReadonlySet<number>>(() => new Set<number>());
   const [selection, setSelection] = React.useState<null | UniverseSelection>(null);
   const finished = clock >= last;
 
@@ -250,20 +280,20 @@ export function UniversePlayer({
     () => (liveData ? liveOverlay(data, liveData) : NO_LIVE),
     [data, liveData]
   );
-  const viewAt = React.useCallback(
-    (value: number) =>
+  // Keep the readout and the canvas on the same snapshot, including during scene loading.
+  const state = React.useMemo(
+    () =>
       liveOn
         ? withLive(universeStateAt(data, last, hidden), overlay, hidden)
-        : universeStateAt(data, value, hidden),
-    [data, hidden, last, liveOn, overlay]
+        : universeStateAt(data, clock, hidden),
+    [clock, data, hidden, last, liveOn, overlay]
   );
-
-  const pushView = React.useCallback(
-    (value: number) => {
-      sceneRef.current?.update({ hidden, playing, selection, state: viewAt(value) });
-    },
-    [hidden, playing, selection, viewAt]
-  );
+  const currentView = React.useRef<UniverseView>({ hidden, playing, selection, state });
+  React.useLayoutEffect(() => {
+    const view = { hidden, playing, selection, state };
+    currentView.current = view;
+    sceneRef.current?.update(view);
+  }, [hidden, playing, selection, state]);
 
   React.useEffect(() => {
     const canvas = canvasRef.current;
@@ -284,7 +314,7 @@ export function UniversePlayer({
         reducedMotion,
       });
       sceneRef.current = scene;
-      pushView(clockRef.current);
+      scene.update(currentView.current);
     };
     void load();
     return () => {
@@ -293,10 +323,7 @@ export function UniversePlayer({
       sceneRef.current = null;
     };
     // The scene is rebuilt for new data only. View changes go through `update`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, layout, quality, reducedMotion]);
-
-  React.useEffect(() => pushView(clockRef.current), [pushView]);
 
   React.useEffect(() => {
     if (!playing || finished) return undefined;
@@ -308,7 +335,6 @@ export function UniversePlayer({
       const next = nextClock(clockRef.current, elapsed, speed, first, last);
       clockRef.current = next;
       setClock(next);
-      pushView(next);
       if (next >= last) {
         setPlaying(false);
         return;
@@ -317,13 +343,12 @@ export function UniversePlayer({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [finished, first, last, playing, pushView, speed]);
+  }, [finished, first, last, playing, speed]);
 
   const moveTo = (value: number) => {
     setPlaying(false);
     clockRef.current = value;
     setClock(value);
-    pushView(value);
   };
   const togglePlayback = () => {
     if (finished) {
@@ -344,8 +369,10 @@ export function UniversePlayer({
     setSelection(null);
   };
 
-  const state = viewAt(clock);
-  const liveAgents = new Set(state.live.map((item) => item.agent)).size;
+  // Session links change only when playback crosses an activity hour.
+  const sessionClock = lastActivityHour(data.activity, clock);
+  const timeLabel = timeFormat.format(clock * 1000);
+  const coverage = React.useMemo(() => coverageNote(data, liveOn), [data, liveOn]);
   const idleLabel = finished ? 'Replay' : 'Play';
   const playLabel = playing ? 'Pause' : idleLabel;
   const links = selection ? topLinks(data, state, selection, LINKS) : [];
@@ -362,27 +389,7 @@ export function UniversePlayer({
             ref={canvasRef}
           />
           <div aria-hidden="true" className={styles.labels} ref={labelsRef} />
-          <div className={styles.hudLeft}>
-            <p className={styles.date}>
-              {liveOn ? 'Live: latest activity' : moment(clock, data.range.timezone)}
-            </p>
-          </div>
-          <div className={styles.hudRight}>
-            {liveOn ? (
-              <>
-                <strong>{liveAgents}</strong>
-                <span>agents drawn from the last 15 minutes</span>
-              </>
-            ) : (
-              <>
-                <strong>{new Set(state.live.map((item) => item.session)).size}</strong>
-                <span>sessions in the last {UNIVERSE_LIVE_HOURS} hours</span>
-              </>
-            )}
-            <span>
-              {formatTokens(state.tokens)} tokens {liveOn ? 'in range' : 'so far'}
-            </span>
-          </div>
+          <SceneReadout live={live} state={state} timeLabel={timeLabel} />
           <div className={styles.zoom}>
             <button aria-label="Zoom in" onClick={() => sceneRef.current?.zoom(0.82)} type="button">
               +
@@ -405,21 +412,25 @@ export function UniversePlayer({
       )}
 
       <div className={styles.controls}>
-        <div aria-hidden="true" className={styles.strip}>
-          {columns.map(({ agent, column, share }) => (
-            <span
-              key={column}
-              style={{
-                background:
-                  agent === null ? 'transparent' : agentColour(data.agents[agent].name, agent),
-                height: `${Math.max(4, share * 100)}%`,
-              }}
+        <div className={styles.caption}>
+          <strong>Activity density</strong>
+          <span>
+            {liveOn ? 'Replay paused during Live' : timeLabel} · {data.range.timezone}
+          </span>
+        </div>
+        <div className={styles.timeline}>
+          <ActivityStrip data={data} />
+          {!liveOn && (
+            <div
+              aria-hidden
+              className={styles.cursor}
+              style={{ transform: `translateX(${((clock - first) / (last - first)) * 100}%)` }}
             />
-          ))}
+          )}
         </div>
         <input
           aria-label="Time in the selected range"
-          aria-valuetext={moment(clock, data.range.timezone)}
+          aria-valuetext={timeLabel}
           className={styles.scrub}
           disabled={liveOn}
           max={last}
@@ -430,15 +441,35 @@ export function UniversePlayer({
           value={clock}
         />
         <div className={styles.row}>
-          <Button
-            aria-label={playing ? 'Pause' : 'Play'}
-            disabled={liveOn}
-            onClick={togglePlayback}
-            type="button"
-          >
-            {playing ? <Pause /> : <Play />}
-            {playLabel}
-          </Button>
+          <div className={styles.transport}>
+            <Button
+              aria-label="Jump to start"
+              disabled={liveOn}
+              onClick={() => moveTo(first)}
+              type="button"
+              variant="outline"
+            >
+              <SkipBack />
+            </Button>
+            <Button
+              aria-label={playing ? 'Pause' : 'Play'}
+              disabled={liveOn}
+              onClick={togglePlayback}
+              type="button"
+            >
+              {playing ? <Pause /> : <Play />}
+              {playLabel}
+            </Button>
+            <Button
+              aria-label="Jump to end"
+              disabled={liveOn}
+              onClick={() => moveTo(last)}
+              type="button"
+              variant="outline"
+            >
+              <SkipForward />
+            </Button>
+          </div>
           {live && (
             <Button
               aria-pressed={liveOn}
@@ -457,6 +488,7 @@ export function UniversePlayer({
               <button
                 aria-pressed={speed === value}
                 className={SEGMENTED_ITEM}
+                disabled={liveOn}
                 key={value}
                 onClick={() => setSpeed(value)}
                 type="button"
@@ -465,24 +497,22 @@ export function UniversePlayer({
               </button>
             ))}
           </div>
-          <div aria-label="Agents shown" className={styles.group} role="group">
-            {data.agents.map((agent, index) => (
-              <Button
-                aria-pressed={!hidden.has(index)}
-                key={agent.name}
-                onClick={() => toggleAgent(index)}
-                size="sm"
-                type="button"
-                variant={hidden.has(index) ? 'outline' : 'secondary'}
-              >
-                <span
-                  className={styles.dot}
-                  style={{ background: agentColour(agent.name, index) }}
-                />
-                {agent.name}
-              </Button>
-            ))}
-          </div>
+        </div>
+        <div aria-label="Agents shown" className={styles.group} role="group">
+          <span className={styles.key}>Show in scene</span>
+          {data.agents.map((agent, index) => (
+            <Button
+              aria-pressed={!hidden.has(index)}
+              key={agent.name}
+              onClick={() => toggleAgent(index)}
+              size="sm"
+              type="button"
+              variant={hidden.has(index) ? 'outline' : 'secondary'}
+            >
+              <span className={styles.dot} style={{ background: agentColour(agent.name, index) }} />
+              {agent.name}
+            </Button>
+          ))}
         </div>
       </div>
 
@@ -493,46 +523,11 @@ export function UniversePlayer({
           description="Totals for the whole selected range. Select an agent to see where it worked."
           title="Agents"
         >
-          <div className={styles.scroll}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Agent</th>
-                  <th>Sessions</th>
-                  <th>Tokens</th>
-                  <th>Cost</th>
-                  <th>Prompts</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.agents.map((agent, index) => (
-                  <tr
-                    aria-selected={selection?.kind === 'agent' && selection.index === index}
-                    key={agent.name}
-                  >
-                    <td>
-                      <button onClick={() => setSelection({ index, kind: 'agent' })} type="button">
-                        <span
-                          className={styles.dot}
-                          style={{ background: agentColour(agent.name, index) }}
-                        />
-                        {agent.name}
-                      </button>
-                    </td>
-                    <td>{number.format(agent.sessions)}</td>
-                    <td>{formatTokens(agent.tokens)}</td>
-                    <td>{formatCost(agent)}</td>
-                    <td>
-                      {agent.prompts === null ? 'Not reported' : number.format(agent.prompts)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className={styles.note}>
-            &ldquo;Not reported&rdquo; means the agent has not sent that value, so it is not zero.
-          </p>
+          <AgentTotals
+            agents={data.agents}
+            onSelect={setSelection}
+            selected={selection?.kind === 'agent' ? selection.index : undefined}
+          />
         </Widget>
         <Widget
           title={selection ? selectionName(selection, data.agents, data.projects) : 'Details'}
@@ -558,13 +553,13 @@ export function UniversePlayer({
                 </li>
               ))}
               {linkSessions && selection.kind === 'agent' && (
-                <AgentSessionItems agent={selection.index} clock={clock} data={data} />
+                <AgentSessionItems agent={selection.index} clock={sessionClock} data={data} />
               )}
             </ul>
           ) : (
             <p className={styles.note}>Select a star or a planet to see who worked there.</p>
           )}
-          <p className={styles.note}>{coverageNote(data, liveOn)}</p>
+          <p className={styles.note}>{coverage}</p>
           {data.coverage.projects_total > data.projects.length && (
             <p className={styles.note}>
               Showing the largest projects out of {data.coverage.projects_total}. The rest share one

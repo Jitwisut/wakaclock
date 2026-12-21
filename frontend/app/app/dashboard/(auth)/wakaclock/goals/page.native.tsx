@@ -3,9 +3,9 @@
 import * as React from 'react';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowDownToLine, Check, CircleAlert, Plus, Target } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -19,8 +19,10 @@ import { getProjects } from '@/lib/wakaclock/endpoints';
 import { createGoal, deleteGoal, getGoalProgress, listGoals } from '@/lib/wakaclock/endpoints-v2';
 import { daysAgoDateString, formatSeconds, todayDateString } from '@/lib/wakaclock/format';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
-import type { Goal } from '@/lib/wakaclock/types';
+import type { Goal, GoalProgress } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
+
+import styles from './goals-visuals.module.css';
 
 /** Mirrors `validate_goal` in services/goals.rs — a value not listed there is a 400. */
 const METRICS = [
@@ -48,6 +50,20 @@ const DIRECTIONS = [
   { label: 'At least this much', value: 'minimum' },
   { label: 'At most this much', value: 'maximum' },
 ] as const;
+
+function progressStyle(direction: string, data: GoalProgress) {
+  if (direction === 'maximum') {
+    if (!data.on_track) return { status: 'Over limit', Icon: CircleAlert, tone: 'over' };
+    return {
+      status: data.current_seconds === data.target_seconds ? 'At limit' : 'Within limit',
+      Icon: ArrowDownToLine,
+      tone: 'limit',
+    };
+  }
+  return data.on_track
+    ? { status: 'On track', Icon: Check, tone: 'met' }
+    : { status: 'Behind', Icon: Target, tone: 'pending' };
+}
 
 function GoalProgressBar({ goal, userId }: { goal: Goal; userId: string }) {
   const { data, error, isLoading, refetch } = useQuery({
@@ -80,30 +96,26 @@ function GoalProgressBar({ goal, userId }: { goal: Goal; userId: string }) {
 
   const percentage = Math.min(100, Math.max(0, data.percentage));
 
+  const { status, Icon, tone } = progressStyle(goal.direction, data);
+  const value = `${formatSeconds(data.current_seconds)} of ${formatSeconds(data.target_seconds)}`;
+  const label = `${status} · ${percentage.toFixed(0)}%`;
   return (
-    <div>
-      <div className="mb-1.5 flex items-baseline justify-between gap-2 text-xs">
-        <span className="font-medium tabular-nums">
-          {formatSeconds(data.current_seconds)} of {formatSeconds(data.target_seconds)}
-        </span>
-        <span className="text-muted-foreground">
-          {data.on_track ? 'On track' : 'Behind'} · {percentage.toFixed(0)}%
-        </span>
-      </div>
-      {/* Not the RPG xp bar component: that one derives a level from all-time seconds,
-          which is a different measurement entirely. */}
+    <div className={styles.progress} data-tone={tone}>
       <div
         aria-label={`${goal.name} progress`}
         aria-valuemax={100}
         aria-valuemin={0}
         aria-valuenow={Math.round(percentage)}
-        className="bg-muted h-2 w-full overflow-hidden rounded-full"
+        aria-valuetext={`${value}, ${label}`}
+        className={styles.ring}
         role="progressbar"
+        style={{ '--fill': `${percentage}%` } as React.CSSProperties}
       >
-        <div
-          className="bg-primary h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none"
-          style={{ width: `${percentage}%` }}
-        />
+        <Icon aria-hidden size={22} />
+      </div>
+      <div className={styles.reading}>
+        <span>{value}</span>
+        <strong>{label}</strong>
       </div>
     </div>
   );
@@ -160,7 +172,7 @@ function GoalForm({ onCreated, userId }: { onCreated: () => void; userId: string
   return (
     <form
       aria-labelledby="new-goal-title"
-      className="flex flex-col gap-5"
+      className={styles.form}
       onSubmit={(event) => {
         event.preventDefault();
         if (canSubmit) mutation.mutate();
@@ -314,6 +326,19 @@ function GoalsPanel() {
 
   return (
     <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <Button
+        className="lg:hidden"
+        onClick={() => {
+          const input = document.querySelector<HTMLInputElement>('#goal-name');
+          input?.focus({ preventScroll: true });
+          input?.scrollIntoView({ block: 'center' });
+        }}
+        type="button"
+        variant="outline"
+      >
+        <Plus />
+        Add a goal
+      </Button>
       <Widget
         description={
           count > 0
@@ -328,30 +353,28 @@ function GoalsPanel() {
           isEmpty={!isLoading && !error && count === 0}
           isLoading={isLoading}
         >
-          <ul className="-mx-4 flex flex-col divide-y border-t sm:-mx-5">
+          <ul className={styles.list}>
             {data?.map((goal) => (
-              <li className="flex flex-col gap-3 px-4 py-4 sm:px-5" key={goal.id}>
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium">{goal.name}</p>
-                    <p className="text-muted-foreground text-xs">
-                      {METRICS.find((option) => option.value === goal.metric)?.label ?? goal.metric}{' '}
-                      ·{' '}
-                      {PERIODS.find((option) => option.value === goal.period)?.label ?? goal.period}
-                      {goal.filter_value ? ` · ${goal.filter_value}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge variant="outline">{goal.direction}</Badge>
-                    <Button
-                      disabled={removal.isPending}
-                      onClick={() => removal.mutate(goal.id)}
-                      size="sm"
-                      variant="ghost"
-                    >
-                      Delete
-                    </Button>
-                  </div>
+              <li className={styles.card} key={goal.id}>
+                <div className={styles.info}>
+                  <h3>{goal.name}</h3>
+                  <p>
+                    {METRICS.find((option) => option.value === goal.metric)?.label ?? goal.metric} ·{' '}
+                    {PERIODS.find((option) => option.value === goal.period)?.label ?? goal.period}
+                    {goal.filter_value ? ` · ${goal.filter_value}` : ''}
+                  </p>
+                </div>
+                <div className={styles.actions}>
+                  <span>{goal.direction}</span>
+                  <Button
+                    aria-description={goal.name}
+                    disabled={removal.isPending}
+                    onClick={() => removal.mutate(goal.id)}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    Delete
+                  </Button>
                 </div>
                 <GoalProgressBar goal={goal} userId={userId} />
               </li>

@@ -2,7 +2,7 @@
 
 /* eslint-disable react/no-unknown-property -- React Three Fiber elements take three.js props. */
 
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 
 import { useFrame, useThree } from '@react-three/fiber';
 import {
@@ -36,7 +36,6 @@ import { FxPoints, FxRings } from '../voyage/place-fx';
 import { fxBurst, placeFx, voyage } from '../voyage/state';
 import { TOUR } from '../voyage/world-places';
 
-import { buildPlace } from './buildings';
 import { chartBars } from './charts';
 import { demoMinute, ROOM } from './desk';
 import {
@@ -58,7 +57,8 @@ import {
   type TokenKind,
 } from './file-plan';
 import { IslandHeart } from './hearts';
-import { buildIsland, buildIslandWater, ISLAND_RADIUS, islandPlan } from './island';
+import { ISLAND_RADIUS } from './island';
+import { buildIslandMesh, type IslandData, unpackIsland } from './island-mesh';
 import { registerPick } from './pick';
 import { play, showTip, towerText } from './play';
 import { Birds, IslandSky, makeSkyMaterials, SkyClock, type SkyMaterials } from './sky';
@@ -872,7 +872,8 @@ function StopFx({ id, particles, stop }: { id: string; particles: number; stop: 
  * One place's floating island, held over the desk on a brass rod like a model's: the island,
  * a soft contact shadow under the chart, and the chart itself. It bobs very slightly.
  */
-function FloatingIsland({
+const FloatingIsland = memo(function IslandModel({
+  data,
   detail,
   id,
   materials,
@@ -881,6 +882,7 @@ function FloatingIsland({
   sky,
   stop,
 }: {
+  data: IslandData | null;
   detail: number;
   id: string;
   materials: { brass: Material; ground: MeshStandardMaterial; shade: Material };
@@ -891,15 +893,10 @@ function FloatingIsland({
 }) {
   const float = useRef<Group>(null);
   const seed = stop * 31 + 7;
-  const built = useMemo(() => {
-    const plan = islandPlan(seed);
-    return {
-      ground: buildIsland(seed, detail),
-      place: buildPlace(id, plan, seed, detail),
-      plan,
-      water: buildIslandWater(seed),
-    };
-  }, [detail, id, seed]);
+  const built = useMemo(
+    () => (data ? unpackIsland(data) : buildIslandMesh(id, stop, detail)),
+    [data, detail, id, stop]
+  );
   useEffect(
     () => () => {
       built.ground.dispose();
@@ -951,6 +948,7 @@ function FloatingIsland({
           detail={detail}
           ground={materials.ground}
           id={id}
+          islets={built.islets}
           materials={sky}
           plan={built.plan}
           seed={seed}
@@ -959,7 +957,7 @@ function FloatingIsland({
       </group>
     </>
   );
-}
+});
 
 /** Geometry the islands share: the contact shadow's plane, the rod and its foot. */
 interface SharedShapes {
@@ -969,7 +967,15 @@ interface SharedShapes {
 }
 
 /** Every place's landmark beside the file, turned a little toward the approaching camera. */
-export function Landmarks({ detail = 1, particles }: { detail?: number; particles: number }) {
+export function Landmarks({
+  islands,
+  detail,
+  particles,
+}: {
+  detail: number;
+  islands: (IslandData | null)[];
+  particles: number;
+}) {
   const shared = useMemo(() => {
     const shadow = dotTexture();
     return {
@@ -1020,12 +1026,14 @@ export function Landmarks({ detail = 1, particles }: { detail?: number; particle
     <group>
       <SkyClock materials={shared.sky} />
       <Birds count={Math.round(6 + 9 * detail)} />
-      {TOUR.map((id, index) => {
+      {islands.map((data, index) => {
+        const id = TOUR[index];
         const stop = index + 1;
         const [x, y, z] = stopBase(stop);
         return (
           <group key={id} position={[x, y, z]} rotation={[0, 0.5, 0]}>
             <FloatingIsland
+              data={data}
               detail={detail}
               id={id}
               materials={shared.materials}

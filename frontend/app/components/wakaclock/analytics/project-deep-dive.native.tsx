@@ -21,6 +21,8 @@ import type {
 } from '@/lib/wakaclock/types';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TimeBar, TimeView } from './analytics-time-visuals';
+import visual from './analytics-time-visuals.module.css';
 import styles from './project-studio.module.css';
 
 const tileColors = ['#cbdac8', '#ddd5eb', '#ecdfc8', '#c9dee1', '#e9d2c9', '#dde1bc'];
@@ -266,13 +268,7 @@ export function ProjectFilesPanel({
                 </td>
                 <td>
                   {file.percentage_of_project.toFixed(1)}%
-                  <div className={styles.shareTrack}>
-                    <i
-                      style={{
-                        width: `${Math.max(0, Math.min(100, file.percentage_of_project))}%`,
-                      }}
-                    />
-                  </div>
+                  <TimeBar total={100} value={file.percentage_of_project} />
                 </td>
                 <td
                   title={`Verified: ${file.ai_verified_changes}; inferred: ${file.ai_inferred_changes}`}
@@ -491,33 +487,32 @@ export function ProjectDeepDive({
             </button>
           </div>
         )}
-        <div className={styles.branchList}>
-          {branchItems.map((item) => (
-            <button
-              aria-pressed={branch === item.branch}
-              className={styles.branch}
-              key={item.branch}
-              onClick={() => setBranch(branch === item.branch ? 'all' : item.branch)}
-              type="button"
-            >
-              <span>
-                <strong>
-                  <GitBranch className="mr-2 inline" size={13} />
-                  {item.branch || 'Unknown branch'}
-                </strong>
-                <small>{formatDurationShort(item.total_seconds)}</small>
-              </span>
-              <div className={styles.stackedBar}>
-                <i style={{ flex: item.total_seconds, background: '#688d79' }} />
-                <i style={{ flex: Math.max(0, branchTotal - item.total_seconds) }} />
-              </div>
-              <p>
-                {count(item.heartbeat_count)} heartbeats · {count(item.ai_changes)} AI changes ·{' '}
-                {count(item.human_changes)} human · {count(item.unknown_changes)} unknown
-              </p>
-            </button>
-          ))}
-        </div>
+        <TimeView disabled={branchItems.length === 0} label="Share of loaded branches">
+          <div className={styles.branchList}>
+            {branchItems.map((item) => (
+              <button
+                aria-pressed={branch === item.branch}
+                className={styles.branch}
+                key={item.branch}
+                onClick={() => setBranch(branch === item.branch ? 'all' : item.branch)}
+                type="button"
+              >
+                <span>
+                  <strong>
+                    <GitBranch className="mr-2 inline" size={13} />
+                    {item.branch || 'Unknown branch'}
+                  </strong>
+                  <small className={visual.detail}>{formatDurationShort(item.total_seconds)}</small>
+                </span>
+                <TimeBar total={branchTotal} value={item.total_seconds} />
+                <p>
+                  {count(item.heartbeat_count)} heartbeats · {count(item.ai_changes)} AI changes ·{' '}
+                  {count(item.human_changes)} human · {count(item.unknown_changes)} unknown
+                </p>
+              </button>
+            ))}
+          </div>
+        </TimeView>
         {!branches.isLoading && !branches.isError && branchItems.length === 0 && (
           <p className={styles.empty}>No branch activity recorded.</p>
         )}

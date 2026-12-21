@@ -7,6 +7,8 @@ import type { AnalyticsDurationSplit, AnalyticsExplorerResponse } from '@/lib/wa
 import { formatDurationShort } from '@/lib/wakaclock/format';
 
 import styles from './activity-heatmaps.module.css';
+import { Dial, TimeBar, TimeView } from './analytics-time-visuals';
+import visual from './analytics-time-visuals.module.css';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 const DAY_MS = 86_400_000;
@@ -277,31 +279,36 @@ function WeeklyActivityChart({
       description="Latest Monday–Sunday week. Only days in your selected range are included."
       title="Weekly Activity"
     >
-      <div className={styles.barPlot}>
-        {points.map((point) => {
-          const height = point.totalSeconds > 0 ? Math.max(8, (point.totalSeconds / max) * 100) : 0;
-          return (
-            <div className="flex h-full min-w-0 flex-1 flex-col justify-end" key={point.date}>
-              <span className={styles.barValue}>{formatDurationShort(point.totalSeconds)}</span>
-              <button
-                aria-label={`${point.date}: ${formatDurationShort(point.totalSeconds)}`}
-                className={styles.bar}
-                data-empty={point.totalSeconds === 0}
-                disabled={point.date < data.range.start || point.date > data.range.end}
-                onClick={() => onSelectDate(point.date)}
-                style={{ height: `${height}%` }}
-                title={`${point.date}\n${formatDurationShort(point.totalSeconds)}`}
-                type="button"
-              />
-            </div>
-          );
-        })}
-      </div>
-      <div className="text-muted-foreground grid grid-cols-7 px-2 pt-2 text-center text-xs">
-        {points.map((point) => (
-          <span key={point.date}>{point.label}</span>
-        ))}
-      </div>
+      <TimeView label="Daily totals">
+        <div className={styles.barPlot}>
+          {points.map((point) => {
+            const height =
+              point.totalSeconds > 0 ? Math.max(8, (point.totalSeconds / max) * 100) : 0;
+            return (
+              <div className="flex h-full min-w-0 flex-1 flex-col justify-end" key={point.date}>
+                <span className={`${styles.barValue} ${visual.reading}`}>
+                  {formatDurationShort(point.totalSeconds)}
+                </span>
+                <button
+                  aria-label={`${point.date}: ${formatDurationShort(point.totalSeconds)}`}
+                  className={styles.bar}
+                  data-empty={point.totalSeconds === 0}
+                  disabled={point.date < data.range.start || point.date > data.range.end}
+                  onClick={() => onSelectDate(point.date)}
+                  style={{ height: `${height}%` }}
+                  title={`${point.date}\n${formatDurationShort(point.totalSeconds)}`}
+                  type="button"
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="text-muted-foreground grid grid-cols-7 px-2 pt-2 text-center text-xs">
+          {points.map((point) => (
+            <span key={point.date}>{point.label}</span>
+          ))}
+        </div>
+      </TimeView>
     </Widget>
   );
 }
@@ -314,28 +321,27 @@ function MonthlyProgressChart({ data }: { data: AnalyticsExplorerResponse }) {
       description="Time recorded in each month of this range. Partial months are included."
       title="Monthly Progress"
     >
-      <div className={styles.monthly}>
-        {points.map((point) => (
-          <div className={styles.monthRow} key={point.key}>
-            <div className={styles.monthHeading}>
-              <span>
-                {point.label} <small>{point.key.slice(0, 4)}</small>
-              </span>
-              <strong>{formatDurationShort(point.totalSeconds)}</strong>
-            </div>
-            <div
-              aria-label={`${point.key}: ${formatDurationShort(point.totalSeconds)}`}
-              className={styles.track}
-              role="img"
-            >
+      <TimeView label="Monthly totals">
+        <div className={styles.monthly}>
+          {points.map((point) => (
+            <div className={styles.monthRow} key={point.key}>
+              <div className={styles.monthHeading}>
+                <span>
+                  {point.label} <small>{point.key.slice(0, 4)}</small>
+                </span>
+                <strong className={visual.detail}>{formatDurationShort(point.totalSeconds)}</strong>
+              </div>
               <div
-                className={styles.trackFill}
-                style={{ width: `${(point.totalSeconds / max) * 100}%` }}
-              />
+                aria-label={`${point.key}: ${formatDurationShort(point.totalSeconds)}`}
+                className="min-w-0"
+                role="img"
+              >
+                <TimeBar total={max} value={point.totalSeconds} />
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      </TimeView>
       <p className={styles.scaleNote}>Bars scale to the busiest month in this range.</p>
     </Widget>
   );
@@ -360,7 +366,15 @@ export function ActivityHeatmapBoard({
         aria-label="Heatmap summary"
         metrics={[
           { label: 'Tracked time', value: formatDurationShort(total) },
-          { label: 'Active days', value: activeDays.length, hint: 'Days with any activity' },
+          {
+            label: 'Active days',
+            value: (
+              <Dial total={data.range.days_included} value={activeDays.length}>
+                {activeDays.length}
+              </Dial>
+            ),
+            hint: 'Days with any activity',
+          },
           {
             label: `Peak day · ${best?.date ?? '—'}`,
             value: best ? formatDurationShort(best.total_seconds) : '—',

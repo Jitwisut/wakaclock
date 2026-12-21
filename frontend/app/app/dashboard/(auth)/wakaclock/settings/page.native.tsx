@@ -15,6 +15,15 @@ import {
   SETTINGS_SECTIONS,
   type SettingsSectionId,
 } from './components/sections';
+import styles from './settings.module.css';
+
+const SEARCH_TERMS: Record<SettingsSectionId, string[]> = {
+  'api-key': ['VS Code', 'token', 'generate', 'revoke', 'copy'],
+  rules: ['pattern', 'priority'],
+  merges: ['combine', 'alias'],
+  panels: ['visibility', 'show', 'hide', 'widgets'],
+  maintenance: ['WakaTime', 'data dump', 'JSON'],
+};
 
 const PANELS: Record<Exclude<SettingsSectionId, 'api-key'>, React.ComponentType> = {
   maintenance: MaintenancePanel,
@@ -36,7 +45,13 @@ const GROUPS: SettingsGroup[] = SETTINGS_SECTIONS.reduce<SettingsGroup[]>((group
   const item = {
     description: section.description,
     id: section.id,
-    keywords: [section.hint],
+    keywords: [section.hint, group.label, ...SEARCH_TERMS[section.id]],
+    icon: (
+      <span aria-hidden className={styles.emblem}>
+        <section.icon size={18} />
+      </span>
+    ),
+    hint: section.hint,
     label: section.label,
   };
   const existing = groups.find((g) => g.id === group.id);
@@ -77,6 +92,7 @@ function SettingsWorkspace() {
   return (
     <SettingsShell
       activeId={section}
+      className={styles.workspace}
       description={current.description}
       groups={GROUPS}
       onBack={() => setSection(null)}

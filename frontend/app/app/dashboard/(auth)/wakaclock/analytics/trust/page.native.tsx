@@ -13,6 +13,8 @@ import Link from 'next/link';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AnalyticsNav } from '@/components/wakaclock/analytics/analytics-nav';
+import { TimeBar, TimeView } from '@/components/wakaclock/analytics/analytics-time-visuals';
+import visual from '@/components/wakaclock/analytics/analytics-time-visuals.module.css';
 import { SYNC_STATUS_HREF } from '@/components/wakaclock/delivery-status-notice';
 import { WakaclockPageHeader } from '@/components/wakaclock/page-header';
 import { QueryState } from '@/components/wakaclock/query-state';
@@ -158,6 +160,11 @@ export default function MeasurementTrustPage() {
     },
   });
   const { data } = report;
+  const peak =
+    data?.days.reduce(
+      (max, day) => Math.max(max, day.total_seconds, day.proven_seconds, day.inferred_seconds),
+      0
+    ) ?? 0;
   const lineCoverage = data?.attribution_coverage.line_coverage_percent;
   let deliveryMessage: string | undefined;
   if (delivery.isLoading) deliveryMessage = 'Loading delivery status…';
@@ -318,10 +325,27 @@ export default function MeasurementTrustPage() {
                       label: 'Reported coding time',
                       value: formatDurationShort(data.total_seconds),
                     },
-                    { label: 'Observed evidence', value: formatDurationShort(data.proven_seconds) },
+                    {
+                      label: 'Observed evidence',
+                      value: (
+                        <>
+                          {formatDurationShort(data.proven_seconds)}
+                          <TimeBar total={data.total_seconds} value={data.proven_seconds} />
+                        </>
+                      ),
+                    },
                     {
                       label: 'Time bridged between observations',
-                      value: formatDurationShort(data.inferred_seconds),
+                      value: (
+                        <>
+                          {formatDurationShort(data.inferred_seconds)}
+                          <TimeBar
+                            color="var(--chart-2)"
+                            total={data.total_seconds}
+                            value={data.inferred_seconds}
+                          />
+                        </>
+                      ),
                     },
                     {
                       label: 'Line attribution coverage',
@@ -387,37 +411,63 @@ export default function MeasurementTrustPage() {
                   <CardHeader>
                     <CardTitle>Evidence by day</CardTitle>
                   </CardHeader>
-                  <CardContent className="overflow-x-auto">
-                    <table className="w-full min-w-[34rem] text-sm">
-                      <thead>
-                        <tr className="border-b text-left">
-                          <th className="py-2">Date</th>
-                          <th>Reported</th>
-                          <th>Observed</th>
-                          <th>Bridged</th>
-                          <th>Active coverage</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.days.map((day) => (
-                          <tr className="border-b" key={day.date}>
-                            <th className="py-2 text-left font-medium" scope="row">
-                              {day.date}
-                            </th>
-                            <td>{formatDurationShort(day.total_seconds)}</td>
-                            <td>{formatDurationShort(day.proven_seconds)}</td>
-                            <td>{formatDurationShort(day.inferred_seconds)}</td>
-                            <td>{day.active_coverage ?? 'unavailable'}</td>
-                            <td>
-                              {day.status === 'no_observation'
-                                ? 'No observation; cause unknown'
-                                : `${day.heartbeat_count} heartbeats`}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <CardContent className="min-w-0">
+                    <TimeView
+                      disabled={data.days.length === 0}
+                      label="Compared with the busiest day"
+                    >
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[38rem] table-fixed text-sm">
+                          <colgroup>
+                            <col className="w-24" />
+                            <col span={3} />
+                            <col className="w-28" />
+                            <col className="w-32" />
+                          </colgroup>
+                          <thead>
+                            <tr className="border-b text-left">
+                              <th className="py-2">Date</th>
+                              <th>Reported</th>
+                              <th>Observed</th>
+                              <th>Bridged</th>
+                              <th>Active coverage</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {data.days.map((day) => (
+                              <tr className="border-b" key={day.date}>
+                                <th className="py-2 text-left font-medium" scope="row">
+                                  {day.date}
+                                </th>
+                                {(
+                                  ['total_seconds', 'proven_seconds', 'inferred_seconds'] as const
+                                ).map((field) => (
+                                  <td className="pr-2" key={field}>
+                                    <span className={visual.detail}>
+                                      {formatDurationShort(day[field])}
+                                    </span>
+                                    <TimeBar
+                                      color={
+                                        field === 'inferred_seconds' ? 'var(--chart-2)' : undefined
+                                      }
+                                      total={peak}
+                                      value={day[field]}
+                                    />
+                                  </td>
+                                ))}
+                                <td>{day.active_coverage ?? 'unavailable'}</td>
+                                <td>
+                                  {day.status === 'no_observation'
+                                    ? 'No observation; cause unknown'
+                                    : `${day.heartbeat_count} heartbeats`}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </TimeView>
                   </CardContent>
                 </Card>
                 <Card>

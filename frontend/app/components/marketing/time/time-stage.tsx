@@ -13,7 +13,7 @@ import { WorldMode } from './voyage/world-mode';
 
 import type { TimeCopyShape } from './time-copy';
 
-/** three.js and the scene download as the page loads and mount once it has gone idle. */
+/** Load the scene only once the page is idle and the browser supports it. */
 const TimeCanvas = dynamic(() => import('./scene/time-canvas'), { ssr: false });
 
 export function whenIdle(callback: () => void) {
@@ -61,15 +61,18 @@ export function TimeStage({
   useTimeScroll(rootId);
 
   useEffect(() => {
-    const chosen = chooseTimeQuality(readDeviceSignals());
-    if (!chosen) {
+    // Keep the temporary WebGL probe out of the first React commit. Cancelling
+    // the idle callback also avoids creating a second context on effect replay.
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setTimeUi({ sceneStatus: 'fallback' });
       return;
     }
-    // Fetch the scene's code straight away, in parallel with the rest of the page, so it is
-    // already there when the page goes idle and the scene mounts without a second wait.
-    void import('./scene/time-canvas');
     return whenIdle(() => {
+      const chosen = chooseTimeQuality(readDeviceSignals());
+      if (!chosen) {
+        setTimeUi({ sceneStatus: 'fallback' });
+        return;
+      }
       setTimeUi({ sceneStatus: 'loading' });
       setQuality(chosen);
     });

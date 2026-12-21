@@ -34,6 +34,7 @@ import { TeamOverviewHero, TeamPrivacyNote } from './team-overview';
 import { isTeamSection, teamSection, teamSectionGroups, type TeamSectionId } from './team-sections';
 import { TeamSummaryPanel } from './team-summary-panel';
 import { TeamTrustPanel } from './team-trust-panel';
+import { TeamSurface } from './team-visuals';
 
 /**
  * Navigation lives in the URL (`?org=&section=`) so a reload or a shared link opens the
@@ -181,28 +182,28 @@ function SectionContent({
           {week && timezone ? (
             <>
               {health.data?.capabilities?.weekly_comparison && (
-                <Tilt3D key={`compare:${userId}:${orgId}`}>
+                <TeamSurface key={`compare:${userId}:${orgId}`}>
                   <TeamComparisonPanel organizationId={orgId} organizationTimezone={timezone} />
-                </Tilt3D>
+                </TeamSurface>
               )}
               {health.data?.capabilities?.weekly_summary && (
-                <Tilt3D key={`summary:${userId}:${orgId}`}>
+                <TeamSurface key={`summary:${userId}:${orgId}`}>
                   <TeamSummaryPanel organizationId={orgId} organizationTimezone={timezone} />
-                </Tilt3D>
+                </TeamSurface>
               )}
               {health.data?.capabilities?.improvement_actions && (
-                <Tilt3D>
+                <TeamSurface>
                   <TeamActionsPanel organizationId={orgId} timezone={timezone} />
-                </Tilt3D>
+                </TeamSurface>
               )}
-              <Tilt3D key={`${userId}:${orgId}:${timezone}`}>
+              <TeamSurface key={`${userId}:${orgId}:${timezone}`}>
                 <TeamInsightsPanel
                   end={week.end}
                   organizationId={orgId}
                   start={week.start}
                   timezone={timezone}
                 />
-              </Tilt3D>
+              </TeamSurface>
             </>
           ) : (
             <Card className="text-muted-foreground px-5 py-8 text-center text-sm">
@@ -215,27 +216,27 @@ function SectionContent({
     case 'people': {
       return (
         <>
-          <Tilt3D>
+          <TeamSurface>
             <OrganizationTeamsPanel organizationId={orgId} />
-          </Tilt3D>
-          <Tilt3D>
+          </TeamSurface>
+          <TeamSurface>
             <OrganizationInvitesPanel organizationId={orgId} />
-          </Tilt3D>
+          </TeamSurface>
         </>
       );
     }
     case 'integrations': {
       return (
-        <Tilt3D key={`${userId}:${orgId}`}>
+        <TeamSurface key={`${userId}:${orgId}`}>
           <TeamGithubPanel organizationId={orgId} />
-        </Tilt3D>
+        </TeamSurface>
       );
     }
     default: {
       return (
-        <Tilt3D>
+        <TeamSurface>
           <TeamBillingSetupPanel organizationId={orgId} />
-        </Tilt3D>
+        </TeamSurface>
       );
     }
   }

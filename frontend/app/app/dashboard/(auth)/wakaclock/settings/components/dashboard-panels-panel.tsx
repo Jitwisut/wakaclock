@@ -1,14 +1,19 @@
 'use client';
 
+import { useState } from 'react';
+
 import { ArrowUpRightIcon, LayoutDashboardIcon } from 'lucide-react';
 import { motion } from 'motion/react';
 import Link from 'next/link';
 
+import { useActivePreset } from '@/components/active-theme';
 import { useDashboardPanels } from '@/components/dashboard-panels';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { TimeBar } from '@/components/wakaclock/analytics/analytics-time-visuals';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import {
   DASHBOARD_PANEL_PAGES,
   DASHBOARD_PANELS,
@@ -16,6 +21,8 @@ import {
   parentPanelOf,
 } from '@/lib/dashboard-panels';
 import { cn } from '@/lib/utils';
+
+import styles from '../settings.module.css';
 
 import { Surface, SurfaceHeader } from './surface';
 
@@ -27,6 +34,12 @@ import { Surface, SurfaceHeader } from './surface';
  * a chart you never want to see load, wherever it lives.
  */
 export function DashboardPanelsPanel() {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
+  const [pageId, setPageId] = useState('');
+  const pages =
+    cinema && pageId
+      ? DASHBOARD_PANEL_PAGES.filter((page) => page.id === pageId)
+      : DASHBOARD_PANEL_PAGES;
   const { hidden, isVisible, reset, setVisible } = useDashboardPanels();
   const hiddenCount = DASHBOARD_PANELS.filter((panel) => hidden.has(panel.id)).length;
 
@@ -73,18 +86,45 @@ export function DashboardPanelsPanel() {
             {visibleCount}/{DASHBOARD_PANELS.length}
           </span>
         </div>
-        <div className="bg-muted mt-2 h-1.5 overflow-hidden rounded-full">
-          <motion.div
-            animate={{ scaleX: visibleCount / DASHBOARD_PANELS.length }}
-            className="h-full origin-left rounded-full bg-gradient-to-r from-emerald-500 to-teal-400"
-            initial={false}
-            transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-          />
-        </div>
+        {cinema ? (
+          <>
+            <TimeBar color="var(--primary)" total={DASHBOARD_PANELS.length} value={visibleCount} />
+            <label className="mt-5 flex flex-wrap items-center gap-3 text-sm">
+              Filter by page
+              <select
+                className="bg-background min-h-10 min-w-0 flex-1 cursor-pointer border px-3"
+                onChange={(event) => setPageId(event.target.value)}
+                value={pageId}
+              >
+                <option value="">All pages</option>
+                {DASHBOARD_PANEL_PAGES.map((page) => (
+                  <option key={page.id} value={page.id}>
+                    {page.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        ) : (
+          <div className="bg-muted mt-2 h-1.5 overflow-hidden rounded-full">
+            <motion.div
+              animate={{ scaleX: visibleCount / DASHBOARD_PANELS.length }}
+              className="h-full origin-left rounded-full bg-gradient-to-r from-emerald-500 to-teal-400"
+              initial={false}
+              transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+            />
+          </div>
+        )}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 p-5 sm:p-6 xl:grid-cols-2">
-        {DASHBOARD_PANEL_PAGES.map((page) => (
+      <div
+        className={cn(
+          'grid grid-cols-1 gap-4 p-5 sm:p-6',
+          !cinema && 'xl:grid-cols-2',
+          cinema && !pageId && styles.panelGrid
+        )}
+      >
+        {pages.map((page) => (
           <section
             aria-labelledby={`panels-${page.id}`}
             className="bg-muted/25 rounded-xl border"

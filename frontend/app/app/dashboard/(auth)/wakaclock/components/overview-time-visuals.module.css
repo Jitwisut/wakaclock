@@ -1,0 +1,54 @@
+.group,
+.row,
+.caption > div {
+  min-width: 0;
+}
+.header,
+.caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+}
+.header {
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+  margin-bottom: 0.875rem;
+}
+.header button {
+  min-height: 2.25rem;
+  border: 1px solid var(--border);
+  padding: 0.25rem 0.75rem;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.header button:hover,
+.header button[aria-pressed='true'] {
+  background: var(--muted);
+}
+.row {
+  flex: 1;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.detail {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+.group[data-times='false'] .row:not(:hover, :focus-within) .detail {
+  opacity: 0;
+}
+.group[data-times='false'] .extra {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.orb {
+  transform: scaleY(0.85);
+  filter: drop-shadow(0 7px 0 color-mix(in oklab, var(--primary) 32%, var(--background)));
+}

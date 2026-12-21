@@ -24,6 +24,8 @@ import type {
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { TeamMix } from './team-visuals';
+
 const ROLE_LABELS: Record<OrganizationInviteRole, string> = {
   admin: 'Admin',
   member: 'Member',
@@ -148,6 +150,12 @@ export function OrganizationInvitesPanel({ organizationId }: { organizationId: s
           {errorMessage(failure, 'Could not update invites.')}
         </p>
       ) : null}
+      <TeamMix
+        group={(pending) => pending.role}
+        items={invites.data}
+        labels={ROLE_LABELS}
+        title="Pending invitations by role"
+      />
       {invites.data.length > 0 ? (
         <ul aria-label="Pending invites" className="divide-y rounded-md border">
           {invites.data.map((pending) => (

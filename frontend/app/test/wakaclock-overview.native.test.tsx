@@ -146,7 +146,15 @@ describe('OverviewInsights', () => {
     wrap(<OverviewInsights />);
 
     expect(await screen.findByText('Change vs previous 28 days')).toBeInTheDocument();
-    expect(screen.getAllByText('+25.0%')).toHaveLength(2);
+    expect(screen.getByText('+25.0%')).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Show times for Range highlights' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('Previous').nextElementSibling?.firstElementChild).toHaveStyle({
+      width: '80%',
+    });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Previous 8h → Current 10h')).toBeInTheDocument();
     expect(screen.getByText(/logged across the last 28 days/)).toBeInTheDocument();
     expect(screen.getByText('2h')).toBeInTheDocument();
     expect(screen.getByText('Rust')).toBeInTheDocument();
@@ -438,6 +446,23 @@ describe('StatusTiles', () => {
     expect(api.getStatusBar).not.toHaveBeenCalled();
   });
 
+  it('compares overlapping lifetime totals independently and preserves exact values', async () => {
+    api.getAllTime.mockResolvedValue({
+      data: {
+        active_coverage: 'measured',
+        active_seconds: 3600,
+        total_seconds: 7200,
+        days_with_activity: 2,
+        since: null,
+      },
+    });
+    renderTiles();
+    const group = await screen.findByRole('group', { name: 'Lifetime comparison' });
+    expect(within(group).getByText('1h')).toBeInTheDocument();
+    expect(within(group).getByText('2h')).toBeInTheDocument();
+    expect(group.querySelectorAll('[aria-hidden] > div')[0]).toHaveStyle({ width: '50%' });
+    expect(group.querySelectorAll('[aria-hidden] > div')[1]).toHaveStyle({ width: '100%' });
+  });
   it('falls back to the WakaTime-compatible all-time text', async () => {
     api.getAllTime.mockResolvedValue({
       data: { active_coverage: 'measured', text: 'x', since: null },

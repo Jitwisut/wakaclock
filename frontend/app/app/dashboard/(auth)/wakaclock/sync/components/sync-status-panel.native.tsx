@@ -15,6 +15,9 @@ import { getDeliveryStatus } from '@/lib/wakaclock/endpoints-v2';
 import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
+import { QueueBar, QueueOverview } from './sync-visuals';
+import styles from './sync-visuals.module.css';
+
 const when = (iso: null | string | undefined) =>
   iso
     ? new Date(iso).toLocaleString(undefined, {
@@ -49,9 +52,10 @@ export function SyncStatusPanel() {
   const pendingKnown = devices.length > 0 && devices.every((d) => d.pending != null);
   const deadKnown = devices.length > 0 && devices.every((d) => d.dead_letter != null);
 
+  const peak = devices.reduce((max, device) => Math.max(max, device.pending ?? 0), 0);
   const metrics = [
     {
-      hint: deadKnown ? `${health.deadLetter} could not be sent` : undefined,
+      hint: deadKnown ? `${health.deadLetter} could not be sent` : 'Failure total unknown',
       label: 'Waiting on device',
       value: pendingKnown ? health.pending.toLocaleString() : 'Unknown',
     },
@@ -78,18 +82,26 @@ export function SyncStatusPanel() {
           data-sync-tone={summary.tone}
           role="region"
         >
-          <div className="flex flex-col gap-1.5 px-5 py-5">
-            <h2
-              className="flex items-center gap-2.5 text-lg font-semibold tracking-tight"
-              id="sync-summary-title"
-            >
-              <span
-                aria-hidden
-                className={cn('size-2.5 shrink-0 rounded-full', TONE_DOT[summary.tone])}
-              />
-              {summary.title}
-            </h2>
-            <p className="text-muted-foreground max-w-2xl text-sm">{summary.detail}</p>
+          <div className={styles.summary}>
+            <div className="flex flex-col gap-1.5">
+              <h2
+                className="flex items-center gap-2.5 text-lg font-semibold tracking-tight"
+                id="sync-summary-title"
+              >
+                <span
+                  aria-hidden
+                  className={cn('size-2.5 shrink-0 rounded-full', TONE_DOT[summary.tone])}
+                />
+                {summary.title}
+              </h2>
+              <p className="text-muted-foreground max-w-2xl text-sm">{summary.detail}</p>
+              {(!pendingKnown || !deadKnown) && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Some counts are unavailable. Reported counts may be incomplete.
+                </p>
+              )}
+            </div>
+            <QueueOverview devices={devices} />
           </div>
           <dl
             aria-label="Delivery totals"
@@ -97,13 +109,11 @@ export function SyncStatusPanel() {
           >
             {metrics.map((metric) => (
               <div className="bg-card flex min-w-0 flex-col gap-1 px-5 py-3.5" key={metric.label}>
-                <dt className="text-muted-foreground truncate text-xs">{metric.label}</dt>
-                <dd className="text-lg leading-tight font-semibold tracking-tight tabular-nums">
+                <dt className="text-muted-foreground text-xs">{metric.label}</dt>
+                <dd className="text-base leading-tight font-semibold tracking-tight text-balance tabular-nums">
                   {metric.value}
                 </dd>
-                {metric.hint && (
-                  <dd className="text-muted-foreground truncate text-xs">{metric.hint}</dd>
-                )}
+                {metric.hint && <dd className="text-muted-foreground text-xs">{metric.hint}</dd>}
               </div>
             ))}
           </dl>
@@ -113,11 +123,17 @@ export function SyncStatusPanel() {
           description="Heartbeats are kept on each device until the server accepts them."
           title="Devices"
         >
+          {peak > 0 && (
+            <p className="text-muted-foreground text-xs">
+              Waiting heartbeats · bars compare each queue with the largest reported backlog (
+              {peak.toLocaleString()}).
+            </p>
+          )}
           <ul aria-label="Devices" className="-mx-4 flex flex-col divide-y border-t sm:-mx-5">
             {devices.map((device) => (
               <li className="px-4 py-3 sm:px-5" key={`${device.device_id}-${device.queue_id}`}>
                 <Collapsible>
-                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                  <div className={styles.row}>
                     <div className="min-w-0">
                       <p className="font-mono text-sm font-medium">
                         Device {device.device_id.slice(0, 8)}
@@ -129,7 +145,8 @@ export function SyncStatusPanel() {
                         · last report {when(device.received_at)}
                       </p>
                     </div>
-                    <CollapsibleTrigger className="text-muted-foreground hover:text-foreground group inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs font-medium">
+                    <QueueBar device={device} peak={peak} />
+                    <CollapsibleTrigger className="text-muted-foreground hover:text-foreground group inline-flex min-h-10 items-center gap-1 rounded-md px-2 text-xs font-medium">
                       Technical details
                       <ChevronDownIcon
                         aria-hidden
@@ -137,7 +154,7 @@ export function SyncStatusPanel() {
                       />
                     </CollapsibleTrigger>
                   </div>
-                  <CollapsibleContent className="pt-3">
+                  <CollapsibleContent className="pt-3 [overflow-wrap:anywhere]">
                     <DeliveryDiagnostics device={device} />
                   </CollapsibleContent>
                 </Collapsible>

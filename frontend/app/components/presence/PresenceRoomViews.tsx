@@ -21,8 +21,10 @@ import {
 } from 'lucide-react';
 import { animate, motion, useMotionValue, useMotionValueEvent } from 'motion/react';
 
+import { useActivePreset } from '@/components/active-theme';
 import { HistoryList } from '@/components/presence/HistoryList';
 import { PresencePlayground } from '@/components/presence/PresencePlayground';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import type { PresenceWeeklySummary } from '@/hooks/use-coworking-history';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { freeSlotIndex, seatAnchor, standingSpotNear } from '@/lib/presence/floor-geometry';
@@ -46,6 +48,8 @@ import type {
 import { DEFAULT_SPAWN_POSITION, type PresenceUser } from '@/types/presence';
 
 import styles from './presence-chrome.module.css';
+import visual from './presence-visuals.module.css';
+import { Comparison, RoomRing } from './PresenceVisuals';
 
 function formatExpiry(value: null | string): string {
   if (!value) return 'Persistent team room';
@@ -140,6 +144,7 @@ export function RoomPulse({
   podsOccupied: number;
   sessions: number;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const total = counts.coding + counts.idle + counts.offline;
   return (
     <section aria-labelledby="pulse-heading" className={`${styles.panel} flex flex-col gap-4`}>
@@ -150,7 +155,7 @@ export function RoomPulse({
             {presenceHeadline(counts)}
           </h2>
         </div>
-        <span className={styles.pill}>
+        <span className={cinema ? `${styles.pill} ${visual.occupancy}` : styles.pill}>
           <HandshakeIcon aria-hidden className="size-3.5" />
           <strong>{sessions}</strong> co-working {sessions === 1 ? 'session' : 'sessions'} ·{' '}
           <strong>
@@ -159,45 +164,53 @@ export function RoomPulse({
           pods in use
         </span>
       </div>
-      <div className={styles.metrics}>
-        <div className={styles.metric}>
-          <span className={styles.metricLabel}>
-            <UsersIcon aria-hidden className="size-3.5" /> In room
-          </span>
-          <span className={styles.metricValue}>
-            <AnimatedNumber value={total} />
-          </span>
-          <span className={styles.metricSub}>Everyone connected to this room</span>
-        </div>
-        {PRESENCE_STATES.map((state) => (
-          <div
-            className={`${styles.metric} ${styles[state]}`}
-            key={state}
-            title={PRESENCE_STATUS[state].description}
-          >
-            <span className={styles.metricLabel}>
-              <span aria-hidden>{PRESENCE_STATUS[state].glyph}</span> {PRESENCE_STATUS[state].label}
-            </span>
-            <span className={styles.metricValue}>
-              <AnimatedNumber value={counts[state]} />
-            </span>
-            <span className={styles.metricSub}>{PRESENCE_STATUS[state].description}</span>
+      {cinema ? (
+        <RoomRing {...counts} />
+      ) : (
+        <>
+          {' '}
+          <div className={styles.metrics}>
+            <div className={styles.metric}>
+              <span className={styles.metricLabel}>
+                <UsersIcon aria-hidden className="size-3.5" /> In room
+              </span>
+              <span className={styles.metricValue}>
+                <AnimatedNumber value={total} />
+              </span>
+              <span className={styles.metricSub}>Everyone connected to this room</span>
+            </div>
+            {PRESENCE_STATES.map((state) => (
+              <div
+                className={`${styles.metric} ${styles[state]}`}
+                key={state}
+                title={PRESENCE_STATUS[state].description}
+              >
+                <span className={styles.metricLabel}>
+                  <span aria-hidden>{PRESENCE_STATUS[state].glyph}</span>{' '}
+                  {PRESENCE_STATUS[state].label}
+                </span>
+                <span className={styles.metricValue}>
+                  <AnimatedNumber value={counts[state]} />
+                </span>
+                <span className={styles.metricSub}>{PRESENCE_STATUS[state].description}</span>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-      {total > 0 ? (
-        <div
-          aria-label={PRESENCE_STATES.map(
-            (state) => `${counts[state]} ${PRESENCE_STATUS[state].label.toLowerCase()}`
-          ).join(', ')}
-          className={styles.distribution}
-          role="img"
-        >
-          {PRESENCE_STATES.map((state) => (
-            <span className={styles[state]} key={state} style={{ flexGrow: counts[state] }} />
-          ))}
-        </div>
-      ) : null}
+          {total > 0 ? (
+            <div
+              aria-label={PRESENCE_STATES.map(
+                (state) => `${counts[state]} ${PRESENCE_STATUS[state].label.toLowerCase()}`
+              ).join(', ')}
+              className={styles.distribution}
+              role="img"
+            >
+              {PRESENCE_STATES.map((state) => (
+                <span className={styles[state]} key={state} style={{ flexGrow: counts[state] }} />
+              ))}
+            </div>
+          ) : null}
+        </>
+      )}
     </section>
   );
 }
@@ -287,6 +300,7 @@ function Delta({ current, previous }: { current: number; previous?: number }) {
 
 /** Your own co-working: today's sessions and the last 7 days against the 7 before. */
 export function CoworkingHistoryPanel({ history }: { history: HistoryState }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const week = history.weeklySummary;
   const previous = history.previousSummary ?? undefined;
   const tiles = week
@@ -301,9 +315,11 @@ export function CoworkingHistoryPanel({ history }: { history: HistoryState }) {
           current: week.durationSeconds,
           label: 'Together',
           previous: previous?.durationSeconds,
+          priorLabel: previous && formatPresenceDuration(previous.durationSeconds),
           value: formatPresenceDuration(week.durationSeconds),
         },
         {
+          days: true,
           current: week.activeDays,
           label: 'Active days',
           previous: previous?.activeDays,
@@ -334,7 +350,50 @@ export function CoworkingHistoryPanel({ history }: { history: HistoryState }) {
           />
         </button>
       </div>
-      {week ? (
+      {week && cinema && (
+        <div className={visual.weeks}>
+          <p className={visual.note}>
+            <span className={visual.key} style={{ background: 'var(--pc-coding)' }} />
+            Last 7 days{' · '}
+            {previous ? (
+              <>
+                <span className={visual.key} style={{ background: 'var(--pc-accent)' }} />
+                Prior 7 days
+              </>
+            ) : (
+              'Prior week unavailable'
+            )}
+          </p>
+          {tiles.map((tile) => (
+            <div className={visual.metric} key={tile.label}>
+              <span>{tile.label}</span>
+              <strong>{tile.value}</strong>
+              {(previous || tile.days) && (
+                <Comparison
+                  current={tile.current}
+                  days={Boolean(tile.days)}
+                  previous={tile.previous}
+                />
+              )}
+            </div>
+          ))}
+          {previous && (
+            <details className={visual.note}>
+              <summary className="cursor-pointer py-1">Compare weeks</summary>
+              <p>Each pair uses its own scale. Active days are out of seven.</p>
+              {tiles.map((tile) => (
+                <div className="flex flex-wrap justify-between gap-1 py-1" key={tile.label}>
+                  <span>
+                    {tile.label} · prior {tile.priorLabel ?? tile.previous}
+                  </span>
+                  <Delta current={tile.current} previous={tile.previous} />
+                </div>
+              ))}
+            </details>
+          )}
+        </div>
+      )}
+      {week && !cinema ? (
         <div className={styles.summary}>
           {tiles.map((tile) => (
             <div className={styles.metric} key={tile.label}>

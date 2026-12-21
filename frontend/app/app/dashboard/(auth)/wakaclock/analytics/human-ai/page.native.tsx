@@ -5,6 +5,7 @@ import { useQueries } from '@tanstack/react-query';
 import { AnalyticsEmptyState } from '@/components/wakaclock/analytics/analytics-empty-state';
 import { AnalyticsFrame } from '@/components/wakaclock/analytics/analytics-frame';
 import type { AnalyticsFrameContext } from '@/components/wakaclock/analytics/analytics-frame';
+import { Dial } from '@/components/wakaclock/analytics/analytics-time-visuals';
 import { MetricStrip } from '@/components/wakaclock/workspace';
 import type { AnalyticsExplorerResponse } from '@/lib/wakaclock/analytics';
 import { getAnalyticsExplorer } from '@/lib/wakaclock/endpoints';
@@ -93,7 +94,11 @@ function HumanAiView(context: AnalyticsFrameContext) {
           },
           {
             label: 'Active days',
-            value: String(summary.active_days),
+            value: (
+              <Dial total={data.range.days_included} value={summary.active_days}>
+                {summary.active_days}
+              </Dial>
+            ),
             hint: `of ${data.range.days_included} in range`,
           },
         ]}

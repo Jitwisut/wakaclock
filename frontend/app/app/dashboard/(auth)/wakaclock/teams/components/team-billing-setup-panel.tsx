@@ -28,6 +28,7 @@ import { TeamCheckoutStatusPanel } from './team-checkout-status-panel';
 import { TeamPortalLink } from './team-portal-link';
 import { TeamPriceQuotePanel } from './team-price-quote-panel';
 import { TeamTrialPanel } from './team-trial-panel';
+import { BillingHeading } from './team-visuals';
 
 export function TeamBillingSetupPanel({ organizationId }: { organizationId: string }) {
   const userId = useWakaclockUserStore((s) => s.userId) ?? '';
@@ -108,7 +109,9 @@ function BillingScope({ organizationId, userId }: { organizationId: string; user
     : '';
   return (
     <section aria-label="Billing customer setup" className="space-y-2 rounded border p-3">
+      <BillingHeading />
       <Button
+        aria-expanded={open}
         onClick={() => {
           setOpen(!open);
           setConfirmed('');

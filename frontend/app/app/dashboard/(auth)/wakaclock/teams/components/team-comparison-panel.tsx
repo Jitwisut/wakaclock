@@ -3,6 +3,8 @@ import * as React from 'react';
 
 import { useIsMutating, useQuery } from '@tanstack/react-query';
 
+import { useActivePreset } from '@/components/active-theme';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { QueryState } from '@/components/wakaclock/query-state';
 import { listOrganizationTeams } from '@/lib/wakaclock/endpoints-v2';
 import { getGithubConnection } from '@/lib/wakaclock/github-endpoints';
@@ -10,6 +12,8 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { getTeamWeeklyComparison } from '@/lib/wakaclock/team-endpoints';
 import { closedWeeks } from '@/lib/wakaclock/team-weeks';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
+
+import { WeekBars } from './team-activity.native';
 
 function pricingLabel(value: boolean | null) {
   if (value === null) return 'unconfirmed / not applicable';
@@ -24,6 +28,7 @@ export function TeamComparisonPanel({
   organizationId: string;
   organizationTimezone: string;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const user = useWakaclockUserStore((s) => s.userId) ?? '';
   const [family, setFamily] = React.useState<'copilot' | 'team_cost'>('team_cost');
   const timezone = family === 'copilot' ? 'UTC' : organizationTimezone;
@@ -163,6 +168,12 @@ export function TeamComparisonPanel({
       <QueryState error={report.error} isLoading={report.isLoading}>
         {data && (
           <>
+            {cinema && (
+              <p className="text-muted-foreground text-sm">
+                Each pair compares the baseline above with the follow-up below. The larger value
+                fills the bar in each row.
+              </p>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-left">
                 <caption>
@@ -183,6 +194,7 @@ export function TeamComparisonPanel({
                     <tr key={c.metric}>
                       <td>
                         {c.metric} · {c.unit}
+                        {cinema && <WeekBars change={c} />}
                       </td>
                       <td>{c.baseline_value ?? 'Unavailable'}</td>
                       <td>{c.followup_value ?? 'Unavailable'}</td>

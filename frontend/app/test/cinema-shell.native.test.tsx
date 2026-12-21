@@ -172,6 +172,27 @@ describe('Cinema shell', () => {
     expect(screen.queryByTestId('cinema-index')).not.toBeInTheDocument();
   });
 
+  it('preserves the current view and filters in the mobile index and closes on Escape', () => {
+    nav.query = 'start=2026-11-01&end=2026-11-06';
+    render(
+      <DashboardShell defaultOpen>
+        <p>body</p>
+      </DashboardShell>
+    );
+    const trigger = screen.getByRole('button', { name: 'Open navigation' });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+    fireEvent.click(trigger);
+    const index = within(screen.getByTestId('cinema-index'));
+    const current = index.getByRole('link', { name: 'Projects' });
+    expect(current).toHaveAttribute('aria-current', 'page');
+    expect(current).toHaveAttribute(
+      'href',
+      '/dashboard/wakaclock/analytics/projects?start=2026-11-01&end=2026-11-06'
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('cinema-index')).toBeNull();
+  });
+
   it('shows no scene number or trail outside the navigation', () => {
     nav.pathname = '/elsewhere';
     render(

@@ -1727,6 +1727,60 @@ html.lenis.lenis-smooth {
   text-shadow: 0 0 42px rgb(242 179 94 / 0.18);
 }
 
+/* Start on first paint, before hydration can read the scene milestones. */
+.tx-root .tx-intro:not([data-live]) .tx-intro-track span {
+  animation: tx-first-track 4.5s linear both;
+}
+
+@keyframes tx-first-track {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(0.3);
+  }
+}
+
+.tx-root .tx-intro-count:has(> span) {
+  display: flex;
+  height: 1em;
+  overflow: clip;
+  overflow-clip-margin: 0.35em;
+}
+
+/* Use the same strips before and after hydration. A blank line between digits
+   keeps each glyph's glow clear of its neighbours. */
+.tx-root .tx-intro-count > span {
+  display: block;
+  height: 1em;
+  white-space: pre;
+  will-change: transform;
+}
+
+.tx-root .tx-intro-count > span::after {
+  content: '\A\A 1\A\A 2\A\A 3\A\A 4\A\A 5\A\A 6\A\A 7\A\A 8\A\A 9' / '';
+}
+
+.tx-root .tx-intro:not([data-live]) .tx-intro-count > :nth-child(2) {
+  animation: tx-first-tens 4.5s steps(3, end) both;
+}
+
+.tx-root .tx-intro:not([data-live]) .tx-intro-count > :last-child {
+  animation: tx-first-units 1.5s steps(10, end) 3 backwards;
+}
+
+@keyframes tx-first-tens {
+  to {
+    transform: translateY(-600%);
+  }
+}
+
+@keyframes tx-first-units {
+  to {
+    transform: translateY(-2000%);
+  }
+}
+
 .tx-root .tx-intro-label {
   display: flex;
   flex-wrap: wrap;

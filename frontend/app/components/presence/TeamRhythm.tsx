@@ -4,6 +4,8 @@ import * as React from 'react';
 
 import { CalendarClockIcon, RefreshCwIcon, ShieldCheckIcon } from 'lucide-react';
 
+import { useActivePreset } from '@/components/active-theme';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { dateKey } from '@/hooks/use-coworking-history';
 import {
   hourLabel,
@@ -20,6 +22,7 @@ import type { Organization } from '@/lib/wakaclock/measurement-types';
 import { getBrowserTimezone } from '@/lib/wakaclock/presence-client';
 
 import styles from './presence-chrome.module.css';
+import visual from './presence-visuals.module.css';
 
 export const RHYTHM_RANGES = [
   { days: 14, label: '2 weeks' },
@@ -39,12 +42,30 @@ export function rangeFor(days: number, now: Date, timezone: string) {
   return { from: dateKey(from, timezone), timezone, to: dateKey(now, timezone) };
 }
 
-function HeatmapGrid({ data }: { data: PresenceHeatmapData }) {
+const HeatmapGrid = React.memo(function HourlyGrid({ data }: { data: PresenceHeatmapData }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   const cells = data.cells ?? [];
   const max = maxCell(cells);
+  const blank = cinema && data.hidden_slots > 0 ? 'no public total' : 'no co-working';
+  const readout = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (readout.current) readout.current.textContent = 'Tap a slot to see shared time';
+  }, [data]);
+  function inspect(event: React.PointerEvent<HTMLDivElement>) {
+    const { target } = event;
+    if (target instanceof HTMLElement && target.title && readout.current) {
+      readout.current.textContent = target.title;
+    }
+  }
   return (
     <div className="flex flex-col gap-2">
-      <div aria-label="Co-working time by weekday and hour" className={styles.heatmap} role="table">
+      <div
+        aria-label="Co-working time by weekday and hour"
+        className={cinema ? `${styles.heatmap} ${visual.grid}` : styles.heatmap}
+        onPointerDown={cinema ? inspect : undefined}
+        onPointerOver={cinema ? inspect : undefined}
+        role="table"
+      >
         <div className={styles.heatmapRow} role="row">
           <span role="columnheader" />
           {HOURS.map((hour) => (
@@ -61,14 +82,15 @@ function HeatmapGrid({ data }: { data: PresenceHeatmapData }) {
             </span>
             {HOURS.map((hour) => {
               const seconds = row[hour];
+              const emptyLabel = cinema && seconds == null ? 'unavailable' : blank;
               const label = `${WEEKDAY_LABELS[weekday]} ${hourLabel(hour)}: ${
-                seconds > 0 ? `${formatPresenceDuration(seconds)} together` : 'no co-working'
+                seconds > 0 ? `${formatPresenceDuration(seconds)} together` : emptyLabel
               }`;
               return (
                 <span
                   aria-label={label}
                   className={styles.heatmapCell}
-                  data-level={intensityLevel(seconds, max)}
+                  data-level={intensityLevel(seconds ?? 0, max)}
                   key={hour}
                   role="cell"
                   title={label}
@@ -78,6 +100,12 @@ function HeatmapGrid({ data }: { data: PresenceHeatmapData }) {
           </div>
         ))}
       </div>
+      {cinema && cells.length > 0 && (
+        <div className={visual.note} ref={readout}>
+          Tap a slot to see shared time
+        </div>
+      )}
+      {cinema && cells.length === 0 && <p className={visual.note}>Hourly breakdown unavailable</p>}
       <div className={`${styles.faint} flex items-center justify-end gap-1.5 text-[11px]`}>
         Less
         {[0, 1, 2, 3, 4].map((level) => (
@@ -87,7 +115,7 @@ function HeatmapGrid({ data }: { data: PresenceHeatmapData }) {
       </div>
     </div>
   );
-}
+});
 
 function plural(count: number, one: string, many: string): string {
   return count === 1 ? one : many;

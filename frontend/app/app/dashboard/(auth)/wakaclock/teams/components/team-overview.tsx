@@ -1,11 +1,13 @@
 'use client';
-
+import { useActivePreset } from '@/components/active-theme';
 import { Card } from '@/components/ui/card';
+import { NATIVE_LAYOUT_PRESET } from '@/components/wakaclock/layout-switch';
 import { Tilt3D } from '@/components/wakaclock/tilt-3d';
 import { cn } from '@/lib/utils';
 import type { Organization } from '@/lib/wakaclock/measurement-types';
 import type { TeamHealthState, TeamMeasurementHealth } from '@/lib/wakaclock/team-types';
 
+import { OrganizationActivity } from './team-activity.native';
 import { ORGANIZATION_SECTIONS, teamSection, type TeamSectionId } from './team-sections';
 
 export type StatusTone = 'bad' | 'good' | 'idle' | 'warn';
@@ -74,6 +76,7 @@ export function TeamOverviewHero({
   onNavigate: (section: TeamSectionId) => void;
   organization: Organization;
 }) {
+  const cinema = useActivePreset() === NATIVE_LAYOUT_PRESET;
   return (
     <>
       <Tilt3D>
@@ -105,6 +108,7 @@ export function TeamOverviewHero({
         </Card>
       </Tilt3D>
 
+      {cinema && <OrganizationActivity key={organization.id} org={organization.id} />}
       <nav aria-label="Organization shortcuts" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {ORGANIZATION_SECTIONS.filter((id) => id !== 'overview').map((id) => {
           const item = teamSection(id);

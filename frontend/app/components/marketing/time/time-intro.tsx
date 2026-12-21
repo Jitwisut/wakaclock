@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { type ComponentRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useTimeUi } from './time-store';
 
@@ -68,6 +68,56 @@ export function introStep(shown: number) {
   return shown < 0.9 ? 1 : 2;
 }
 
+// Plan a segment only when a real loading milestone changes. Transform animations
+// keep running on the compositor during WebGL allocations and shader compilation.
+const SAMPLE_MS = 16;
+
+export function introSegment(from: number, goal: number, elapsed: number) {
+  const samples = [from];
+  let value = from;
+  for (let ms = SAMPLE_MS; ms <= INTRO_MAX_MS && value < 1; ms += SAMPLE_MS) {
+    value = stepIntro(value, goal, ms, elapsed + ms, SAMPLE_MS);
+    samples.push(value);
+  }
+  return samples;
+}
+
+function animateSegment(track: HTMLElement, counter: HTMLElement, samples: number[]) {
+  const duration = (samples.length - 1) * SAMPLE_MS;
+  const options = { duration, fill: 'forwards' as const };
+  const trackFrames = [];
+  // Sample the eased curve densely at first, then let the compositor interpolate
+  // the slow tail instead of shipping hundreds of nearly identical keyframes.
+  for (const [i, value] of samples.entries()) {
+    if (i > 60 && i % 6 !== 0 && i !== samples.length - 1) continue;
+    trackFrames.push({ transform: `scaleX(${value})`, offset: i / (samples.length - 1) });
+  }
+  const animations = [track.animate(trackFrames, options)];
+  // Three narrow strips of ten digits avoid rasterizing a 101-line texture.
+  for (const [index, digit] of [...counter.children].entries()) {
+    const frames = [];
+    let previous = -1;
+    for (const [i, value] of samples.entries()) {
+      const next = Math.floor(Math.floor(value * 100) / 10 ** (2 - index)) % 10;
+      if (next === previous && i !== samples.length - 1) continue;
+      frames.push({
+        transform: `translateY(${-200 * next}%)`,
+        offset: i / (samples.length - 1),
+        easing: 'steps(1, end)',
+      });
+      previous = next;
+    }
+    animations.push(digit.animate(frames, options));
+  }
+  // Anchor to this paint. Leaving startTime pending makes the compositor repeat
+  // the last CSS frame while it negotiates the start of the replacement animations.
+  const start = document.timeline?.currentTime;
+  if (start != null) {
+    for (const animation of animations) animation.startTime = start;
+  }
+  return animations;
+}
+
 function prefersReducedMotion() {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
@@ -86,17 +136,24 @@ export function TimeIntro({ copy, rootId }: { copy: TimeCopyShape['loader']; roo
   const [pageLoaded, setPageLoaded] = useState(false);
   const [warm, setWarm] = useState(false);
   const [forced, setForced] = useState(false);
-  const signals = useRef({ goal: 0, since: 0 });
-
+  const track = useRef<ComponentRef<'span'>>(null);
+  const counter = useRef<ComponentRef<'p'>>(null);
+  const progress = useRef(0);
+  const started = useRef(0);
   const goal = introGoal({ forced, pageLoaded, status, warm });
-  useEffect(() => {
-    signals.current = { goal, since: performance.now() };
-  }, [goal]);
+  const animated = live && typeof Element.prototype.animate === 'function';
 
   useEffect(() => {
+    // Pick up the CSS-only opening where the server-rendered page left off.
+    const opening = track.current?.getAnimations?.()[0];
+    const elapsed = Number(opening?.currentTime ?? 0);
+    progress.current = Math.min(1, elapsed / INTRO_FAILSAFE_MS) * 0.3;
+    started.current = performance.now() - elapsed;
     setLive(true);
     // Hydrated after the CSS failsafe already cleared the curtain: do not bring it back.
-    if (prefersReducedMotion() || performance.now() > INTRO_FAILSAFE_MS) {
+    // A cold server response can take seconds before there is a page to animate.
+    const curtainAge = opening ? elapsed : performance.now();
+    if (prefersReducedMotion() || curtainAge >= INTRO_FAILSAFE_MS) {
       setPhase('done');
       return;
     }
@@ -126,23 +183,33 @@ export function TimeIntro({ copy, rootId }: { copy: TimeCopyShape['loader']; roo
     return () => globalThis.clearTimeout(id);
   }, [status]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (phase !== 'loading' || !live) return;
-    const started = performance.now();
-    let last = started;
+    if (!track.current || !counter.current || progress.current === 1) return;
+    const now = performance.now();
+    const samples = introSegment(progress.current, goal, now - started.current);
+    const animations = animated ? animateSegment(track.current, counter.current, samples) : [];
+    // Only caption changes and completion need React on the animated path.
+    function currentValue() {
+      const time = Number(animations[0]?.currentTime ?? performance.now() - now);
+      const index = Math.min(samples.length - 1, Math.floor(time / SAMPLE_MS));
+      const fraction = time / SAMPLE_MS - index;
+      const next = samples[index + 1] ?? samples[index];
+      return samples[index] + (next - samples[index]) * fraction;
+    }
+    let previous = -1;
     let frame = requestAnimationFrame(function tick() {
-      const now = performance.now();
-      const { goal: reached, since } = signals.current;
-      // Read before the update runs: React may call the updater after `last` moves on.
-      const waited = now - since;
-      const elapsed = now - started;
-      const delta = now - last;
-      setShown((value) => stepIntro(value, reached, waited, elapsed, delta));
-      last = now;
-      frame = requestAnimationFrame(tick);
+      const value = currentValue();
+      if (!animated || previous !== introStep(value) || value === 1) setShown(value);
+      previous = introStep(value);
+      if (value < samples[samples.length - 1]) frame = requestAnimationFrame(tick);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [live, phase]);
+    return () => {
+      progress.current = currentValue();
+      cancelAnimationFrame(frame);
+      for (const animation of animations) animation.cancel();
+    };
+  }, [animated, goal, live, phase]);
 
   useEffect(() => {
     if (phase === 'loading' && shown >= 1) {
@@ -168,13 +235,23 @@ export function TimeIntro({ copy, rootId }: { copy: TimeCopyShape['loader']; roo
       <div className="tx-intro-bar" data-side="bottom" />
       <span className="tx-intro-flare" />
       <div className="tx-intro-core">
-        <p className="tx-intro-count">{String(count).padStart(3, '0')}</p>
+        <p className="tx-intro-count" ref={counter}>
+          {(!live || animated) && shown < 1 ? (
+            <>
+              <span>0</span>
+              <span>0</span>
+              <span>0</span>
+            </>
+          ) : (
+            String(count).padStart(3, '0')
+          )}
+        </p>
         <p className="tx-intro-label">
           {copy.label}
           <span>{copy.steps[introStep(shown)]}</span>
         </p>
         <span className="tx-intro-track">
-          <span style={{ transform: `scaleX(${shown})` }} />
+          <span ref={track} style={{ transform: `scaleX(${shown})` }} />
         </span>
       </div>
     </div>
