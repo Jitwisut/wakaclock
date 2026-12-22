@@ -18,6 +18,8 @@ test('human + AI focus works with reduced motion and skips the 3D scene', async 
 });
 
 test('tablet navigation and the worked example fit the viewport', async ({ page }) => {
+  // Without a GPU the 3D opening can freeze the page; this test does not need it.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1024, height: 900 });
   await page.goto('/th');
   await expect(page.getByRole('button', { name: 'เปิดเมนู' })).toBeVisible();
@@ -59,6 +61,8 @@ test('mobile and tablet content pages avoid scroll-driven 3D work and horizontal
 });
 
 test('landscape menu scrolls internally and select shows keyboard focus', async ({ page }) => {
+  // Without a GPU the 3D opening can freeze the page; this test does not need it.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 844, height: 390 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Open menu' }).click();
@@ -118,6 +122,8 @@ test('hero calls to action survive hydration and the chapter rail jumps into the
 }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  // Without a GPU the 3D opening can freeze the page; this test does not need it.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
   const hero = page.locator('.tx-hero');
