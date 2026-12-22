@@ -191,6 +191,8 @@ impl ActivityCursor {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActivityContext {
+    #[serde(default)]
+    awaiting_fork: bool,
     session: String,
     root: PathBuf,
     surface: String,
@@ -359,14 +361,56 @@ pub fn parse_activity(
 ) -> Result<ActivityBatch, String> {
     parse_activity_bounded(path, previous, now, 2000)
 }
-/// Outer `type` of a JSONL record from its leading bytes. Codex writes
-/// `{"timestamp":…,"ordinal":…,"type":"…","payload":…}`, so the first `"type"`
-/// key before `"payload"` is the record's own type, never a nested one.
-fn oversized_record_type(head: &str) -> Option<&str> {
-    let before_payload = head.split("\"payload\"").next()?;
-    let rest = before_payload.split_once("\"type\":\"")?.1;
-    rest.split_once('"').map(|(kind, _)| kind)
+#[derive(Deserialize)]
+struct CodexCompaction {
+    #[serde(rename = "type")]
+    _kind: CodexCompactionKind,
+    #[serde(rename = "payload")]
+    _payload: serde::de::IgnoredAny,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CodexCompactionKind {
+    Compacted,
+}
+
+// Stream past image bytes, arguments and tool output. Keep the same IDs and
+// timestamps as the small-record path so a large result still closes its call.
+#[derive(Deserialize, Serialize)]
+struct LargeResponse {
+    #[serde(rename = "type")]
+    kind: ResponseKind,
+    timestamp: DateTime<Utc>,
+    payload: ResponseMetadata,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ResponseKind {
+    ResponseItem,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ResponseMetadata {
+    #[serde(rename = "type")]
+    kind: LargeItemKind,
+    role: Option<String>,
+    id: Option<String>,
+    call_id: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LargeItemKind {
+    Message,
+    FunctionCall,
+    CustomToolCall,
+    FunctionCallOutput,
+    CustomToolCallOutput,
+}
+
 fn parse_activity_bounded(
     path: &Path,
     previous: &ActivityCursor,
@@ -403,19 +447,26 @@ fn parse_activity_bounded(
         else {
             break;
         };
-        if line.too_large {
-            // Codex writes context compaction as one `compacted` record that can
-            // exceed the cap; it carries no tool or turn timing, so step past it
-            // instead of pinning the cursor on it forever. Any other oversized
-            // record still fails closed.
-            if oversized_record_type(&line.head) == Some("compacted") {
+        let r: Value = if line.too_large {
+            if let Some(metadata) = reader
+                .decode_oversized::<LargeResponse>(&line)
+                .map_err(|_| "transcript_read_failed")?
+            {
+                serde_json::to_value(metadata).map_err(|_| "transcript_invalid_json")?
+            } else if reader
+                .decode_oversized::<CodexCompaction>(&line)
+                .map_err(|_| "transcript_read_failed")?
+                .is_some()
+            {
                 cursor.offset = line.offset_after;
                 records += 1;
                 continue;
+            } else {
+                return Err("transcript_record_too_large".into());
             }
-            return Err("transcript_record_too_large".into());
-        }
-        let r: Value = serde_json::from_str(&line.text).map_err(|_| "transcript_invalid_json")?;
+        } else {
+            serde_json::from_str(&line.text).map_err(|_| "transcript_invalid_json")?
+        };
         cursor.offset = line.offset_after;
         records += 1;
         let p = &r["payload"];
@@ -423,15 +474,38 @@ fn parse_activity_bounded(
         let Some(at) = instant(&r["timestamp"]) else {
             continue;
         };
+        // A fork starts with its own metadata followed by a replay of the
+        // parent transcript. Its session_id can still name the parent. Only
+        // the matching thread settings mark the start of child activity.
+        if c.awaiting_fork {
+            if r["type"] == "event_msg"
+                && p["type"] == "thread_settings_applied"
+                && p["thread_id"].as_str() == Some(c.session.as_str())
+            {
+                c.awaiting_fork = false;
+            }
+            continue;
+        }
         let inspect = cursor.capture_since.is_none_or(|since| at >= since)
             && cursor.capture_until.is_none_or(|until| at < until);
         match r["type"].as_str().unwrap_or("") {
             "session_meta" => {
-                c.session = p["session_id"]
-                    .as_str()
-                    .or(p["id"].as_str())
-                    .unwrap_or("")
-                    .into();
+                let fork = p["forked_from_id"].as_str().filter(|id| !id.is_empty());
+                if let Some(child) = p["id"].as_str().filter(|id| {
+                    !id.is_empty()
+                        && fork.is_some()
+                        && Some(*id) != fork
+                        && p["session_id"].as_str() == fork
+                }) {
+                    c.session = child.to_owned();
+                    c.awaiting_fork = true;
+                } else {
+                    c.session = p["session_id"]
+                        .as_str()
+                        .or(p["id"].as_str())
+                        .unwrap_or("")
+                        .into();
+                }
                 if let Some(root) = p["cwd"].as_str() {
                     c.root = PathBuf::from(root);
                 }
@@ -709,9 +783,14 @@ fn parse_activity_bounded(
                     if inspect && call_id.is_none() && p["id"].as_str().is_none_or(str::is_empty) {
                         return Err("activity_operation_id_missing".into());
                     }
-                    if let Some(id) = call_id {
+                    // A matching item ID can close a pending call exactly once.
+                    if let Some(id) =
+                        call_id.or_else(|| p["id"].as_str().filter(|id| !id.is_empty()))
+                    {
                         if let Some(call) = c.calls.get_mut(id) {
-                            call.completed = Some(at);
+                            if call.completed.is_none() && at >= call.started {
+                                call.completed = Some(at);
+                            }
                         }
                     }
                 }
@@ -2030,6 +2109,188 @@ mod tests {
         );
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn oversized_compaction_preserves_activity_and_cursor_without_adding_time() {
+        let compaction = record(
+            "2026-10-06T17:00:01Z",
+            "compacted",
+            json!({"replacement_history": ["x".repeat(4 * 1024 * 1024)]}),
+        );
+        let after = native(
+            "2026-10-06T17:00:05Z",
+            "after-compaction",
+            1791306002000,
+            1791306005000,
+            "CommandExecution",
+        );
+        let baseline = file(&[meta(), after.clone()]);
+        let path = file(&[meta(), compaction, after]);
+        let now = Utc::now();
+        let expected = parse_activity(&baseline, &ActivityCursor::default(), now).unwrap();
+        let first = parse_activity_bounded(&path, &ActivityCursor::default(), now, 2).unwrap();
+        assert_eq!(first.records, 2);
+        assert!(first.events.is_empty());
+        let resumed = parse_activity(&path, &first.cursor, now).unwrap();
+        assert_eq!(resumed.events, expected.events);
+        assert_eq!(resumed.cursor.offset, path.metadata().unwrap().len());
+        assert!(parse_activity(&path, &resumed.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fork_skips_parent_replay_across_batches_until_own_thread_marker() {
+        let row = |payload| record("2026-10-06T17:00:05Z", "event_msg", payload);
+        let task = row(json!({"type":"task_started","turn_id":"turn"}));
+        let path = file(&[
+            record(
+                "2026-10-06T17:00:00Z",
+                "session_meta",
+                json!({"id":"child","session_id":"parent","forked_from_id":"parent","cwd":"/project"}),
+            ),
+            meta(),
+            row(json!({"type":"thread_settings_applied","thread_id":"parent"})),
+            task.clone(),
+            row(json!({"type":"thread_settings_applied","thread_id":"child"})),
+            task,
+        ]);
+        let first =
+            parse_activity_bounded(&path, &ActivityCursor::default(), Utc::now(), 4).unwrap();
+        assert!(first.events.is_empty());
+        let next = parse_activity(&path, &first.cursor, Utc::now()).unwrap();
+        assert_eq!(next.events.len(), 1);
+        assert_eq!(next.events[0].session_id, "child");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn large_image_and_tool_output_resume_with_exact_call_duration() {
+        let build = |size| {
+            file(&[
+                meta(),
+                record(
+                    "2026-10-06T17:00:00Z",
+                    "response_item",
+                    json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":"x".repeat(size)}]}),
+                ),
+                record(
+                    "2026-10-06T17:00:01Z",
+                    "response_item",
+                    json!({"type":"custom_tool_call","call_id":"test-call","name":"apply_patch"}),
+                ),
+                record(
+                    "2026-10-06T17:00:04Z",
+                    "response_item",
+                    json!({"type":"custom_tool_call_output","call_id":"test-call","output":"x".repeat(size)}),
+                ),
+                record(
+                    "2026-10-06T17:00:05Z",
+                    "response_item",
+                    json!({"type":"message","role":"assistant","id":"last"}),
+                ),
+            ])
+        };
+        let small = build(8);
+        let large = build(5 * 1024 * 1024);
+        let now = "2026-10-06T17:01:00Z".parse().unwrap();
+        let expected = parse_activity(&small, &ActivityCursor::default(), now).unwrap();
+        assert!(expected
+            .events
+            .iter()
+            .any(|e| e.kind == ActivityKind::ToolEnd));
+        let first = parse_activity_bounded(&large, &ActivityCursor::default(), now, 3).unwrap();
+        let rest = parse_activity(&large, &first.cursor, now).unwrap();
+        let mut events = first.events;
+        events.extend(rest.events);
+        assert_eq!(events, expected.events);
+        assert_eq!(rest.cursor.offset, large.metadata().unwrap().len());
+        assert!(parse_activity(&large, &rest.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        for path in [small, large] {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn oversized_non_compaction_or_malformed_compaction_still_blocks() {
+        let spoof = record(
+            "2026-10-06T17:00:01Z",
+            "response_item",
+            json!({"type": "compacted", "output": "x".repeat(4 * 1024 * 1024)}),
+        );
+        let path = file(&[spoof]);
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), Utc::now())
+                .err()
+                .as_deref(),
+            Some("transcript_record_too_large"),
+        );
+        let malformed = format!(
+            "{{\"type\":\"compacted\",\"payload\":\"{}\"\n",
+            "x".repeat(4 * 1024 * 1024),
+        );
+        std::fs::write(&path, malformed).unwrap();
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), Utc::now())
+                .err()
+                .as_deref(),
+            Some("transcript_record_too_large"),
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn alternate_output_id_measures_only_the_exact_pending_call_once() {
+        let start = record(
+            "2026-10-06T17:00:01Z",
+            "response_item",
+            json!({"type":"function_call","call_id":"call-1","name":"exec"}),
+        );
+        let output = |at, id| {
+            record(
+                at,
+                "response_item",
+                json!({"type":"function_call_output","id":id,"name":"exec","namespace":"functions","output":"SECRET_OUTPUT"}),
+            )
+        };
+        let path = file(&[
+            meta(),
+            start.clone(),
+            output("2026-10-06T17:00:02Z", "unrelated-output"),
+            output("2026-10-06T17:00:04Z", "call-1"),
+            output("2026-10-06T17:00:05Z", "call-1"),
+        ]);
+        let baseline = file(&[
+            meta(),
+            start,
+            record(
+                "2026-10-06T17:00:04Z",
+                "response_item",
+                json!({"type":"function_call_output","call_id":"call-1"}),
+            ),
+        ]);
+        let now = "2026-10-06T17:01:00Z".parse().unwrap();
+        let first = parse_activity_bounded(&path, &ActivityCursor::default(), now, 3).unwrap();
+        assert!(first.events.iter().all(|e| e.kind != ActivityKind::ToolEnd));
+        let mut actual = first.events;
+        let resumed = parse_activity(&path, &first.cursor, now).unwrap();
+        actual.extend(resumed.events);
+        let expected = parse_activity(&baseline, &ActivityCursor::default(), now).unwrap();
+        assert_eq!(actual, expected.events);
+        assert_eq!(actual.iter().filter(|e| e.started_at.is_some()).count(), 1);
+        assert!(parse_activity(&path, &resumed.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn oversized_compacted_records_are_stepped_over_and_others_fail_closed() {
         let huge = "x".repeat(4 * 1024 * 1024 + 16);

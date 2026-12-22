@@ -455,6 +455,7 @@ impl AiActivityParser for ClaudeCodeParser {
                             pending.as_ref().and_then(|tool| tool.project_root.clone())
                         });
                     let entity = resolve_entity(&file_path, project_root.as_deref());
+                    let project_root = edit_root(&entity, project_root);
                     let identity_conflict =
                         pending.as_ref().is_some_and(|tool| tool.identity_conflict);
                     // A conflicting assistant message is evidence that we cannot
@@ -569,6 +570,15 @@ impl AiActivityParser for ClaudeCodeParser {
             warnings,
         })
     }
+}
+
+// Claude may write outside the tool cwd. Never claim that sibling files
+// belong to that cwd, or invent a project for an unmarked scratch path.
+fn edit_root(entity: &Path, cwd: Option<PathBuf>) -> Option<PathBuf> {
+    if entity.is_absolute() && cwd.as_ref().is_some_and(|root| !entity.starts_with(root)) {
+        return crate::project::resolve_project(entity, None).map(|project| project.root);
+    }
+    cwd
 }
 
 fn resolve_entity(raw_path: &str, project_root: Option<&Path>) -> PathBuf {
@@ -701,6 +711,15 @@ mod tests {
             }
         })
         .to_string()
+    }
+
+    #[test]
+    fn sibling_edit_uses_repository_not_tool_cwd() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let entity = root.join("src/ai/claude.rs");
+        let resolved = edit_root(&entity, Some(root.join("tests"))).unwrap();
+        assert!(entity.starts_with(&resolved));
+        assert_eq!(edit_root(&entity, Some(root.clone())), Some(root));
     }
 
     #[test]

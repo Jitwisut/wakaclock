@@ -170,4 +170,23 @@ if ! sed -n '/^{/p' "$CAPTURE" | jq -e --arg root "$EXPECTED_SIBLING_ROOT" --arg
   exit 1
 fi
 
+# One Bash invocation can change cwd. All three phases must keep its native identity.
+mkdir -p "$TMP/check"
+cat > "$TMP/check/tool-boundary-producer.py" <<'PYTHON'
+import json, sys
+print(json.load(sys.stdin)["tool_event_id"])
+PYTHON
+boundary_id() {
+  jq -cn --arg cwd "$2" --arg session "$3" --arg call "$4" \
+    '{cwd:$cwd, session_id:$session, tool_use_id:$call, tool_name:"Bash"}' \
+    | WAKACLOCK_AGENT_COMMON_DIR="$TMP/check" "$ROOT/scripts/$1.sh"
+}
+before="$(boundary_id git-sweep-before "$TMP/repo" s1 first)"
+test -n "$before"
+test "$before" = "$(boundary_id git-sweep-after "$TMP/repo/src" s1 first)"
+test "$before" = "$(boundary_id tool-abort "$TMP/repo/src" s1 first)"
+test "$before" != "$(boundary_id git-sweep-after "$TMP/repo" s2 first)"
+test "$before" != "$(boundary_id git-sweep-after "$TMP/repo" s1 second)"
+test "$(boundary_id git-sweep-before "$TMP/repo" s1 '')" != "$(boundary_id git-sweep-after "$TMP/repo/src" s1 '')"
+
 echo "claude heartbeat ok"

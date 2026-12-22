@@ -91,6 +91,12 @@ struct RawActivityRow {
     actor_confidence: f32,
 }
 
+#[derive(Row, Deserialize)]
+pub(crate) struct TotalsRow {
+    pub heartbeat_count: u64,
+    pub last_heartbeat_at: Option<f64>,
+}
+
 /// How long a pause may be and still count as working time — one timeout per stream.
 ///
 /// WakaTime has a single knob because a WakaTime plugin only emits a heartbeat when a
@@ -463,6 +469,49 @@ impl ActivityTimelineService {
         Ok(intervals)
     }
 
+    /// A nearby segment can start just after midnight but be sent hours later.
+    /// Include its actual start in the sweep, then clip only the finished timeline.
+    /// Raw interval callers such as repair still request their exact evidence window.
+    async fn bridge_inputs(
+        &self,
+        user_id: Uuid,
+        start: f64,
+        end: f64,
+    ) -> Result<Vec<ActivityInterval>> {
+        let context = self.query_context_seconds();
+        self.intervals(
+            user_id,
+            (start - context).max(f64::MIN),
+            (end + context).min(f64::MAX),
+        )
+        .await
+    }
+
+    pub(crate) async fn status_bar_inputs(
+        &self,
+        user_id: Uuid,
+        start: f64,
+        end: f64,
+    ) -> Result<(Vec<ActivityInterval>, TotalsRow, f64)> {
+        let raw = self.bridge_inputs(user_id, start, end).await?;
+        let totals = self
+        .clickhouse
+        .get_client()
+        .query(
+            "SELECT uniqExact(ifNull(heartbeat_id, concat(entity, ':', toString(time)))) AS heartbeat_count,
+                    maxOrNull(time) AS last_heartbeat_at
+             FROM wakaclock.heartbeats_canonical WHERE user_id = ? AND time >= ? AND time < ?",
+        )
+        .bind(user_id)
+        .bind(start)
+        .bind(end)
+        .fetch_one::<TotalsRow>()
+        .await?;
+
+        let sessions = self.ai_session_intervals(user_id, start, end).await?;
+        Ok((raw, totals, union_ranges(&sessions)))
+    }
+
     pub async fn canonical(
         &self,
         user_id: Uuid,
@@ -479,7 +528,7 @@ impl ActivityTimelineService {
     /// Keeping the merge pass here also means every duration surface groups a renamed project
     /// under the same identity as `/projects`.
     pub async fn build_timeline(&self, user_id: Uuid, start: f64, end: f64) -> Result<Timeline> {
-        let mut raw = self.intervals(user_id, start, end).await?;
+        let mut raw = self.bridge_inputs(user_id, start, end).await?;
         // Resolve aliases before the sweep. Bridged seconds inherit the metadata of the
         // earlier interval, so applying a merge only after canonicalization could leave
         // an inferred pause attached to the old project while the measured rows moved to
@@ -820,7 +869,11 @@ pub fn bridge_idle_gaps_with_anchors(
                 continue;
             }
             if previous.end > candidate.start {
-                // `canonicalize` already resolved ownership; never double-count.
+                // An instant inside a measured run cannot take its remaining seconds
+                // or change the source that owns the next gap.
+                if candidate.end == candidate.start {
+                    continue;
+                }
                 previous.end = candidate.start;
             }
             // Keep a reachable anchor as a zero-length ownership cursor. It contributes
@@ -958,7 +1011,11 @@ fn bridge_by_attendance(
                 continue;
             }
             if previous.end > candidate.start {
-                // `canonicalize` already resolved ownership; never double-count.
+                // An instant inside a measured run cannot take its remaining seconds
+                // or change the source that owns the next gap.
+                if candidate.end == candidate.start {
+                    continue;
+                }
                 previous.end = candidate.start;
             }
             // Keep reachable anchors as ownership cursors. The final retain removes a
@@ -2242,6 +2299,29 @@ mod tests {
     }
 
     #[test]
+    fn anchors_inside_measured_time_never_truncate_or_reassign_it() {
+        for bridge in [
+            BridgeConfig::single(900.0),
+            BridgeConfig::split(900.0, 900.0),
+        ] {
+            for at in [0.0, 300.0, 3500.0] {
+                let mut tool = interval("tool", "ai_tool_v1", 0.0, 3600.0);
+                tool.actor_type = ActorType::AiVerified;
+                let raw = [
+                    tool,
+                    anchor("editor", at),
+                    anchor_at("completion", "ai", 3600.0),
+                ];
+                let timeline = Timeline::build(&raw, bridge);
+                assert_eq!(timeline.proven_seconds, 3600.0);
+                assert_eq!(timeline.active_ai_seconds, 3600.0);
+                assert_eq!(total_seconds(&timeline.bridged), 3600.0);
+                assert_eq!(timeline.evidence().agent_seconds, 3600.0);
+            }
+        }
+    }
+
+    #[test]
     fn clipping_does_not_shorten_a_cross_boundary_idle_gap() {
         let raw = vec![anchor("before", -840.0), anchor("after", 840.0)];
 
@@ -2713,6 +2793,39 @@ mod tests {
 mod lifecycle_tests {
     use super::*;
     use crate::repository::heartbeat::HeartbeatRepository;
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse via CLICKHOUSE_TEST_URL"]
+    async fn late_ai_completion_bridges_the_same_midnight_in_daily_and_range_reads() {
+        let ch = crate::test_support::clickhouse_client().await;
+        HeartbeatRepository::new(ch.clone())
+            .migrate()
+            .await
+            .unwrap();
+        let user = Uuid::now_v7();
+        let tool = serde_json::json!([{"segment_id":"tool", "start":86460.0, "end":88200.0, "source":"ai_tool_v1"}]).to_string();
+        ch.get_client().query(
+            "INSERT INTO wakaclock.heartbeats (user_id, entity, entity_type, time, dependencies, is_write, category,
+             editor, operating_system, machine, user_agent, is_ai_generated, created_at,
+             heartbeat_id, revision, activity_segments, active_seconds, actor_type, actor_confidence)
+             VALUES (?, 'a.rs', 'file', 86280, [], 1, 'coding', 'vscode', 'test', 'test', 'test', 0, 86280, 'human', 0, '[]', 0, 'human', 1),
+                    (?, 'a.rs', 'file', 88200, [], 1, 'coding', 'agent', 'test', 'test', 'test', 1, 88200, 'tool', 0, ?, 1740, 'ai_verified', 1)"
+        ).bind(user).bind(user).bind(tool).execute().await.unwrap();
+        let service = ActivityTimelineService::new(ch, BridgeConfig::split(900.0, 900.0));
+        let first = service.build_timeline(user, 0.0, 86400.0).await.unwrap();
+        let second = service
+            .build_timeline(user, 86400.0, 172800.0)
+            .await
+            .unwrap();
+        let both = service.build_timeline(user, 0.0, 172800.0).await.unwrap();
+        assert_eq!(total_seconds(&first.bridged), 120.0);
+        assert_eq!(first.active_ai_seconds, 0.0);
+        assert_eq!(total_seconds(&second.bridged), 1800.0);
+        assert_eq!(
+            total_seconds(&both.bridged),
+            total_seconds(&first.bridged) + total_seconds(&second.bridged)
+        );
+    }
 
     #[tokio::test]
     #[ignore = "requires isolated ClickHouse via CLICKHOUSE_TEST_URL"]

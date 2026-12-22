@@ -7,21 +7,21 @@
           {
             "name": "atoaxis-sweep-before",
             "type": "command",
-            "command": "${pluginRoot}/../git-sweep-before.sh",
-            "timeout": 60000
+            "command": "PYTHONDONTWRITEBYTECODE=1 WAKACLOCK_AGENT_COMMON_DIR=\"${PLUGIN_ROOT}/common\" \"${PLUGIN_ROOT}/git-sweep-before.sh\"",
+            "timeout": 60
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "apply_patch",
+        "matcher": "^apply_patch$",
         "hooks": [
           {
             "name": "atoaxis-heartbeat",
             "type": "command",
-            "command": "${pluginRoot}/../heartbeat-hook.sh",
-            "timeout": 60000
+            "command": "PYTHONDONTWRITEBYTECODE=1 WAKACLOCK_AGENT_COMMON_EMITTER=\"${PLUGIN_ROOT}/common/emit-event.sh\" \"${PLUGIN_ROOT}/heartbeat-hook.sh\"",
+            "timeout": 60
           }
         ]
       },
@@ -31,8 +31,8 @@
           {
             "name": "atoaxis-sweep-after",
             "type": "command",
-            "command": "${pluginRoot}/../git-sweep-after.sh",
-            "timeout": 60000
+            "command": "PYTHONDONTWRITEBYTECODE=1 WAKACLOCK_AGENT_COMMON_DIR=\"${PLUGIN_ROOT}/common\" \"${PLUGIN_ROOT}/git-sweep-after.sh\"",
+            "timeout": 60
           }
         ]
       }
@@ -44,8 +44,8 @@
           {
             "name": "atoaxis-tool-abort",
             "type": "command",
-            "command": "${pluginRoot}/../tool-abort.sh",
-            "timeout": 60000
+            "command": "PYTHONDONTWRITEBYTECODE=1 WAKACLOCK_AGENT_COMMON_DIR=\"${PLUGIN_ROOT}/common\" \"${PLUGIN_ROOT}/tool-abort.sh\"",
+            "timeout": 60
           }
         ]
       }

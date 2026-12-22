@@ -6668,9 +6668,59 @@ async fn run_ai_sync(
                 }
                 if !broker_events.is_empty() {
                     check_deadline()?;
-                    let report =
-                        submit_events_with_optional_handoff(config, api_client, &broker_events)
-                            .await?;
+                    let report = match submit_events_with_optional_handoff(
+                        config,
+                        api_client,
+                        &broker_events,
+                    )
+                    .await
+                    {
+                        Ok(report) => report,
+                        Err(error)
+                            if id == "claude-code"
+                                && matches!(
+                                    error.downcast_ref::<AppError>(),
+                                    Some(AppError::Conflict(_))
+                                ) =>
+                        {
+                            // A stale receipt must not block later edits. Retry only
+                            // this rejected batch, keeping the original per-event duration.
+                            // Acknowledge durable rows individually, never advance
+                            // the file cursor across a conflict or hide the error.
+                            first_delivery_error.get_or_insert(*error.downcast::<AppError>()?);
+                            for event in &broker_events {
+                                check_deadline()?;
+                                match submit_events_with_optional_handoff(
+                                    config,
+                                    api_client,
+                                    std::slice::from_ref(event),
+                                )
+                                .await
+                                {
+                                    Ok(ack) if ack.accepted + ack.duplicate == 1 => {
+                                        let key = scoped_storage_event_id(
+                                            &event.event_id,
+                                            event.session_id.as_deref(),
+                                        );
+                                        state.mark_delivered(&key, &cursor_key)?;
+                                    }
+                                    Ok(_) => {
+                                        return Err(
+                                            "incomplete individual broker acknowledgement".into()
+                                        )
+                                    }
+                                    Err(err)
+                                        if matches!(
+                                            err.downcast_ref::<AppError>(),
+                                            Some(AppError::Conflict(_))
+                                        ) => {}
+                                    Err(err) => return Err(err),
+                                }
+                            }
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if verbose {
                         println!(
                             "  broker accepted {} (duplicates {})",
