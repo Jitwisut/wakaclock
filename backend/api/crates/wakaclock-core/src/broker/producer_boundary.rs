@@ -22,6 +22,13 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AppError> {
             PRIMARY KEY(scope_id,observation_id),
             UNIQUE(scope_id,pair_id,phase)
         );
+        CREATE TABLE IF NOT EXISTS broker_boundary_reviews (
+            scope_id TEXT NOT NULL, pair_id TEXT NOT NULL,
+            disposition TEXT NOT NULL CHECK(disposition IN ('missing_phase','missing_snapshot')),
+            before_hash TEXT, after_hash TEXT, reviewed_at INTEGER NOT NULL,
+            review_ref TEXT NOT NULL,
+            PRIMARY KEY(scope_id,pair_id)
+        );
         CREATE INDEX IF NOT EXISTS broker_tool_pairs_pending
             ON broker_tool_pairs(scope_id,status,attempt_count);",
     )?;
@@ -392,15 +399,48 @@ impl BrokerStore {
                 |r| r.get(0),
             )?)
         };
-        Ok(serde_json::json!({
-            "pending":count("status='pending'")?,
+        // A review is bound to an immutable set of observations, never to an
+        // age cutoff. A late phase, changed hash or new error reopens the case.
+        // Keep all rows eligible for the normal worker and replay paths.
+        let tx = self.conn.unchecked_transaction()?;
+        let mut query = tx.prepare(
+            "SELECT r.disposition, COUNT(*) FROM broker_boundary_reviews r
+             JOIN broker_tool_pairs p USING(scope_id,pair_id)
+             LEFT JOIN broker_tool_boundaries b ON b.scope_id=p.scope_id AND b.pair_id=p.pair_id AND b.phase='before'
+             LEFT JOIN broker_tool_boundaries a ON a.scope_id=p.scope_id AND a.pair_id=p.pair_id AND a.phase='after'
+             WHERE r.scope_id=?1 AND r.before_hash IS b.semantic_hash AND r.after_hash IS a.semantic_hash
+             AND NOT EXISTS (SELECT 1 FROM broker_tool_boundaries x WHERE x.scope_id=p.scope_id AND x.pair_id=p.pair_id AND x.phase NOT IN ('before','after'))
+             AND ((r.disposition='missing_phase' AND p.status='pending' AND p.last_error_code IS NULL
+                   AND (b.semantic_hash IS NULL) != (a.semantic_hash IS NULL))
+               OR (r.disposition='missing_snapshot' AND p.status='unavailable'
+                   AND p.last_error_code='producer_measurement_unavailable'
+                   AND b.semantic_hash IS NOT NULL AND a.semantic_hash IS NOT NULL))
+             GROUP BY r.disposition")?;
+        let mut missing_phase = 0_i64;
+        let mut missing_snapshot = 0_i64;
+        let mut rows = query.query([scope])?;
+        while let Some(row) = rows.next()? {
+            match row.get::<_, String>(0)?.as_str() {
+                "missing_phase" => missing_phase = row.get(1)?,
+                "missing_snapshot" => missing_snapshot = row.get(1)?,
+                _ => (),
+            }
+        }
+        let health = serde_json::json!({
+            "historical_missing_phase":missing_phase,
+            "historical_missing_snapshot":missing_snapshot,
+            "pending":count("status='pending'")? - missing_phase,
             "ready":count("status='pending' AND (SELECT COUNT(*) FROM broker_tool_boundaries b WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id)=2")?,
-            "unavailable":count("status='unavailable'")?,
+            "unavailable":count("status='unavailable'")? - missing_snapshot,
             "retry_pending":count("status='pending' AND last_error_code IS NOT NULL")?,
             "materialized":count("status='materialized'")?,
             "aborted":count("status='aborted'")?,
             "clock_unconfirmed":count("last_error_code='producer_clock_unconfirmed'")?
-        }))
+        });
+        drop(rows);
+        drop(query);
+        tx.commit()?;
+        Ok(health)
     }
 
     /// Replace the workspace snapshots of settled (materialized or aborted) pairs
@@ -438,6 +478,8 @@ impl BrokerStore {
             "UPDATE broker_tool_pairs AS p
              SET status='aborted', last_error_code='stale_pending_aborted'
              WHERE p.status='pending' AND p.batch_json IS NULL
+               AND NOT EXISTS (SELECT 1 FROM broker_boundary_reviews r
+                               WHERE r.scope_id=p.scope_id AND r.pair_id=p.pair_id)
                AND (SELECT COUNT(*) FROM broker_tool_boundaries b
                     WHERE b.scope_id=p.scope_id AND b.pair_id=p.pair_id)=1
                AND EXISTS (SELECT 1 FROM broker_tool_boundaries b
@@ -461,6 +503,8 @@ impl BrokerStore {
                     SELECT b.rowid FROM broker_tool_boundaries b
                     JOIN broker_tool_pairs p ON p.scope_id=b.scope_id AND p.pair_id=b.pair_id
                     WHERE b.payload_pruned=0 AND p.status IN ('materialized','aborted')
+                      AND NOT EXISTS (SELECT 1 FROM broker_boundary_reviews r
+                                      WHERE r.scope_id=b.scope_id AND r.pair_id=b.pair_id)
                       AND CASE WHEN b.received_at IS NOT NULL THEN b.received_at < ?1
                                WHEN json_valid(b.observation_json)
                                THEN json_extract(b.observation_json,'$.observed_at') < ?2
@@ -535,6 +579,50 @@ mod tests {
             unavailable: false,
         }
     }
+    #[test]
+    fn explicit_reviews_keep_evidence_and_reopen_on_new_phase_or_error() {
+        let path =
+            std::env::temp_dir().join(format!("boundary-review-{}.db", uuid::Uuid::new_v4()));
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        for scope in ["a", "b"] {
+            store
+                .accept_tool_boundary(receipt(scope, "one", "before"))
+                .unwrap();
+        }
+        store.conn.execute("INSERT INTO broker_boundary_reviews VALUES('a','pair','missing_phase','semantic',NULL,1,'test')",[]).unwrap();
+        let current = || store.tool_boundary_health("a").unwrap();
+        assert_eq!(current()["historical_missing_phase"], 1);
+        assert_eq!(current()["pending"], 0);
+        assert_eq!(store.tool_boundary_health("b").unwrap()["pending"], 1);
+        store
+            .prune_settled_tool_boundary_payloads(
+                chrono::Utc::now() + chrono::Duration::days(365),
+                1,
+            )
+            .unwrap();
+        assert_eq!(current()["historical_missing_phase"], 1);
+        assert_eq!(store.tool_boundary_health("b").unwrap()["aborted"], 1);
+        let mut end = receipt("a", "end", "after");
+        end.unavailable = true;
+        store.accept_tool_boundary(end).unwrap();
+        assert_eq!(store.tool_boundary_health("a").unwrap()["unavailable"], 1);
+        store.conn.execute("UPDATE broker_boundary_reviews SET disposition='missing_snapshot',after_hash='semantic'",[]).unwrap();
+        let health = store.tool_boundary_health("a").unwrap();
+        assert_eq!(health["unavailable"], 0);
+        assert_eq!(health["historical_missing_snapshot"], 1);
+        assert_eq!(
+            store.conn.query_row("SELECT COUNT(*) FROM broker_tool_boundaries WHERE scope_id='a' AND pair_id='pair'",[],|r|r.get::<_,i64>(0)).unwrap(),
+            2
+        );
+        store
+            .conn
+            .execute("UPDATE broker_boundary_reviews SET after_hash='stale'", [])
+            .unwrap();
+        assert_eq!(store.tool_boundary_health("a").unwrap()["unavailable"], 1);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn ready_selection_is_fair_across_verified_owner_scopes() {
         let path = std::env::temp_dir().join(format!(

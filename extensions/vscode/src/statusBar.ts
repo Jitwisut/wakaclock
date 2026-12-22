@@ -15,7 +15,20 @@ import { SingleFlight } from "./singleFlight";
 import { localTimezone } from "./utils";
 import type { AiDiagnosticsSnapshot } from "./aiDetectionSelfTest";
 
-const STATUS_REFRESH_MS = 15_000;
+/** AI activity the CLI could not collect because no collection ran for over a day
+ * (`capture-gap.json`, passed through by `wakaclock today`). */
+interface CaptureGap {
+  from: string;
+  to: string;
+  sources: number;
+  detected_at: string;
+}
+
+/** The CLI collects activity in one pass about two minutes after it happens
+ * (`on_demand.rs`). One refresh after that pass shows its result. */
+const AFTER_COLLECTION_MS = 150_000;
+/** Returning to the window shows activity recorded elsewhere, at most this often. */
+const FOCUS_REFRESH_MS = 60_000;
 
 function formatLiveDuration(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -116,7 +129,11 @@ function summarizeAdapterCoverage(snapshot: AiDiagnosticsSnapshot): string {
 
 export class StatusBarController implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
-  private interval?: NodeJS.Timeout;
+  private afterCollection?: NodeJS.Timeout;
+  private lastRefreshAt = 0;
+  /** The next refresh also reads AI diagnostics, the most expensive status call. */
+  private diagnosticsDue = true;
+  private reportedGapAt?: string;
   private authFailureReported = false;
   private deliveryFailureReported = false;
   private legacyCliReported = false;
@@ -155,12 +172,14 @@ export class StatusBarController implements vscode.Disposable {
 
   public start(): void {
     this.applyVisibility();
+    // No polling: totals change when activity is recorded, so this controller starts no
+    // CLI process while the window is idle.
     void this.refresh();
-    this.interval = setInterval(() => {
-      // A tick during a slow refresh queues one follow-up instead of spawning
-      // another CLI process.
-      void this.refresh();
-    }, STATUS_REFRESH_MS);
+  }
+
+  /** The window was focused; AI tools may have worked while it was not. */
+  public handleFocus(): void {
+    if (Date.now() - this.lastRefreshAt >= FOCUS_REFRESH_MS) void this.refresh();
   }
 
   /**
@@ -174,7 +193,12 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   public handleHeartbeatSent(): void {
-    void this.refresh();
+    void this.refreshTotals();
+    // Not restarted by later heartbeats: continuous work still gets its update.
+    this.afterCollection ??= setTimeout(() => {
+      this.afterCollection = undefined;
+      void this.refresh();
+    }, AFTER_COLLECTION_MS);
   }
 
   /** Repaint locally accumulated activity without making a network request. */
@@ -204,7 +228,13 @@ export class StatusBarController implements vscode.Disposable {
     }
   }
 
+  /** Totals and AI diagnostics. */
   public async refresh(): Promise<void> {
+    this.diagnosticsDue = true;
+    await this.refreshTotals();
+  }
+
+  private async refreshTotals(): Promise<void> {
     await this.inFlight.run(() => this.refreshOnce());
   }
 
@@ -216,6 +246,7 @@ export class StatusBarController implements vscode.Disposable {
     // Everything read after this point belongs to this scope; a key change
     // while the CLI runs makes the result stale.
     const generation = this.inFlight.current();
+    this.lastRefreshAt = Date.now();
 
     if (this.getApiKey) {
       const key = await this.getApiKey();
@@ -227,7 +258,10 @@ export class StatusBarController implements vscode.Disposable {
 
     // On-demand sync status is local and remains useful while the hosted API is
     // offline. Older embedded CLI adapters may not expose it, so this is additive.
-    await this.refreshAiStatus();
+    if (this.diagnosticsDue) {
+      this.diagnosticsDue = false;
+      await this.refreshAiStatus();
+    }
 
     try {
       const snapshot = await this.cli.getToday(localTimezone());
@@ -262,8 +296,11 @@ export class StatusBarController implements vscode.Disposable {
       const age = snapshot.oldestPendingAt ? (Date.now() - Date.parse(snapshot.oldestPendingAt)) / 1000 : 0;
       const capture = snapshot.capture;
       const captureAge = capture?.checked_at ? (Date.now() - Date.parse(capture.checked_at)) / 1000 : Infinity;
-      let captureState: HealthState = !capture ? "unknown" : captureAge > 300 ? "stale" : capture.parser_errors || capture.status === "parser_failure" ? "critical" : capture.status !== "fresh" || capture.pending || capture.incomplete ? "warning" : "complete";
-      const pipeline = assessPipeline(capture?.pipeline);
+      // An on-demand collector with nothing to do reports "idle": its last clean pass
+      // is judged at the time it ran, not by how long ago that was.
+      const idle = capture?.status === "idle";
+      let captureState: HealthState = !capture ? "unknown" : idle ? (capture.pending || capture.incomplete ? "warning" : "complete") : captureAge > 300 ? "stale" : capture.parser_errors || capture.status === "parser_failure" ? "critical" : capture.status !== "fresh" || capture.pending || capture.incomplete ? "warning" : "complete";
+      const pipeline = assessPipeline(capture?.pipeline, idle ? Date.parse(capture.checked_at!) : undefined);
       if (healthRank[pipeline.state] > healthRank[captureState]) captureState = pipeline.state;
       const deliveryHealth: HealthState = !details ? "unknown" : snapshot.deadLetter || ["auth_401", "payment_402"].includes(details.backlog_error?.kind ?? "") || (backlog > 0 && age > 1800)
         ? "critical" : backlog > 0 && age > 300 ? "warning" : backlog > 0 ? "pending" : "complete";
@@ -280,6 +317,7 @@ export class StatusBarController implements vscode.Disposable {
           void vscode.window.showInformationMessage("AtoAxis capture and delivery recovered.");
         }
       }
+      this.reportGapOnce((capture as { gap?: CaptureGap } | undefined)?.gap);
       this.render(snapshot);
       if (capture?.pipeline) this.item.tooltip = `${this.item.tooltip ?? ""}\n${capture.pipeline.map(stage => `${stage.adapter_id}/${stage.execution_surface} ${stage.stage}: ${stage.status}; pending ${stage.pending ?? "unknown"}${stage.error_code ? ` (${stage.error_code})` : ""}`).join("\n")}`;
       if (journal) this.item.tooltip = `${this.item.tooltip ?? ""}\nEditor journal: ${journal.status}; history ${journal.historicalIncomplete ? "incomplete" : "unconfirmed"}; pending ${journal.pending}; dead letter ${journal.deadLetter ?? 0}${journal.errorCode ? ` (${journal.errorCode})` : ""}`;
@@ -310,7 +348,7 @@ export class StatusBarController implements vscode.Disposable {
       // A rejected key and an unreachable server both surfaced as the same neutral
       // "AtoAxis" label, so a key revoked or regenerated after setup looked like a
       // transient blip while every heartbeat silently went unrecorded. This refresh
-      // already makes an authenticated request every minute, so it is the one place
+      // already makes an authenticated request, so it is the one place
       // that notices — it just has to say what it found.
       if (isAuthFailure(error)) {
         this.item.text = "$(warning) AtoAxis: key rejected";
@@ -430,6 +468,17 @@ export class StatusBarController implements vscode.Disposable {
       (brokerError ? `\nAI sync last error: ${brokerError}` : "");
   }
 
+  /** Sessions that ran while nothing collected for over a day lose their older part. */
+  private reportGapOnce(gap: CaptureGap | undefined): void {
+    if (!gap || this.reportedGapAt === gap.detected_at) return;
+    this.reportedGapAt = gap.detected_at;
+    const day = (at: string) => new Date(at).toLocaleString();
+    void vscode.window.showWarningMessage(
+      `AtoAxis did not collect AI activity from ${gap.sources} session(s) between ${day(gap.from)} and ${day(gap.to)}, because nothing ran for over a day. ` +
+        "Recover a day with: wakaclock capture run --date YYYY-MM-DD"
+    );
+  }
+
   private async refreshAiStatus(): Promise<void> {
     if (this.cli.getAiDiagnosticsSnapshot) {
       try {
@@ -454,8 +503,8 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   /**
-   * Notify on the transition into the failed state only. The refresh runs every
-   * minute, and a popup per tick would train the user to dismiss it on sight.
+   * Notify on the transition into the failed state only. The refresh runs after
+   * every heartbeat, and a popup per refresh would train the user to dismiss it on sight.
    */
   private reportAuthFailureOnce(): void {
     if (this.authFailureReported) {
@@ -484,10 +533,8 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   public dispose(): void {
-    if (this.interval) {
-      clearInterval(this.interval);
-      this.interval = undefined;
-    }
+    clearTimeout(this.afterCollection);
+    this.afterCollection = undefined;
     // Anything still running resolves into a disposed controller; its result is
     // dropped rather than repainting an item that is going away.
     this.inFlight.dispose();

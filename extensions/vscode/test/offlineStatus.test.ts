@@ -417,9 +417,9 @@ describe("offline status contract", () => {
     expect(item.text).not.toContain("9m");
   });
 
-  // OFF-07 with the fake clock: a hung request must not let the 15s poll stack
-  // one CLI process per tick.
-  it("status_bar_polling_does_not_stack_while_a_refresh_is_in_flight", async () => {
+  // OFF-07 with the fake clock: a hung request must not let later heartbeats stack
+  // one CLI process each.
+  it("status_bar_refreshes_do_not_stack_while_a_refresh_is_in_flight", async () => {
     vi.useFakeTimers();
     const pending = deferred<StatusBarSnapshot>();
     const getToday = vi.fn().mockImplementation(() => pending.promise);
@@ -428,6 +428,7 @@ describe("offline status contract", () => {
     try {
       controller.start();
       for (let tick = 0; tick < 4; tick += 1) {
+        controller.handleHeartbeatSent();
         await vi.advanceTimersByTimeAsync(15_000);
       }
 
@@ -436,5 +437,63 @@ describe("offline status contract", () => {
       pending.resolve({ humanReadable: "0s", totalSeconds: 0, heartbeatCount: 0 });
       controller.dispose();
     }
+  });
+
+  it("an_idle_window_starts_no_cli_process", async () => {
+    vi.useFakeTimers();
+    const snapshot = { humanReadable: "5m", totalSeconds: 300, heartbeatCount: 1 };
+    const getToday = vi.fn().mockResolvedValue(snapshot);
+    const getAiDiagnosticsSnapshot = vi.fn().mockRejectedValue(new Error("not needed here"));
+    const controller = new StatusBarController(createConfig, { getToday, getAiDiagnosticsSnapshot }, logger);
+    try {
+      controller.start();
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(getToday).toHaveBeenCalledTimes(1);
+      expect(getAiDiagnosticsSnapshot).toHaveBeenCalledTimes(1);
+
+      // Heartbeats refresh the total; one later refresh shows the collected AI activity.
+      for (let sent = 0; sent < 4; sent += 1) {
+        controller.handleHeartbeatSent();
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(getToday).toHaveBeenCalledTimes(5);
+      expect(getAiDiagnosticsSnapshot).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(getToday).toHaveBeenCalledTimes(6);
+      expect(getAiDiagnosticsSnapshot).toHaveBeenCalledTimes(2);
+
+      controller.handleFocus();
+      controller.handleFocus();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(getToday).toHaveBeenCalledTimes(7);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("an_idle_collector_is_not_reported_as_incomplete_but_a_gap_is", async () => {
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const capture = {
+      status: "idle", checked_at: hourAgo, last_scan_success_at: hourAgo, pending: 0, parser_errors: 0, incomplete: false,
+      pipeline: [{ adapter_id: "all", execution_surface: "unknown", stage: "parser", status: "observed", pending: 0,
+        failure_count: 0, last_observed_at: hourAgo, oldest_pending_at: null, error_code: null, version: "1" }],
+    };
+    const snapshot: Record<string, unknown> = { humanReadable: "5m", totalSeconds: 300, heartbeatCount: 1, deliveryDetails: {}, capture };
+    const getToday = vi.fn().mockImplementation(async () => snapshot);
+    const controller = new StatusBarController(createConfig, { getToday }, logger);
+    await controller.refresh();
+    expect(showWarningMessage).not.toHaveBeenCalled();
+
+    snapshot.capture = { ...capture, gap: { from: hourAgo, to: hourAgo, sources: 2, detected_at: hourAgo } };
+    await controller.refresh();
+    await controller.refresh();
+    expect(showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(String(showWarningMessage.mock.calls[0][0])).toContain("2 session(s)");
+
+    // The same old snapshot without the idle verdict means collection stopped.
+    snapshot.capture = { ...capture, status: "stale", incomplete: true };
+    await controller.refresh();
+    expect(showWarningMessage).toHaveBeenCalledTimes(2);
+    controller.dispose();
   });
 });

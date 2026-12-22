@@ -191,6 +191,8 @@ impl ActivityCursor {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActivityContext {
+    #[serde(default)]
+    awaiting_fork: bool,
     session: String,
     root: PathBuf,
     surface: String,
@@ -253,6 +255,9 @@ struct PendingTool {
     started: DateTime<Utc>,
     completed: Option<DateTime<Utc>>,
     tool: String,
+    // Legacy cursors do not prove the wrapper kind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wait_agent_function: bool,
     native_seen: bool,
     fallback_emitted: bool,
 }
@@ -359,14 +364,56 @@ pub fn parse_activity(
 ) -> Result<ActivityBatch, String> {
     parse_activity_bounded(path, previous, now, 2000)
 }
-/// Outer `type` of a JSONL record from its leading bytes. Codex writes
-/// `{"timestamp":…,"ordinal":…,"type":"…","payload":…}`, so the first `"type"`
-/// key before `"payload"` is the record's own type, never a nested one.
-fn oversized_record_type(head: &str) -> Option<&str> {
-    let before_payload = head.split("\"payload\"").next()?;
-    let rest = before_payload.split_once("\"type\":\"")?.1;
-    rest.split_once('"').map(|(kind, _)| kind)
+#[derive(Deserialize)]
+struct CodexCompaction {
+    #[serde(rename = "type")]
+    _kind: CodexCompactionKind,
+    #[serde(rename = "payload")]
+    _payload: serde::de::IgnoredAny,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CodexCompactionKind {
+    Compacted,
+}
+
+// Stream past image bytes, arguments and tool output. Keep the same IDs and
+// timestamps as the small-record path so a large result still closes its call.
+#[derive(Deserialize, Serialize)]
+struct LargeResponse {
+    #[serde(rename = "type")]
+    kind: ResponseKind,
+    timestamp: DateTime<Utc>,
+    payload: ResponseMetadata,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ResponseKind {
+    ResponseItem,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ResponseMetadata {
+    #[serde(rename = "type")]
+    kind: LargeItemKind,
+    role: Option<String>,
+    id: Option<String>,
+    call_id: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LargeItemKind {
+    Message,
+    FunctionCall,
+    CustomToolCall,
+    FunctionCallOutput,
+    CustomToolCallOutput,
+}
+
 fn parse_activity_bounded(
     path: &Path,
     previous: &ActivityCursor,
@@ -403,19 +450,26 @@ fn parse_activity_bounded(
         else {
             break;
         };
-        if line.too_large {
-            // Codex writes context compaction as one `compacted` record that can
-            // exceed the cap; it carries no tool or turn timing, so step past it
-            // instead of pinning the cursor on it forever. Any other oversized
-            // record still fails closed.
-            if oversized_record_type(&line.head) == Some("compacted") {
+        let r: Value = if line.too_large {
+            if let Some(metadata) = reader
+                .decode_oversized::<LargeResponse>(&line)
+                .map_err(|_| "transcript_read_failed")?
+            {
+                serde_json::to_value(metadata).map_err(|_| "transcript_invalid_json")?
+            } else if reader
+                .decode_oversized::<CodexCompaction>(&line)
+                .map_err(|_| "transcript_read_failed")?
+                .is_some()
+            {
                 cursor.offset = line.offset_after;
                 records += 1;
                 continue;
+            } else {
+                return Err("transcript_record_too_large".into());
             }
-            return Err("transcript_record_too_large".into());
-        }
-        let r: Value = serde_json::from_str(&line.text).map_err(|_| "transcript_invalid_json")?;
+        } else {
+            serde_json::from_str(&line.text).map_err(|_| "transcript_invalid_json")?
+        };
         cursor.offset = line.offset_after;
         records += 1;
         let p = &r["payload"];
@@ -423,15 +477,38 @@ fn parse_activity_bounded(
         let Some(at) = instant(&r["timestamp"]) else {
             continue;
         };
+        // A fork starts with its own metadata followed by a replay of the
+        // parent transcript. Its session_id can still name the parent. Only
+        // the matching thread settings mark the start of child activity.
+        if c.awaiting_fork {
+            if r["type"] == "event_msg"
+                && p["type"] == "thread_settings_applied"
+                && p["thread_id"].as_str() == Some(c.session.as_str())
+            {
+                c.awaiting_fork = false;
+            }
+            continue;
+        }
         let inspect = cursor.capture_since.is_none_or(|since| at >= since)
             && cursor.capture_until.is_none_or(|until| at < until);
         match r["type"].as_str().unwrap_or("") {
             "session_meta" => {
-                c.session = p["session_id"]
-                    .as_str()
-                    .or(p["id"].as_str())
-                    .unwrap_or("")
-                    .into();
+                let fork = p["forked_from_id"].as_str().filter(|id| !id.is_empty());
+                if let Some(child) = p["id"].as_str().filter(|id| {
+                    !id.is_empty()
+                        && fork.is_some()
+                        && Some(*id) != fork
+                        && p["session_id"].as_str() == fork
+                }) {
+                    c.session = child.to_owned();
+                    c.awaiting_fork = true;
+                } else {
+                    c.session = p["session_id"]
+                        .as_str()
+                        .or(p["id"].as_str())
+                        .unwrap_or("")
+                        .into();
+                }
                 if let Some(root) = p["cwd"].as_str() {
                     c.root = PathBuf::from(root);
                 }
@@ -481,9 +558,25 @@ fn parse_activity_bounded(
                     c.remember_turn_end(&turn, at);
                 }
                 "item_completed" => {
-                    c.native_stream = true;
                     let item = &p["item"];
                     let typ = item["type"].as_str().unwrap_or("");
+                    // Codex also reports a completed wait_agent wrapper as a
+                    // collaboration item. Its function_call_output owns the end.
+                    // Do not create a second interval or mark the wrapper native.
+                    if typ == "CollabAgentToolCall"
+                        && item["tool"] == "wait"
+                        && item["status"] == "completed"
+                        && item["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .and_then(|id| c.calls.get(id))
+                            .is_some_and(|call| {
+                                call.wait_agent_function && call.completed.is_none()
+                            })
+                    {
+                        continue;
+                    }
+                    c.native_stream = true;
                     // Unknown native variants must not silently look like a complete scan.
                     // Returning an opaque code leaves this batch's durable cursor unchanged.
                     if inspect
@@ -680,6 +773,8 @@ fn parse_activity_bounded(
                             PendingTool {
                                 started: at,
                                 completed: None,
+                                wait_agent_function: p["type"] == "function_call"
+                                    && tool == "wait_agent",
                                 tool: tool.clone(),
                                 native_seen: false,
                                 fallback_emitted: false,
@@ -709,9 +804,14 @@ fn parse_activity_bounded(
                     if inspect && call_id.is_none() && p["id"].as_str().is_none_or(str::is_empty) {
                         return Err("activity_operation_id_missing".into());
                     }
-                    if let Some(id) = call_id {
+                    // A matching item ID can close a pending call exactly once.
+                    if let Some(id) =
+                        call_id.or_else(|| p["id"].as_str().filter(|id| !id.is_empty()))
+                    {
                         if let Some(call) = c.calls.get_mut(id) {
-                            call.completed = Some(at);
+                            if call.completed.is_none() && at >= call.started {
+                                call.completed = Some(at);
+                            }
                         }
                     }
                 }
@@ -891,7 +991,19 @@ pub fn parse_shared_activity_bounded(
             break;
         };
         let parsed = if line.too_large {
-            Err("activity_record_too_large".to_string())
+            // Request blobs can exceed the limit but never carry activity. Only a
+            // complete record with a known metadata type is stepped over.
+            let skip = adapter == "claude-code"
+                && !metadata_contract
+                && reader
+                    .decode_oversized::<LargeClaudeRecord>(&line)
+                    .map_err(|_| "transcript_read_failure")?
+                    .is_some_and(|record| CLAUDE_METADATA_TYPES.contains(&record.kind.as_str()));
+            if skip {
+                Ok(Vec::new())
+            } else {
+                Err("activity_record_too_large".to_string())
+            }
         } else {
             serde_json::from_str::<Value>(&line.text)
                 .map_err(|_| "activity_invalid_json".to_string())
@@ -958,42 +1070,51 @@ pub fn parse_shared_activity_bounded(
         blocked,
     ))
 }
+const CLAUDE_METADATA_TYPES: &[&str] = &[
+    "system",
+    "summary",
+    "progress",
+    "file-history-snapshot",
+    "file-history-delta",
+    "queue-operation",
+    "last-prompt",
+    "custom-title",
+    "ai-title",
+    "agent-name",
+    "attachment",
+    "atis-latch",
+    "api-request",
+    "api-request-blob",
+    "api-request-shape",
+    "api-request-route",
+    "data-flow-records",
+    "data-flow-incomplete",
+    "relocated",
+    "mode",
+    "permission-mode",
+    "pr-link",
+    "frame-link",
+    "bridge-session",
+    "tools-used",
+    "cost-state",
+    "artifact-autoreact-ledger",
+    "artifact-comment-monitor",
+    "derived-from",
+    "session-owner",
+    "denial-counts",
+    // Announces a tool call; the assistant record's `tool_use` block is the marker.
+    "call-started",
+];
+
+/// The top-level type of a record too large to hold in memory.
+#[derive(Deserialize)]
+struct LargeClaudeRecord {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 fn is_claude_non_activity_metadata(kind: &str, record: &Value) -> bool {
-    if [
-        "system",
-        "summary",
-        "progress",
-        "file-history-snapshot",
-        "file-history-delta",
-        "queue-operation",
-        "last-prompt",
-        "custom-title",
-        "ai-title",
-        "agent-name",
-        "attachment",
-        "atis-latch",
-        "api-request",
-        "api-request-blob",
-        "api-request-shape",
-        "api-request-route",
-        "data-flow-records",
-        "data-flow-incomplete",
-        "relocated",
-        "mode",
-        "permission-mode",
-        "pr-link",
-        "frame-link",
-        "bridge-session",
-        "tools-used",
-        "cost-state",
-        "artifact-autoreact-ledger",
-        "artifact-comment-monitor",
-        "derived-from",
-        "session-owner",
-        "denial-counts",
-    ]
-    .contains(&kind)
-    {
+    if CLAUDE_METADATA_TYPES.contains(&kind) {
         return true;
     }
     // Skip future Claude Code session-metadata envelopes that carry a
@@ -1481,6 +1602,11 @@ mod shared_tests {
         assert!(error.is_some());
         std::fs::remove_file(path).unwrap();
     }
+}
+
+/// Only this evidence conflict is source-local. Storage failures remain fatal.
+pub fn is_activity_revision_conflict(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::InvalidParameterName(code) if code == "activity_revision_conflict")
 }
 
 pub struct ActivityStore {
@@ -2031,6 +2157,188 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn oversized_compaction_preserves_activity_and_cursor_without_adding_time() {
+        let compaction = record(
+            "2026-10-06T17:00:01Z",
+            "compacted",
+            json!({"replacement_history": ["x".repeat(4 * 1024 * 1024)]}),
+        );
+        let after = native(
+            "2026-10-06T17:00:05Z",
+            "after-compaction",
+            1791306002000,
+            1791306005000,
+            "CommandExecution",
+        );
+        let baseline = file(&[meta(), after.clone()]);
+        let path = file(&[meta(), compaction, after]);
+        let now = Utc::now();
+        let expected = parse_activity(&baseline, &ActivityCursor::default(), now).unwrap();
+        let first = parse_activity_bounded(&path, &ActivityCursor::default(), now, 2).unwrap();
+        assert_eq!(first.records, 2);
+        assert!(first.events.is_empty());
+        let resumed = parse_activity(&path, &first.cursor, now).unwrap();
+        assert_eq!(resumed.events, expected.events);
+        assert_eq!(resumed.cursor.offset, path.metadata().unwrap().len());
+        assert!(parse_activity(&path, &resumed.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fork_skips_parent_replay_across_batches_until_own_thread_marker() {
+        let row = |payload| record("2026-10-06T17:00:05Z", "event_msg", payload);
+        let task = row(json!({"type":"task_started","turn_id":"turn"}));
+        let path = file(&[
+            record(
+                "2026-10-06T17:00:00Z",
+                "session_meta",
+                json!({"id":"child","session_id":"parent","forked_from_id":"parent","cwd":"/project"}),
+            ),
+            meta(),
+            row(json!({"type":"thread_settings_applied","thread_id":"parent"})),
+            task.clone(),
+            row(json!({"type":"thread_settings_applied","thread_id":"child"})),
+            task,
+        ]);
+        let first =
+            parse_activity_bounded(&path, &ActivityCursor::default(), Utc::now(), 4).unwrap();
+        assert!(first.events.is_empty());
+        let next = parse_activity(&path, &first.cursor, Utc::now()).unwrap();
+        assert_eq!(next.events.len(), 1);
+        assert_eq!(next.events[0].session_id, "child");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn large_image_and_tool_output_resume_with_exact_call_duration() {
+        let build = |size| {
+            file(&[
+                meta(),
+                record(
+                    "2026-10-06T17:00:00Z",
+                    "response_item",
+                    json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":"x".repeat(size)}]}),
+                ),
+                record(
+                    "2026-10-06T17:00:01Z",
+                    "response_item",
+                    json!({"type":"custom_tool_call","call_id":"test-call","name":"apply_patch"}),
+                ),
+                record(
+                    "2026-10-06T17:00:04Z",
+                    "response_item",
+                    json!({"type":"custom_tool_call_output","call_id":"test-call","output":"x".repeat(size)}),
+                ),
+                record(
+                    "2026-10-06T17:00:05Z",
+                    "response_item",
+                    json!({"type":"message","role":"assistant","id":"last"}),
+                ),
+            ])
+        };
+        let small = build(8);
+        let large = build(5 * 1024 * 1024);
+        let now = "2026-10-06T17:01:00Z".parse().unwrap();
+        let expected = parse_activity(&small, &ActivityCursor::default(), now).unwrap();
+        assert!(expected
+            .events
+            .iter()
+            .any(|e| e.kind == ActivityKind::ToolEnd));
+        let first = parse_activity_bounded(&large, &ActivityCursor::default(), now, 3).unwrap();
+        let rest = parse_activity(&large, &first.cursor, now).unwrap();
+        let mut events = first.events;
+        events.extend(rest.events);
+        assert_eq!(events, expected.events);
+        assert_eq!(rest.cursor.offset, large.metadata().unwrap().len());
+        assert!(parse_activity(&large, &rest.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        for path in [small, large] {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn oversized_non_compaction_or_malformed_compaction_still_blocks() {
+        let spoof = record(
+            "2026-10-06T17:00:01Z",
+            "response_item",
+            json!({"type": "compacted", "output": "x".repeat(4 * 1024 * 1024)}),
+        );
+        let path = file(&[spoof]);
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), Utc::now())
+                .err()
+                .as_deref(),
+            Some("transcript_record_too_large"),
+        );
+        let malformed = format!(
+            "{{\"type\":\"compacted\",\"payload\":\"{}\"\n",
+            "x".repeat(4 * 1024 * 1024),
+        );
+        std::fs::write(&path, malformed).unwrap();
+        assert_eq!(
+            parse_activity(&path, &ActivityCursor::default(), Utc::now())
+                .err()
+                .as_deref(),
+            Some("transcript_record_too_large"),
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn alternate_output_id_measures_only_the_exact_pending_call_once() {
+        let start = record(
+            "2026-10-06T17:00:01Z",
+            "response_item",
+            json!({"type":"function_call","call_id":"call-1","name":"exec"}),
+        );
+        let output = |at, id| {
+            record(
+                at,
+                "response_item",
+                json!({"type":"function_call_output","id":id,"name":"exec","namespace":"functions","output":"SECRET_OUTPUT"}),
+            )
+        };
+        let path = file(&[
+            meta(),
+            start.clone(),
+            output("2026-10-06T17:00:02Z", "unrelated-output"),
+            output("2026-10-06T17:00:04Z", "call-1"),
+            output("2026-10-06T17:00:05Z", "call-1"),
+        ]);
+        let baseline = file(&[
+            meta(),
+            start,
+            record(
+                "2026-10-06T17:00:04Z",
+                "response_item",
+                json!({"type":"function_call_output","call_id":"call-1"}),
+            ),
+        ]);
+        let now = "2026-10-06T17:01:00Z".parse().unwrap();
+        let first = parse_activity_bounded(&path, &ActivityCursor::default(), now, 3).unwrap();
+        assert!(first.events.iter().all(|e| e.kind != ActivityKind::ToolEnd));
+        let mut actual = first.events;
+        let resumed = parse_activity(&path, &first.cursor, now).unwrap();
+        actual.extend(resumed.events);
+        let expected = parse_activity(&baseline, &ActivityCursor::default(), now).unwrap();
+        assert_eq!(actual, expected.events);
+        assert_eq!(actual.iter().filter(|e| e.started_at.is_some()).count(), 1);
+        assert!(parse_activity(&path, &resumed.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn oversized_compacted_records_are_stepped_over_and_others_fail_closed() {
         let huge = "x".repeat(4 * 1024 * 1024 + 16);
         let compacted = format!(
@@ -2099,6 +2407,130 @@ mod tests {
         );
         std::fs::remove_file(path).unwrap();
     }
+
+    fn collab_wait_item(id: &str, tool: &str, status: &str) -> Value {
+        let completed_at = "2026-10-06T18:00:02Z";
+        record(
+            completed_at,
+            "event_msg",
+            json!({
+                "type": "item_completed",
+                "started_at_ms": ms("2026-10-06T18:00:01Z"),
+                "completed_at_ms": ms(completed_at),
+                "item": {"type": "CollabAgentToolCall", "id": id, "tool": tool, "status": status}
+            }),
+        )
+    }
+
+    #[test]
+    fn codex_collab_wait_leaves_wrapper_activity_unchanged_across_restart() {
+        let started_at = "2026-10-06T18:00:01Z";
+        let output_at = "2026-10-06T18:00:03Z";
+        let wrapper = record(
+            started_at,
+            "response_item",
+            json!({"type":"function_call","call_id":"call-wait","name":"wait_agent"}),
+        );
+        let native = collab_wait_item("call-wait", "wait", "completed");
+        let output = record(
+            output_at,
+            "response_item",
+            json!({"type":"function_call_output","call_id":"call-wait"}),
+        );
+        let later = record(
+            "2026-10-06T18:00:04Z",
+            "response_item",
+            json!({"type":"message","role":"assistant","id":"later-message"}),
+        );
+        let after_native = format!("{}\n{wrapper}\n{native}\n", meta()).len() as u64;
+        let path = file(&[
+            meta(),
+            wrapper.clone(),
+            native,
+            output.clone(),
+            later.clone(),
+        ]);
+        let baseline = file(&[meta(), wrapper, output, later]);
+        let now = instant(&json!("2026-10-06T18:00:40Z")).unwrap();
+
+        let opened = parse_activity_bounded(&path, &ActivityCursor::default(), now, 2).unwrap();
+        assert_eq!(opened.records, 2);
+        let cursor = serde_json::from_slice(&serde_json::to_vec(&opened.cursor).unwrap()).unwrap();
+        let skipped = parse_activity_bounded(&path, &cursor, now, 1).unwrap();
+        assert_eq!(skipped.records, 1);
+        assert_eq!(skipped.cursor.offset, after_native);
+        assert!(skipped.events.is_empty());
+        let resumed = parse_activity(&path, &skipped.cursor, now).unwrap();
+        assert_eq!(resumed.records, 2);
+        assert_eq!(resumed.cursor.offset, path.metadata().unwrap().len());
+
+        let expected = parse_activity(&baseline, &ActivityCursor::default(), now).unwrap();
+        let mut events = opened.events;
+        events.extend(resumed.events);
+        assert_eq!(events, expected.events);
+        assert_eq!(events.len(), 3);
+        let end = events
+            .iter()
+            .find(|event| event.kind == ActivityKind::ToolEnd)
+            .unwrap();
+        assert_eq!(end.tool.as_deref(), Some("wait_agent"));
+        assert_eq!(end.started_at, instant(&json!(started_at)));
+        assert_eq!(Some(end.occurred_at), instant(&json!(output_at)));
+        assert!(parse_activity(&path, &resumed.cursor, now)
+            .unwrap()
+            .events
+            .is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn codex_collab_wait_requires_an_exact_open_wrapper() {
+        let now = instant(&json!("2026-10-06T18:00:40Z")).unwrap();
+        let wrapper = |kind, name| {
+            record(
+                "2026-10-06T18:00:00Z",
+                "response_item",
+                json!({"type":kind,"call_id":"call-wait","name":name}),
+            )
+        };
+        let wait_wrapper = || wrapper("function_call", "wait_agent");
+        let completed_wait = || collab_wait_item("call-wait", "wait", "completed");
+        let output = record(
+            "2026-10-06T18:00:01Z",
+            "response_item",
+            json!({"type":"function_call_output","call_id":"call-wait"}),
+        );
+        for mut rows in [
+            vec![
+                wait_wrapper(),
+                collab_wait_item("wrong-id", "wait", "completed"),
+            ],
+            vec![
+                wait_wrapper(),
+                collab_wait_item("call-wait", "spawn", "completed"),
+            ],
+            vec![
+                wait_wrapper(),
+                collab_wait_item("call-wait", "wait", "failed"),
+            ],
+            vec![wrapper("function_call", "another_tool"), completed_wait()],
+            vec![wrapper("custom_tool_call", "wait_agent"), completed_wait()],
+            vec![wait_wrapper(), output, completed_wait()],
+            vec![completed_wait()],
+        ] {
+            rows.insert(0, meta());
+            let path = file(&rows);
+            assert_eq!(
+                parse_activity(&path, &ActivityCursor::default(), now)
+                    .err()
+                    .as_deref(),
+                Some("unsupported_native_item"),
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
     #[test]
     fn wrapper_fallback_is_revised_when_native_arrives_late() {
         use std::io::Write;
@@ -2604,12 +3036,20 @@ mod tests {
             "derived-from",
             "session-owner",
             "denial-counts",
+            "call-started",
         ] {
             let events =
                 claude_activity_record(&json!({"type": kind, "sessionId": "s1"}), &mut ctx, "cli")
                     .unwrap();
             assert!(events.is_empty(), "expected no activity for {kind}");
         }
+        // The shape Claude Code writes: it names the call but must neither add a second
+        // marker for it nor block the records after it.
+        let started = json!({"type":"call-started","sessionId":"s1","toolUseId":"toolu_1",
+            "name":"Bash","input":{"command":"SENSITIVE"},"promptUuid":"p","lastRowUuid":"r",
+            "timestamp":"2026-12-08T10:00:00Z"});
+        let skipped = claude_activity_record(&started, &mut ctx, "cli").unwrap();
+        assert!(skipped.is_empty());
         let assistant = claude_activity_record(
             &json!({
                 "type": "assistant",
@@ -2647,6 +3087,132 @@ mod tests {
             let err = claude_activity_record(&bad, &mut ctx, "cli").unwrap_err();
             assert_eq!(err, "activity_unknown_schema", "expected failure for {bad}");
         }
+    }
+
+    #[test]
+    fn oversized_claude_metadata_advances_only_after_a_complete_line() {
+        use std::io::Write;
+
+        let now = Utc::now();
+        let initial = ActivityCursor::default();
+        let assistant = json!({
+            "type": "assistant",
+            "sessionId": "s1",
+            "cwd": "/repo",
+            "timestamp": now,
+            "message": {
+                "id": "msg-1",
+                "stop_reason": "end_turn",
+                "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read"}]
+            }
+        });
+        let baseline = file(std::slice::from_ref(&assistant));
+        let path = file(&[]);
+        let large = "x".repeat(2 * 1024 * 1024);
+        let metadata =
+            format!(r#"{{"type":"api-request-blob","sessionId":"s1","body":"{large}"}}"#);
+        std::fs::write(&path, &metadata).unwrap();
+
+        let (partial, blocked) =
+            parse_shared_activity_bounded("claude-code", "cli", false, &path, &initial, now, 1)
+                .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(partial.records, 0);
+        assert_eq!(partial.cursor.offset, 0);
+        assert!(partial.events.is_empty());
+        let mut transcript = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(transcript, "\n{assistant}").unwrap();
+
+        let (skipped, blocked) = parse_shared_activity_bounded(
+            "claude-code",
+            "cli",
+            false,
+            &path,
+            &partial.cursor,
+            now,
+            1,
+        )
+        .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(skipped.records, 1);
+        assert_eq!(skipped.cursor.offset, metadata.len() as u64 + 1);
+        assert!(skipped.events.is_empty());
+        assert!(skipped.contracts.is_empty());
+
+        let (expected, blocked) =
+            parse_shared_activity("claude-code", "cli", false, &baseline, &initial, now).unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(expected.events.len(), 2);
+        let (resumed, blocked) =
+            parse_shared_activity("claude-code", "cli", false, &path, &skipped.cursor, now)
+                .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(resumed.records, 1);
+        assert_eq!(resumed.events, expected.events);
+        assert_eq!(resumed.contracts, expected.contracts);
+        assert_eq!(resumed.cursor.offset, path.metadata().unwrap().len());
+
+        let (eof, blocked) =
+            parse_shared_activity("claude-code", "cli", false, &path, &resumed.cursor, now)
+                .unwrap();
+        assert!(blocked.is_none());
+        assert_eq!(eof.records, 0);
+        assert!(eof.events.is_empty());
+        std::fs::remove_file(baseline).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn oversized_claude_skip_requires_the_native_source_and_a_known_type() {
+        let path = file(&[]);
+        let large = "x".repeat(2 * 1024 * 1024);
+        let now = Utc::now();
+        let initial = ActivityCursor::default();
+        for (adapter, metadata_contract, prefix) in [
+            ("claude-code", false, r#"{"type":"assistant","body":"#),
+            // Known type, but not valid JSON.
+            (
+                "claude-code",
+                false,
+                r#"{"type":"api-request-blob","broken":,"body":"#,
+            ),
+            ("claude-code", false, r#"{"type":"user","body":"#),
+            (
+                "claude-code",
+                false,
+                r#"{"type":"rate-limit-state","sessionId":"s1","body":"#,
+            ),
+            (
+                "claude-code",
+                false,
+                r#"{"type":"api-request-blob-extra","body":"#,
+            ),
+            (
+                "claude-code",
+                false,
+                r#"{"payload":{"type":"api-request-blob"},"body":"#,
+            ),
+            ("claude-code", true, r#"{"type":"api-request-blob","body":"#),
+            (
+                "antigravity",
+                false,
+                r#"{"type":"api-request-blob","body":"#,
+            ),
+        ] {
+            std::fs::write(&path, format!("{prefix}\"{large}\"}}\n")).unwrap();
+            let (batch, blocked) =
+                parse_shared_activity(adapter, "cli", metadata_contract, &path, &initial, now)
+                    .unwrap();
+            assert_eq!(blocked.as_deref(), Some("activity_record_too_large"));
+            assert_eq!(batch.records, 0);
+            assert_eq!(batch.cursor.offset, 0);
+            assert!(batch.events.is_empty());
+            assert!(batch.contracts.is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

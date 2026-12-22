@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::{fs, io::Write, path::PathBuf, process::Command, time::Duration};
 use wakaclock_core::{api_client::ApiClient, config::Config, queue::Queue};
 const LABEL: &str = "com.atoaxis.wakaclock.delivery";
+pub(crate) const ALREADY_RUNNING: &str = "delivery worker already running";
 fn directory() -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(dirs::home_dir()
         .ok_or("home directory unavailable")?
@@ -54,11 +55,10 @@ pub async fn run(once: bool) -> Result<Value, Box<dyn std::error::Error>> {
         .create(true)
         .truncate(false)
         .open(dir.join("delivery.lock"))?;
-    file.try_lock_exclusive()
-        .map_err(|_| "delivery worker already running")?;
+    file.try_lock_exclusive().map_err(|_| ALREADY_RUNNING)?;
     file.set_len(0)?;
     writeln!(file, "{}", std::process::id())?;
-    let binary_hash = crate::runtime_service::executable_hash()?;
+    let binary_hash = crate::on_demand::executable_hash()?;
     fs::write(
         dir.join("delivery-state.json"),
         serde_json::to_vec(

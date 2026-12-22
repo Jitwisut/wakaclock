@@ -52,6 +52,7 @@ async fn cli_value(
     command
         .args(args)
         .env_clear()
+        .env("WAKACLOCK_ON_DEMAND", "off")
         .current_dir(home)
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -417,6 +418,7 @@ async fn p0_a4_doctor_ai_identifies_pipeline_gaps() {
     let output = std::process::Command::new(binary)
         .args(["doctor", "ai", "--json"])
         .env_clear()
+        .env("WAKACLOCK_ON_DEMAND", "off")
         .env("PATH", home.join("no-system-services"))
         .env("HOME", &home)
         .env("USERPROFILE", &home)

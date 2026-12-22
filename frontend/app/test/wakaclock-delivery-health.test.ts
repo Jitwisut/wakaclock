@@ -403,3 +403,76 @@ describe('sync summary', () => {
     );
   });
 });
+
+describe('an on-demand collector', () => {
+  const at = new Date(now).toISOString();
+  const later = now + 3_600_000;
+  const idle = (overrides: Parameters<typeof report>[0] = {}) => {
+    const data = report({ status: 'stale', ...overrides });
+    data.devices[0].capture!.pipeline![0].version = '0.2.0-abc.on-demand';
+    return data;
+  };
+
+  it('is up to date as of its last clean pass, while a silent service stays stale', () => {
+    const health = deliveryHealth(idle(), false, later);
+    expect(health).toMatchObject({ state: 'complete', incomplete: false, asOf: at });
+    expect(syncSummary(health, idle().devices)).toMatchObject({
+      tone: 'ok',
+      title: expect.stringContaining('Up to date as of'),
+    });
+    expect(deliveryHealth(report({ status: 'stale' }), false, later).state).toBe('stale');
+  });
+
+  it('keeps backlog, failures and unread activity visible however old the snapshot is', () => {
+    const backlog = idle({ pending: 3, oldest_pending_at: at });
+    expect(deliveryHealth(backlog, false, later).state).toBe('critical');
+    expect(deliveryHealth(idle({ dead_letter: 1 }), false, later).state).toBe('critical');
+    const parser = idle();
+    parser.devices[0].capture!.parser_errors = 1;
+    expect(deliveryHealth(parser, false, later).state).toBe('critical');
+    const unread = idle();
+    unread.devices[0].capture!.pending = 2;
+    expect(deliveryHealth(unread, false, later).state).toBe('stale');
+  });
+
+  it('reports collection in progress when activity resumes after a break', () => {
+    const data = idle({ status: 'fresh' });
+    const device = data.devices[0];
+    device.captured_at = new Date(later).toISOString();
+    device.received_at = device.captured_at;
+    device.capture!.editor_journal!.last_observed_at = device.captured_at;
+    const health = deliveryHealth(data, false, later);
+    expect(health).toMatchObject({ state: 'pending', incomplete: true, asOf: at });
+    expect(syncSummary(health, data.devices)).toMatchObject({
+      tone: 'syncing',
+      title: 'Collecting recent activity',
+    });
+    // The queue and the editor journal are judged now, not when capture last ran.
+    device.pending = 3;
+    device.oldest_pending_at = device.captured_at;
+    expect(syncSummary(deliveryHealth(data, false, later), data.devices).title).toBe(
+      'Sending 3 queued heartbeats'
+    );
+    device.pending = 0;
+    device.oldest_pending_at = null;
+    device.capture!.parser_errors = 1;
+    expect(deliveryHealth(data, false, later).state).toBe('critical');
+    device.capture!.parser_errors = 0;
+    // Reported but never collected, and silent since: not complete.
+    expect(deliveryHealth(data, false, later + 3_600_000).state).toBe('stale');
+    // A service in the same position stopped scanning.
+    device.capture!.pipeline![0].version = 'fixture';
+    expect(deliveryHealth(data, false, later).state).toBe('stale');
+  });
+
+  it('does not vouch for another device', () => {
+    const both = idle();
+    both.devices.push({ ...report({ status: 'stale' }).devices[0], device_id: 'service' });
+    expect(deliveryHealth(both, false, later)).toMatchObject({ state: 'stale', incomplete: true });
+    const current = JSON.stringify({ ...report().devices[0], device_id: 'service' });
+    both.devices[1] = JSON.parse(
+      current.replaceAll(at, new Date(later).toISOString())
+    ) as (typeof both.devices)[number];
+    expect(deliveryHealth(both, false, later)).toMatchObject({ state: 'complete', asOf: at });
+  });
+});

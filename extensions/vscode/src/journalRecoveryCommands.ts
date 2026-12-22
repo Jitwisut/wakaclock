@@ -96,10 +96,7 @@ export function registerJournalRecoveryCommands(context: vscode.ExtensionContext
     if(refreshing || identityChanged()) return;
     refreshing=true;
     void (async()=>{
-      const proof=await cli.journalScope();
-      if(!proof.owner_confirmed || proof.scope_id!==scope || !proof.capabilities.includes("journal_evidence_read_v1")) return;
-      const owners=[{scope,directory:root},...verifiedRoots].filter(owner=>owner.scope===scope || proof.recoverable_scope_ids?.includes(owner.scope));
-      const work=owners.flatMap(owner=>{
+      const incidents=[{scope,directory:root},...verifiedRoots].flatMap(owner=>{
         if(!fs.existsSync(owner.directory) || fs.lstatSync(owner.directory).isSymbolicLink()) return [];
         return fs.readdirSync(owner.directory,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&!entry.isSymbolicLink()).flatMap(entry=>{
           const directory=path.join(owner.directory,entry.name);
@@ -107,6 +104,11 @@ export function registerJournalRecoveryCommands(context: vscode.ExtensionContext
           catch { return []; } // A damaged manifest does not stall other journals.
         });
       });
+      // Looking for incidents is local; without one there is nothing to ask the CLI.
+      if(!incidents.length) return;
+      const proof=await cli.journalScope();
+      if(!proof.owner_confirmed || proof.scope_id!==scope || !proof.capabilities.includes("journal_evidence_read_v1")) return;
+      const work=incidents.filter(incident=>incident.scope===scope || proof.recoverable_scope_ids?.includes(incident.scope));
       if(!work.length) return;
       const selected=work[workerCursor%work.length]; workerCursor=(workerCursor+1)%work.length;
       const updated=await reconcile(selected.directory,selected.scope,selected.incident);

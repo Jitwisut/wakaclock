@@ -9,6 +9,11 @@
 - [../storage.md](../storage.md) — กฎการใช้ `CARGO_TARGET_DIR` ร่วมกันและควบคุมขนาด build cache
 - [debugging.md](debugging.md) — การดีบัก API server, auth, CORS และ dashboard ทั่วไป
 
+**โหมด on-demand (2026-12-22):** CLI เก็บและส่งข้อมูลได้โดยไม่ต้องมี LaunchAgents. กิจกรรมแต่ละครั้งเปิด worker ชั่วคราวที่รอ 120 วินาที ทำงาน แล้วปิดตัว (`wakaclock-cli/src/on_demand.rs`).
+- `capture status` = `idle` หมายถึงรอบล่าสุดสะอาดและไม่มีคำขอค้าง; `request_overdue: true` หมายถึงมีคำขอค้างเกิน 10 นาที (ค้างจริง); `gap` หมายถึงมี session ที่อยู่นอกช่วง 24 ชั่วโมงและยังไม่เคยถูกอ่าน ให้กู้ด้วย `wakaclock capture run --date YYYY-MM-DD`
+- Dashboard แสดง “Up to date as of …” เมื่อ snapshot ล่าสุดสะอาด และ “Collecting recent activity” ช่วง 2–3 นาทีแรกหลังกลับมาทำงาน; ดูโหมดจาก pipeline `version` ที่ลงท้าย `.on-demand`
+- ถ้าติดตั้งบริการไว้ด้วย ทั้งสองโหมดใช้ lock เดียวกัน; ขั้นตอน LaunchAgents ด้านล่างใช้เฉพาะโหมดบริการ
+
 ---
 
 ## 1. กฎและขั้นตอนการสร้าง ทดสอบ และติดตั้ง (Build & Rollout Rules)
