@@ -551,11 +551,36 @@ impl OAuthService {
         let user_code = device_user_code();
         let expires_at = Utc::now() + Duration::minutes(10);
         use crate::repository::oauth_device::{allocate, Allocation};
-        match allocate(postgres, client_id, &auth::hash_key(&device_code), &user_code, scopes, expires_at, 50).await? {
-            Allocation::Issued => {},
-            Allocation::MissingClient => return Err(OAuthRequestError::error("invalid_client", "unknown OAuth client_id")),
-            Allocation::ConfidentialClient => return Err(OAuthRequestError::error("invalid_client", "OAuth device flow requires a public client")),
-            Allocation::Capacity => return Err(OAuthRequestError::error("slow_down", "too many pending device codes for this client")),
+        match allocate(
+            postgres,
+            client_id,
+            &auth::hash_key(&device_code),
+            &user_code,
+            scopes,
+            expires_at,
+            50,
+        )
+        .await?
+        {
+            Allocation::Issued => {}
+            Allocation::MissingClient => {
+                return Err(OAuthRequestError::error(
+                    "invalid_client",
+                    "unknown OAuth client_id",
+                ))
+            }
+            Allocation::ConfidentialClient => {
+                return Err(OAuthRequestError::error(
+                    "invalid_client",
+                    "OAuth device flow requires a public client",
+                ))
+            }
+            Allocation::Capacity => {
+                return Err(OAuthRequestError::error(
+                    "slow_down",
+                    "too many pending device codes for this client",
+                ))
+            }
         }
         Ok(DeviceCodeResponse {
             device_code,

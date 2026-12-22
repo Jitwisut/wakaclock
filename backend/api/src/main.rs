@@ -77,7 +77,8 @@ async fn migrate_clickhouse(state: &AppState) -> Result<()> {
     state.org_repo.migrate().await?;
     state.team_repo.migrate().await?;
     state.coworking_session_repo.migrate().await?;
-    wakaclock_server::repository::session_revocation::migrate(&state.clickhouse.get_client()).await?;
+    wakaclock_server::repository::session_revocation::migrate(&state.clickhouse.get_client())
+        .await?;
     Ok(())
 }
 
@@ -129,7 +130,9 @@ async fn main() -> Result<()> {
     drop(migration_guard);
 
     if let Some(postgres) = app_state.postgres.clone() {
-        tokio::spawn(wakaclock_server::services::project_intelligence::maintain_replay_shares(postgres));
+        tokio::spawn(
+            wakaclock_server::services::project_intelligence::maintain_replay_shares(postgres),
+        );
     }
 
     // Background jobs are handled by the dedicated `job-worker` process. The API only
