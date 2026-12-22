@@ -7,7 +7,8 @@
 
 use crate::{
     ai::{
-        event::is_safe_event_id, is_internal_marker, normalize_agent_id, normalize_identity_model,
+        event::{is_safe_event_id, opaque_file_event_id},
+        is_internal_marker, normalize_agent_id, normalize_identity_model,
         normalize_identity_provider, normalize_identity_reason, normalize_identity_reference,
         normalize_identity_source, normalize_identity_status, normalize_model_id,
         normalize_provider_id, AiConfidence, AiEventSource, REASON_CONFLICTING_EVIDENCE,
@@ -19,6 +20,7 @@ use crate::{
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -787,6 +789,183 @@ pub struct BrokerRecord {
     pub status: BrokerEventStatus,
     pub attempt_count: i64,
     pub editor_wait_until: Option<i64>,
+    #[serde(skip)]
+    pub codex_duplicate: bool,
+}
+
+/// Pair only confirmed apply_patch response items that expose the same native
+/// session and call. The Desktop file-change item ID alone cannot prove a match.
+/// Reconstruct the two producers' historical IDs instead of rewriting durable IDs.
+fn codex_patch_counterpart_ids(event: &BrokerEventV1) -> Vec<String> {
+    let (Some(session), Some(call)) = (event.session_id.as_deref(), event.tool_event_id.as_deref())
+    else {
+        return Vec::new();
+    };
+    if event.agent != "codex"
+        || event.confidence != AiConfidence::Verified
+        || !is_safe_event_id(session)
+        || !is_safe_event_id(call)
+        || call
+            .strip_prefix(session)
+            .is_some_and(|suffix| suffix.starts_with(':'))
+        || event.identity_status.as_deref() == Some("conflict")
+    {
+        return Vec::new();
+    }
+
+    let hook = match event.source {
+        AiEventSource::AgentHook
+            if event.tool.as_deref() == Some("apply_patch")
+                && event.transport_kind() == TransportKind::NativePlugin =>
+        {
+            true
+        }
+        AiEventSource::Transcript if event.event_id.starts_with("codex-v2:") => false,
+        _ => return Vec::new(),
+    };
+    let relative_path = event
+        .project_root
+        .as_ref()
+        .and_then(|root| Path::new(&event.entity).strip_prefix(root).ok()?.to_str());
+    // Identity includes the occurrence among all requested edits, even when
+    // a partial result confirms only some of them. Bound reconstruction to
+    // the broker's maximum edit batch. Unsupported spellings fail closed.
+    for occurrence in 0..MAX_BATCH_EVENTS {
+        let hook_id = || {
+            let mut material = format!("{session}|{call}|{}", event.entity);
+            if occurrence != 0 {
+                material.push_str(&format!("|{occurrence}"));
+            }
+            let digest = format!("{:x}", Sha256::digest(material.as_bytes()));
+            format!("codex-{}", &digest[..40])
+        };
+        let transcript_ids = || {
+            let operation = if occurrence == 0 {
+                call.to_string()
+            } else {
+                format!("{call}:{occurrence}")
+            };
+            std::iter::once(event.entity.as_str())
+                .chain(relative_path)
+                .map(move |path| opaque_file_event_id("codex-v2", &operation, path))
+        };
+        if hook && event.event_id == hook_id() {
+            return transcript_ids().collect();
+        }
+        if !hook && transcript_ids().any(|id| id == event.event_id) {
+            return vec![hook_id()];
+        }
+    }
+    Vec::new()
+}
+
+fn same_codex_patch_edit(left: &BrokerEventV1, right: &BrokerEventV1) -> bool {
+    fn agrees(left: Option<&str>, right: Option<&str>) -> bool {
+        !matches!((left, right), (Some(left), Some(right)) if left != right)
+    }
+
+    left.agent == right.agent
+        && matches!(
+            (&left.source, &right.source),
+            (AiEventSource::AgentHook, AiEventSource::Transcript)
+                | (AiEventSource::Transcript, AiEventSource::AgentHook)
+        )
+        && right.confidence == AiConfidence::Verified
+        && right.identity_status.as_deref() != Some("conflict")
+        && (right.source != AiEventSource::AgentHook
+            || (right.tool.as_deref() == Some("apply_patch")
+                && right.transport_kind() == TransportKind::NativePlugin))
+        && left.session_id == right.session_id
+        && left.tool_event_id == right.tool_event_id
+        && left.entity == right.entity
+        && left.change_kind == right.change_kind
+        && left.previous_entity == right.previous_entity
+        && left.lines_added == right.lines_added
+        && left.lines_deleted == right.lines_deleted
+        && agrees(left.provider.as_deref(), right.provider.as_deref())
+        && agrees(left.model.as_deref(), right.model.as_deref())
+        && agrees(
+            left.content_fingerprint.as_deref(),
+            right.content_fingerprint.as_deref(),
+        )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CodexPatchClaim {
+    Deliver,
+    Wait,
+    Duplicate,
+}
+
+fn codex_patch_claim(
+    conn: &Connection,
+    event: &BrokerEventV1,
+    storage_id: &str,
+    scope: Option<&str>,
+    status: BrokerEventStatus,
+    now: i64,
+) -> Result<CodexPatchClaim, AppError> {
+    let candidate_ids = codex_patch_counterpart_ids(event);
+    if candidate_ids.is_empty() {
+        return Ok(CodexPatchClaim::Deliver);
+    }
+    let mut statement = conn.prepare_cached(
+        "SELECT normalized_payload_json, status, lease_until
+         FROM broker_events WHERE event_id = ?1 AND scope_id IS ?2
+         AND normalized_payload_json IS NOT NULL AND status != 'dead_letter'",
+    )?;
+    let mut result = None;
+    for id in candidate_ids {
+        let scoped_id = scoped_storage_event_id(&id, event.session_id.as_deref());
+        let storage_ids = match scope {
+            Some(scope) => vec![format!("{scoped_id}|owner:{scope}")],
+            None => vec![id, scoped_id],
+        };
+        for candidate_id in storage_ids {
+            let candidate = statement
+                .query_row(params![candidate_id, scope], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })
+                .optional()?;
+            let Some((payload, candidate_status, lease_until)) = candidate else {
+                continue;
+            };
+            let candidate: BrokerEventV1 = serde_json::from_str(&payload)?;
+            if !same_codex_patch_edit(event, &candidate) {
+                continue;
+            }
+            if result.is_some() {
+                // More than one stored observation claims the same other-producer
+                // identity. Preserve them instead of guessing which edit won.
+                return Ok(CodexPatchClaim::Deliver);
+            }
+            result = Some(match BrokerEventStatus::parse(&candidate_status)? {
+                BrokerEventStatus::Processed => CodexPatchClaim::Duplicate,
+                BrokerEventStatus::Processing
+                    if lease_until.is_some_and(|lease| lease > now)
+                        || status != BrokerEventStatus::Processing
+                        || candidate_id.as_str() < storage_id =>
+                {
+                    // Recover an expired claim under the first producer's
+                    // ID. Its last send may have reached the server.
+                    CodexPatchClaim::Wait
+                }
+                BrokerEventStatus::Retry
+                    if status == BrokerEventStatus::Pending
+                        || (status == BrokerEventStatus::Retry
+                            && candidate_id.as_str() < storage_id) =>
+                {
+                    CodexPatchClaim::Wait
+                }
+                _ => CodexPatchClaim::Deliver,
+            });
+        }
+    }
+    Ok(result.unwrap_or(CodexPatchClaim::Deliver))
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -2020,6 +2199,13 @@ impl BrokerStore {
             scope_id,
         ) in rows
         {
+            let event: BrokerEventV1 = serde_json::from_str(&normalized_payload_json)?;
+            let status = BrokerEventStatus::parse(&status)?;
+            let codex_claim =
+                codex_patch_claim(&tx, &event, &event_id, scope_id.as_deref(), status, now)?;
+            if codex_claim == CodexPatchClaim::Wait {
+                continue;
+            }
             let next_attempt = attempt_count + 1;
             let changed = tx.execute(
                 "UPDATE broker_events SET status = 'processing', attempt_count = ?2,
@@ -2032,14 +2218,14 @@ impl BrokerStore {
             if changed == 0 {
                 continue;
             }
-            let event: BrokerEventV1 = serde_json::from_str(&normalized_payload_json)?;
             records.push(BrokerRecord {
                 event_id,
                 scope_id,
                 event,
-                status: BrokerEventStatus::parse(&status)?,
+                status,
                 attempt_count: next_attempt,
                 editor_wait_until,
+                codex_duplicate: codex_claim == CodexPatchClaim::Duplicate,
             });
         }
         tx.commit()?;
@@ -2419,6 +2605,170 @@ fn broker_db_path() -> PathBuf {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    fn codex_patch_pair(occurrence: usize) -> (BrokerEventV1, BrokerEventV1) {
+        // These fixtures mirror the installed shell hook and CodexParser's
+        // native custom_tool_call_output path, using the same file and call.
+        let mut material = "codex-session|call-patch|/repo/src/lib.rs".to_string();
+        let mut operation = "call-patch".to_string();
+        if occurrence != 0 {
+            material.push_str(&format!("|{occurrence}"));
+            operation.push_str(&format!(":{occurrence}"));
+        }
+        let digest = format!("{:x}", Sha256::digest(material.as_bytes()));
+        let mut hook = sample_event(&format!("codex-{}", &digest[..40]));
+        hook.agent = "codex".into();
+        hook.entity = "/repo/src/lib.rs".into();
+        hook.project_root = Some("/repo".into());
+        hook.session_id = Some("codex-session".into());
+        hook.tool_event_id = Some("call-patch".into());
+        hook.source = AiEventSource::AgentHook;
+        hook.confidence = AiConfidence::Verified;
+        hook.transport = Some("native_plugin".into());
+        hook.tool = Some("apply_patch".into());
+        let mut transcript = hook.clone();
+        transcript.event_id = opaque_file_event_id("codex-v2", &operation, "src/lib.rs");
+        transcript.source = AiEventSource::Transcript;
+        transcript.transport = None;
+        transcript.tool = None;
+        (hook, transcript)
+    }
+
+    #[test]
+    fn codex_patch_claim_deduplicates_both_arrival_orders_and_preserves_occurrences() {
+        for hook_first in [true, false] {
+            let mut first_worker = BrokerStore::open_at(Path::new(":memory:")).unwrap();
+            let (hook, transcript) = codex_patch_pair(0);
+            let (later_hook, later_transcript) = codex_patch_pair(1);
+            let (first, second) = if hook_first {
+                (hook, transcript)
+            } else {
+                (transcript, hook)
+            };
+            let (later_first, later_second) = if hook_first {
+                (later_hook, later_transcript)
+            } else {
+                (later_transcript, later_hook)
+            };
+            let scope = "a".repeat(64);
+            let scopes = [scope.clone()];
+            first_worker
+                .ingest_normalized_batch_scoped(&[first, later_first], Some(&scope))
+                .unwrap();
+            let first_batch = first_worker.claim_ready_scoped(2, Some(&scopes)).unwrap();
+            assert_eq!(first_batch.len(), 2);
+            assert!(first_batch.iter().all(|record| !record.codex_duplicate));
+            first_worker
+                .ingest_normalized_batch_scoped(&[second.clone(), later_second], Some(&scope))
+                .unwrap();
+            assert!(first_worker
+                .claim_ready_scoped(2, Some(&scopes))
+                .unwrap()
+                .is_empty());
+            for record in first_batch {
+                assert!(first_worker
+                    .mark_processed_for_attempt(&record.event_id, record.attempt_count)
+                    .unwrap());
+            }
+            let duplicate_batch = first_worker.claim_ready_scoped(2, Some(&scopes)).unwrap();
+            assert_eq!(duplicate_batch.len(), 2);
+            assert!(duplicate_batch.iter().all(|record| record.codex_duplicate));
+
+            // The same event ID with a different payload still conflicts.
+            let mut conflicting_retry = second;
+            conflicting_retry.lines_added = Some(99);
+            assert!(matches!(
+                first_worker.ingest_normalized_batch_scoped(&[conflicting_retry], Some(&scope)),
+                Err(AppError::Conflict(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn codex_patch_claim_requires_matching_edit_evidence_and_owner_scope() {
+        let (hook, transcript) = codex_patch_pair(0);
+        let mut wrong_session = transcript.clone();
+        wrong_session.session_id = Some("some-other-session".into());
+        let mut missing_call = transcript.clone();
+        missing_call.tool_event_id = None;
+        let mut mismatch = transcript.clone();
+        mismatch.lines_added = Some(99);
+        let mut desktop_item = transcript.clone();
+        desktop_item.tool_event_id = Some("codex-session:item-id".into());
+        desktop_item.event_id =
+            opaque_file_event_id("codex-v2", "codex-session:item-id", "src/lib.rs");
+        let (_, other_occurrence) = codex_patch_pair(1);
+        let scope = "a".repeat(64);
+        let other_scope = "b".repeat(64);
+        for (candidate, candidate_scope) in [
+            (wrong_session, &scope),
+            (missing_call, &scope),
+            (mismatch, &scope),
+            (desktop_item, &scope),
+            (other_occurrence, &scope),
+            (transcript, &other_scope),
+        ] {
+            let mut store = BrokerStore::open_at(Path::new(":memory:")).unwrap();
+            store
+                .ingest_normalized_batch_scoped(std::slice::from_ref(&hook), Some(&scope))
+                .unwrap();
+            let first = store
+                .claim_ready_scoped(1, Some(std::slice::from_ref(&scope)))
+                .unwrap()
+                .remove(0);
+            store.mark_processed(&first.event_id).unwrap();
+            store
+                .ingest_normalized_batch_scoped(&[candidate], Some(candidate_scope))
+                .unwrap();
+            let claimed = store
+                .claim_ready_scoped(1, Some(std::slice::from_ref(candidate_scope)))
+                .unwrap();
+            assert_eq!(claimed.len(), 1);
+            assert!(!claimed[0].codex_duplicate);
+        }
+    }
+
+    #[test]
+    fn codex_patch_claim_falls_back_after_the_first_observation_dead_letters() {
+        let mut store = BrokerStore::open_at(Path::new(":memory:")).unwrap();
+        let (hook, transcript) = codex_patch_pair(0);
+        store.ingest_batch(&[hook]).unwrap();
+        let first = store.claim_ready(1).unwrap().remove(0);
+        store.ingest_batch(&[transcript]).unwrap();
+        assert!(store.claim_ready(1).unwrap().is_empty());
+        store
+            .conn
+            .execute(
+                "UPDATE broker_events SET lease_until = 0 WHERE event_id = ?1",
+                [&first.event_id],
+            )
+            .unwrap();
+        let recovered = store.claim_ready(2).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].event_id, first.event_id);
+        assert_eq!(
+            store
+                .mark_retry_for_attempt(
+                    &first.event_id,
+                    recovered[0].attempt_count,
+                    "delivery",
+                    "retry"
+                )
+                .unwrap(),
+            Some(BrokerEventStatus::Retry)
+        );
+        assert!(store.claim_ready(1).unwrap().is_empty());
+        store
+            .conn
+            .execute(
+                "UPDATE broker_events SET status = 'dead_letter' WHERE event_id = ?1",
+                [&first.event_id],
+            )
+            .unwrap();
+        let recovered = store.claim_ready(1).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert!(!recovered[0].codex_duplicate);
+    }
 
     fn sample_event(id: &str) -> BrokerEventV1 {
         BrokerEventV1 {

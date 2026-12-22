@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as vscode from "vscode";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   detectAiAgents,
   setupDetectedAiAgents,
@@ -138,7 +138,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.subscriptions.push({dispose:() => watcher.close()});
   } catch { /* The periodic retry also handles sidecar directory creation. */ }
   reconcileAuthorship();
-  const journalCollectorId = randomUUID();
+  const journalCollectorId = bufferManager.journalCollectorId;
   let journalPublication: Promise<void> | undefined;
   let journalFault: string | undefined;
   let healthHandoffFailed = false;
@@ -164,6 +164,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       if (!journalPublicationDue(health)) return;
       journalPublication = cliService.publishJournalHealth(journalScope, journalCollectorId, health)
+        .then(() => bufferManager.closeRecoveredCollectors(path.join(os.homedir(), ".wakaclock", "editor-journal-health"),
+          id => cliService.publishJournalHealth(journalScope, id, { status: "stopped", pending: 0 })))
         .then(() => { healthHandoffFailed = false; })
         .catch(() => { publishedJournal = undefined; if (!healthHandoffFailed) logger.warn("Editor journal health handoff unavailable; private activity remains retained."); healthHandoffFailed = true; })
         .finally(() => { journalPublication = undefined; });

@@ -95,7 +95,40 @@ interface JournalCheckpoint {
   externalPayloads?: [string, ExtraHeartbeatPayload][];
 }
 
+// Bind a collector to one verified writer, never just a workspace. Two live
+// windows in the same workspace must not overwrite each other's observations.
+function collectorForWriter(directory: string, scope: string): string {
+  const identity = JSON.parse(fs.readFileSync(path.join(directory, "journal-identity.json"), "utf8"));
+  const digest = createHash("sha256").update(JSON.stringify([
+    "editor-collector-v1", scope, identity.directoryHash, identity.journalId,
+  ])).digest("hex");
+  return [digest.slice(0,8), digest.slice(8,12), "8"+digest.slice(13,16),
+    "a"+digest.slice(17,20), digest.slice(20,32)].join("-");
+}
+
 export class HeartbeatBufferManager {
+  private collectorId: string = randomUUID();
+  private readonly recoveredCollectors = new Set<string>();
+  public get journalCollectorId(): string { return this.collectorId; }
+
+  public async closeRecoveredCollectors(healthRoot: string, stop: (id: string) => Promise<void>): Promise<void> {
+    const scope = this.journalScope;
+    if (!scope || !/^[a-f0-9]{64}$/.test(scope)) return;
+    for (const id of this.recoveredCollectors) {
+      const health = this.getJournalHealth();
+      if (!health || health.status !== "ready" || health.pending || health.deadLetter || health.historicalIncomplete) return;
+      const file = path.join(healthRoot, scope, id + ".json");
+      if (fs.existsSync(file) && fs.lstatSync(file).isFile()) {
+        const prior = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (prior.schema_version === 1 && prior.scope_id === scope && prior.collector_id === id &&
+            prior.health?.status === "ready" && prior.health.pending === 0 && prior.health.dead_letter === 0 &&
+            Number.isFinite(Date.parse(prior.health.last_observed_at))) {
+          await stop(id);
+        }
+      }
+      this.recoveredCollectors.delete(id);
+    }
+  }
   private authorship: AuthorshipObservation[] = [];
   private attributionScopes: readonly string[] = [];
   private authorshipInFlight?: Promise<void>;
@@ -153,7 +186,9 @@ export class HeartbeatBufferManager {
     };
     try {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-      this.journal = new HeartbeatJournal<JournalCheckpoint>(path.join(directory, randomUUID()), validateEditorCheckpoint);
+      const writer = path.join(directory, randomUUID());
+      this.journal = new HeartbeatJournal<JournalCheckpoint>(writer, validateEditorCheckpoint);
+      this.collectorId = collectorForWriter(writer, scope);
       for (const recoveryDirectory of [directory, ...verifiedRecoveryDirectories]) {
       this.recoveryDirectories.add(recoveryDirectory);
       if (!fs.existsSync(recoveryDirectory)) continue;
@@ -174,6 +209,12 @@ export class HeartbeatBufferManager {
           continue;
         }
         const recovered = previous.read();
+        // The lock excludes active windows. Only a verified, already empty
+        // checkpoint in this exact scope can supersede a clean observation.
+        if (recoveryDirectory === directory && recovered && previous.health().pending === 0 &&
+            !recovered.rejections?.length && !recovered.external?.length && !recovered.externalPayloads?.length) {
+          this.recoveredCollectors.add(collectorForWriter(path.join(directory, entry.name), scope));
+        }
       if (recovered) {
         this.authorship.push(...(recovered.authorship ?? []));
         for (const [id, value] of recovered.external ?? []) importVerified(this.external, id, value);

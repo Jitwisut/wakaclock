@@ -402,7 +402,7 @@ async fn process_record(
     // canonical operation and stop here, so one edit becomes one heartbeat.
     {
         let state = AiAttributionState::open()?;
-        if alias_delivered_counterpart(&state, event)? {
+        if record.codex_duplicate || alias_delivered_counterpart(&state, event)? {
             if event.authorship_fingerprint.is_some() {
                 append_broker_sidecar(event, record.scope_id.as_deref(), true).map_err(|_| {
                     AppError::Io(std::io::Error::other("broker_sidecar_unavailable"))

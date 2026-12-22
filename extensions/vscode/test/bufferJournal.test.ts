@@ -113,3 +113,40 @@ describe("editor durable recovery",()=>{
     expect(accept).toHaveBeenCalledWith("verified-new-key",expect.arrayContaining([expect.objectContaining({heartbeat_id:"old-event",time:10})]));owner.closeJournal();
   });
 });
+
+describe("journal collector ownership", () => {
+  it("only closes a verified empty predecessor, preserving concurrent windows and unresolved evidence", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "editor-ownership-"));
+    directories.push(directory);
+    const scope = "a".repeat(64);
+    const root = path.join(directory, "health");
+    const journals = path.join(directory, "journals");
+    await fs.mkdir(path.join(root, scope), { recursive: true });
+    const open = () => {
+      const manager = new HeartbeatBufferManager(config, { sendHeartbeat: vi.fn() }, new Logger(() => false));
+      manager.enableJournal(journals, scope);
+      return manager;
+    };
+    const save = async (id: string, pending = 0, dead = 0, owner = scope) =>
+      fs.writeFile(path.join(root, scope, id + ".json"), JSON.stringify({
+        schema_version: 1, scope_id: owner, collector_id: id,
+        health: {status:"ready", pending, dead_letter:dead, last_observed_at:"2026-01-01T00:00:00Z"}
+      }));
+    const [old, live, pending, dead, foreign] = [open(), open(), open(), open(), open()];
+    await save(old.journalCollectorId);
+    await save(live.journalCollectorId);
+    await save(pending.journalCollectorId, 2);
+    await save(dead.journalCollectorId, 0, 1);
+    await save(foreign.journalCollectorId, 0, 0, "b".repeat(64));
+    await save("9206143c-6048-4ff5-ba34-491672161e22");
+    for (const manager of [old, pending, dead, foreign]) manager.closeJournal();
+    const current = open();
+    const stop = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    await expect(current.closeRecoveredCollectors(root, stop)).rejects.toThrow("offline");
+    await current.closeRecoveredCollectors(root, stop);
+    await current.closeRecoveredCollectors(root, stop);
+    expect(stop.mock.calls).toEqual([[old.journalCollectorId], [old.journalCollectorId]]);
+    current.closeJournal();
+    live.closeJournal();
+  });
+});
