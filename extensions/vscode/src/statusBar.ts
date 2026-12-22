@@ -13,7 +13,7 @@ import type { ActivitySegment } from "./types";
 import { unionSeconds } from "./activity";
 import { SingleFlight } from "./singleFlight";
 import { localTimezone } from "./utils";
-import type { AiDiagnosticsSnapshot } from "./aiDetectionSelfTest";
+import { codexHookReviewNotice, type AiDiagnosticsSnapshot, type CodexHookTrust } from "./aiDetectionSelfTest";
 
 /** AI activity the CLI could not collect because no collection ran for over a day
  * (`capture-gap.json`, passed through by `wakaclock today`). */
@@ -144,6 +144,7 @@ export class StatusBarController implements vscode.Disposable {
   private lastSnapshot?: Awaited<ReturnType<Pick<WakaclockCliService, "getToday">["getToday"]>>;
   private lastBrokerStatus?: BrokerStatusSnapshot;
   private lastAiDiagnostics?: AiDiagnosticsSnapshot;
+  private codexHookReviewReported = false;
   private getBufferedSeconds: () => number = () => 0;
   private getBufferedSegments: () => ActivitySegment[] = () => [];
   private connectionState: ConnectionState = "connecting";
@@ -411,6 +412,7 @@ export class StatusBarController implements vscode.Disposable {
     const adapterCoverage = this.lastAiDiagnostics
       ? summarizeAdapterCoverage(this.lastAiDiagnostics)
       : undefined;
+    const codexReview = codexHookReviewNotice(this.lastAiDiagnostics?.codex_hook_trust);
     const brokerError = this.lastBrokerStatus?.inbox?.last_error_message;
     if (this.connectionState === "needs-api-key") {
       this.item.text = "$(plug) AtoAxis: Connect";
@@ -465,6 +467,7 @@ export class StatusBarController implements vscode.Disposable {
       (brokerState ? `\nAI sync: ${brokerState}` : "") +
       (brokerState ? `\nAI last sync: ${lastSyncAt ?? "never"}` : "") +
       (adapterCoverage ? `\nAI adapter coverage: ${adapterCoverage}` : "") +
+      (codexReview ? `\n${codexReview}` : "") +
       (brokerError ? `\nAI sync last error: ${brokerError}` : "");
   }
 
@@ -479,11 +482,22 @@ export class StatusBarController implements vscode.Disposable {
     );
   }
 
+  /** Warn when Codex starts waiting for a review; an unknown answer changes nothing. */
+  private reportCodexHookReviewOnce(trust: CodexHookTrust | undefined): void {
+    if (!trust || trust.state === "unknown") return;
+    const notice = codexHookReviewNotice(trust);
+    if (notice && !this.codexHookReviewReported) {
+      void vscode.window.showWarningMessage(`AtoAxis: ${notice}`);
+    }
+    this.codexHookReviewReported = notice !== undefined;
+  }
+
   private async refreshAiStatus(): Promise<void> {
     if (this.cli.getAiDiagnosticsSnapshot) {
       try {
         this.lastAiDiagnostics = await this.cli.getAiDiagnosticsSnapshot();
         this.lastBrokerStatus = undefined;
+        this.reportCodexHookReviewOnce(this.lastAiDiagnostics.codex_hook_trust);
         return;
       } catch (error) {
         this.lastAiDiagnostics = undefined;

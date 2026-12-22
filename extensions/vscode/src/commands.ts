@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as os from "node:os";
 import { writeHookConsentState } from "./agentSetup";
 import type { AiAgentId, AiAgentSetupResult, AiAgentStatus } from "./agentSetup";
-import { formatAiDetectionReport, runAiDetectionSelfTest } from "./aiDetectionSelfTest";
+import { codexHookReviewNotice, formatAiDetectionReport, runAiDetectionSelfTest } from "./aiDetectionSelfTest";
 import { manageAiSources } from "./aiSources";
 import type { HeartbeatBufferManager } from "./buffer";
 import type { WakaclockCliService } from "./cli";
@@ -262,7 +262,11 @@ export function registerCommands(
     vscode.commands.registerCommand("wakaclock.showAiTrackingStatus", async () => {
       try {
         const statuses = await aiIntegrations.getStatus();
-        await showAiStatus(statuses);
+        // Hook trust is an extra: the list still opens when the CLI cannot report it.
+        const diagnostics = statuses.some((status) => status.id === "codex" && status.enabled)
+          ? await cliService.getAiDiagnosticsSnapshot().catch(() => undefined)
+          : undefined;
+        await showAiStatus(statuses, codexHookReviewNotice(diagnostics?.codex_hook_trust));
       } catch (error) {
         await vscode.window.showErrorMessage(
           error instanceof Error ? error.message : "Unable to inspect AI integrations."
@@ -484,8 +488,12 @@ async function chooseAiAgents(
   return picked.map((item) => item.id);
 }
 
-async function showAiStatus(statuses: AiAgentStatus[]): Promise<void> {
-  const items = statuses.map((status) => ({
+async function showAiStatus(statuses: AiAgentStatus[], codexReview?: string): Promise<void> {
+  const items = statuses.map((status) => status.id === "codex" && codexReview ? {
+    label: `$(warning) ${status.label}`,
+    description: "detected · hooks need review in Codex",
+    detail: codexReview
+  } : ({
     label: `${status.detected ? "$(check)" : "$(circle-slash)"} ${status.label}`,
     description: status.detected
       ? status.enabled

@@ -113,6 +113,50 @@ describe('runAiDetectionSelfTest', () => {
   });
 });
 
+describe('Codex hook trust', () => {
+  const available = (value: boolean | number) => ({ availability: 'available', value });
+  const check = async (codex_hook_trust?: object) => {
+    const report = await runAiDetectionSelfTest(
+      deps({
+        getDiagnosticsSnapshot: vi.fn().mockResolvedValue({
+          schema_version: 2,
+          runtime_health: 'healthy',
+          broker: {
+            availability: 'available',
+            running: available(false),
+            pending: available(0),
+            retry: available(0),
+            dead_letter: available(0),
+          },
+          adapters: [{ agent: 'codex', detected: available(true), enabled: available(true) }],
+          codex_hook_trust,
+        }),
+      })
+    );
+    return { verdict: report.verdict, check: report.checks.find((c) => c.id === 'codex-hook-trust') };
+  };
+
+  it('asks for a review when Codex refuses the hooks', async () => {
+    const { verdict, check: trust } = await check({ state: 'review_required', hooks: ['preToolUse'] });
+    expect(verdict).toBe('degraded');
+    expect(trust?.severity).toBe('warn');
+    expect(trust?.detail).toContain('/hooks');
+  });
+
+  it('is ok only when Codex confirms the hooks are trusted', async () => {
+    expect((await check({ state: 'trusted', hooks: [] })).verdict).toBe('ok');
+    const unknown = await check({ state: 'unknown', hooks: [], reason: 'codex_not_found' });
+    expect(unknown.check?.severity).toBe('warn');
+    expect(unknown.check?.detail).toContain('codex_not_found');
+    expect((await check({ state: 'disabled', hooks: [] })).check?.severity).toBe('warn');
+  });
+
+  it('says nothing without the hooks or with an older CLI', async () => {
+    expect((await check({ state: 'not_installed', hooks: [] })).check).toBeUndefined();
+    expect((await check()).check).toBeUndefined();
+  });
+});
+
 describe('formatAiDetectionReport', () => {
   it('renders a header plus one marked line per check', async () => {
     const report = await runAiDetectionSelfTest(deps());

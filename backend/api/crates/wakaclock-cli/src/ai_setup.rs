@@ -2110,7 +2110,7 @@ fn toml_quote(path: &Path) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn write_text_atomically(path: &Path, content: &str) -> io::Result<()> {
+pub(crate) fn write_text_atomically(path: &Path, content: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

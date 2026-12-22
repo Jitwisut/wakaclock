@@ -33,6 +33,23 @@ export interface AiDiagnosticsSnapshot {
     last_evidence_at?: string | null;
     diagnostic_code?: string | null;
   }>;
+  /** Whether Codex will run the AtoAxis hooks. Absent from older CLIs. */
+  codex_hook_trust?: CodexHookTrust;
+}
+
+export interface CodexHookTrust {
+  state: 'trusted' | 'review_required' | 'disabled' | 'not_installed' | 'unknown';
+  hooks: string[];
+  reason?: string | null;
+  suggested_action?: string | null;
+}
+
+/** What the user has to do, or undefined when Codex is not waiting for a review. */
+export function codexHookReviewNotice(trust: CodexHookTrust | undefined): string | undefined {
+  if (trust?.state !== 'review_required') return undefined;
+  return `Codex is not running the AtoAxis hooks (${trust.hooks.join(', ')}). ${
+    trust.suggested_action ?? 'Open Codex, run /hooks, then review and trust the AtoAxis hooks.'
+  }`;
 }
 
 export type SelfTestSeverity = 'ok' | 'warn' | 'fail';
@@ -154,6 +171,21 @@ export async function runAiDetectionSelfTest(
           label: 'Detected agents have AI tracking enabled',
           severity: 'warn',
           detail: `not enabled: ${disabled.map((adapter) => adapter.agent).join(', ')}`,
+        });
+      }
+      const trust = snapshot.codex_hook_trust;
+      if (trust && trust.state !== 'not_installed') {
+        checks.push({
+          id: 'codex-hook-trust',
+          label: 'Codex runs the AtoAxis hooks',
+          severity: trust.state === 'trusted' ? 'ok' : 'warn',
+          detail:
+            codexHookReviewNotice(trust) ??
+            (trust.state === 'disabled'
+              ? 'the hooks are turned off in Codex'
+              : trust.state === 'unknown'
+                ? `could not be checked (${trust.reason ?? 'unknown reason'})`
+                : undefined),
         });
       }
       return { verdict: rollUp(checks), checks };
