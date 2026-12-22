@@ -99,6 +99,10 @@ Full list and known-broken targets: [.context/commands.md](.context/commands.md)
     for `.worktrees`, or 50 GiB for the repo; preserve work, evidence and active
     binaries. Read [.context/storage.md](.context/storage.md) before builds,
     worktree creation, compiler-setting changes or cache cleanup.
+12. **Keep the repository clean.** No versioned copies, build output, archives or
+    files over 5 MB; stage explicit paths, never `git add -A`. Read
+    [.context/repo-hygiene.md](.context/repo-hygiene.md) before adding files,
+    assets or dependencies.
 
 ## Context Routing — MANDATORY
 

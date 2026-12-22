@@ -4,6 +4,7 @@ pub mod ai_usage;
 pub mod analytics;
 pub mod canonical;
 pub mod coworking_session;
+pub mod early_access;
 pub mod external_durations;
 pub mod follow_up;
 pub mod heartbeat;

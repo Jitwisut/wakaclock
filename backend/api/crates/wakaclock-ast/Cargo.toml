@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-wakaclock-core = { path = "../wakaclock-core" }
 tree-sitter = { workspace = true }
 tree-sitter-rust = "0.23"
 tree-sitter-python = "0.23"

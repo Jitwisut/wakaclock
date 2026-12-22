@@ -231,7 +231,6 @@ const eslintConfig = [
         { type: 'components', pattern: 'components/**/*' },
         { type: 'lib', pattern: 'lib/**/*' },
         { type: 'hooks', pattern: 'hooks/**/*' },
-        { type: 'mocks', pattern: 'mocks/**/*' },
       ],
     },
     rules: {
@@ -772,11 +771,10 @@ const eslintConfig = [
         {
           default: 'disallow',
           rules: [
-            { from: 'app', allow: ['components', 'lib', 'hooks', 'mocks'] },
+            { from: 'app', allow: ['components', 'lib', 'hooks'] },
             { from: 'components', allow: ['components', 'lib', 'hooks'] },
             { from: 'hooks', allow: ['lib', 'hooks'] },
             { from: 'lib', allow: ['lib'] },
-            { from: 'mocks', allow: ['lib', 'mocks'] },
           ],
         },
       ],

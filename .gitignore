@@ -1,28 +1,57 @@
+# Secrets (templates stay tracked)
 .env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Dependencies, builds and caches
 target/
-scripts/duration-audit/*.jsonl
-!scripts/duration-audit/golden.jsonl
-.worktrees/
 node_modules/
+.next/
 dist/
 coverage/
+.cache/
+.turbo/
+storybook-static/
+.storybook-static/
+playwright-report/
+test-results/
 __pycache__/
 *.py[cod]
 *.tsbuildinfo
-apps/desktop/src-tauri/gen/
-
-# SwiftPM build cache
-/.build/
-/.local/receipt-validation/
-
-# Private incident evidence: databases, runtime binaries, IDs, paths and local logs.
-# Keep the shareable recovery runbook in docs/ instead.
-/output/heartbeat-recovery-2026-10-07/
-/output/team-github-staging/
-/output/team-github-certification/
-/output/copilot-reports-local/
-
-# Local/tool artifacts
-.DS_Store
 .pnpm-store/
 .playwright-mcp/
+# SwiftPM build cache
+/.build/
+/frontend/app/build/
+/extensions/jetbrains/build/
+/extensions/vscode/out/
+/extensions/vscode/resources/bin/
+/extensions/vscode/resources/ai-agents/
+apps/desktop/src-tauri/gen/
+
+# Local work and evidence: private databases, IDs, paths and logs.
+# Nothing here is backed up by Git. Keep shareable runbooks in docs/.
+/.local/
+/.worktrees/
+/.claude/worktrees/
+/.claude/settings.local.json
+/output/
+/business/
+/AtoAxis-Canva/
+
+# Databases, dumps and packages
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+*.dump
+*.log
+*.tar.gz
+*.vsix
+scripts/duration-audit/*.jsonl
+!scripts/duration-audit/golden.jsonl
+
+.DS_Store

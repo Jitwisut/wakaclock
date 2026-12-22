@@ -121,10 +121,8 @@ Vitest in `test/`, matching `**/*.{test,spec}.{ts,tsx}`.
 component with no test will therefore drop coverage below threshold and fail
 `npm run test:coverage` / `npm run check:strict`.
 
-MSW exists (`mocks/handlers.ts`, `browser.ts`, `server.ts`) but currently holds
-only a handful of template handlers and **no wakaclock endpoints** — existing
-panel tests do not go through it. Follow whatever the nearest existing test in
-`test/` does rather than assuming MSW is the house pattern here.
+MSW is used by Storybook only; panel tests do not go through it. Follow whatever
+the nearest existing test in `test/` does.
 
 ## 7. Story (if reusable)
 

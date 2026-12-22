@@ -107,14 +107,15 @@ pub async fn create(
     {
         return Err(error(StatusCode::BAD_REQUEST, "invalid_signup"));
     }
-    let postgres = state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "signup_unavailable"))?;
-    postgres.client().execute(
-        "INSERT INTO early_access_signups (email, interest, locale, source_page) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING",
-        &[&email, &payload.interest, &payload.locale, &payload.source_page],
-    ).await.map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "signup_unavailable"))?;
+    crate::services::early_access::signup(
+        state.postgres.as_deref(),
+        &email,
+        &payload.interest,
+        &payload.locale,
+        &payload.source_page,
+    )
+    .await
+    .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "signup_unavailable"))?;
     // Identical response for new and existing addresses prevents address enumeration.
     Ok(Json(serde_json::json!({ "accepted": true })))
 }

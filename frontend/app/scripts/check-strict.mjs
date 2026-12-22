@@ -111,7 +111,7 @@ const steps = [
   },
   {
     name: 'knip',
-    run: () => runCommand('Knip', resolveBin('knip'), []),
+    run: () => runCommand('Knip', resolveBin('knip'), ['--include', 'files,dependencies']),
   },
 ];
 

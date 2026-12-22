@@ -512,6 +512,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/app/package-lock.json
+      - name: Check tracked file sizes and names
+        run: |
+          python3 scripts/test_check_repo_hygiene.py
+          python3 scripts/check-repo-hygiene.py
       - name: Validate WakaTime compatibility manifest
         run: node scripts/verify-compatibility-manifest.mjs
       - name: Scan tracked files for private keys and API key literals
