@@ -34,8 +34,10 @@ impl From<auth::AuthFailure> for PresenceApiError {
     fn from((status, body): auth::AuthFailure) -> Self {
         Self {
             status,
-            message: body.0["error"].as_str()
-                .unwrap_or("authentication service temporarily unavailable").to_owned(),
+            message: body.0["error"]
+                .as_str()
+                .unwrap_or("authentication service temporarily unavailable")
+                .to_owned(),
         }
     }
 }

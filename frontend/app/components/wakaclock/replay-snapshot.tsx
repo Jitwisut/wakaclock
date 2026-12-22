@@ -7,13 +7,15 @@ const categoryLabels = {
 };
 
 export function ReplaySnapshotList({ snapshot }: { snapshot: ReplaySnapshot }) {
-  if (!snapshot.events.length) return <p>No recorded operations.</p>;
+  if (snapshot.events.length === 0) return <p>No recorded operations.</p>;
   return (
     <ol aria-label="Recorded operations" className="divide-y">
-      {snapshot.events.map(({ category, day_offset }, index) => (
+      {snapshot.events.map(({ category, day_offset: dayOffset }, index) => (
+        // Shared snapshots are immutable and carry no event identifiers.
+        // eslint-disable-next-line react/no-array-index-key
         <li className="flex justify-between gap-3 py-2 text-sm" key={index}>
           <span>{categoryLabels[category]}</span>
-          <span>Day {day_offset + 1}</span>
+          <span>Day {dayOffset + 1}</span>
         </li>
       ))}
     </ol>

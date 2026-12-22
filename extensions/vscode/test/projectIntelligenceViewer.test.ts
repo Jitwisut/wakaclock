@@ -88,7 +88,11 @@ vi.mock("vscode", () => {
 
 describe("Project Intelligence command boundaries", () => {
   let subscriptions: ExtensionContext["subscriptions"];
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const setPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, "platform", { ...platform, value });
   beforeEach(() => {
+    // The feature only runs on macOS; CI runs these tests on Linux.
+    setPlatform("darwin");
     subscriptions = [];
     host.enabled = false;
     host.trusted = true;
@@ -103,6 +107,7 @@ describe("Project Intelligence command boundaries", () => {
   afterEach(() => {
     subscriptions.forEach(item => item.dispose());
     vi.restoreAllMocks();
+    Object.defineProperty(process, "platform", platform);
   });
 
   it("does not start Git without explicit opt-in", async () => {
@@ -122,6 +127,15 @@ describe("Project Intelligence command boundaries", () => {
     await host.commands.get("wakaclock.openProjectIntelligence")!();
     expect(host.information).toHaveBeenCalledTimes(2);
     expect(host.progress).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("does not start Git on another operating system, even when enabled", async () => {
+    const open = vi.spyOn(LocalGitReader, "open");
+    host.enabled = true;
+    setPlatform("linux");
+    await host.commands.get("wakaclock.openProjectIntelligence")!();
+    expect(host.information).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
   });
 
