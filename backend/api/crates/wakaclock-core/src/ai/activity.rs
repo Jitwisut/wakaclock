@@ -1070,6 +1070,8 @@ fn is_claude_non_activity_metadata(kind: &str, record: &Value) -> bool {
         "derived-from",
         "session-owner",
         "denial-counts",
+        // Announces a tool call; the assistant record's `tool_use` block is the marker.
+        "call-started",
     ]
     .contains(&kind)
     {
@@ -2865,12 +2867,20 @@ mod tests {
             "derived-from",
             "session-owner",
             "denial-counts",
+            "call-started",
         ] {
             let events =
                 claude_activity_record(&json!({"type": kind, "sessionId": "s1"}), &mut ctx, "cli")
                     .unwrap();
             assert!(events.is_empty(), "expected no activity for {kind}");
         }
+        // The shape Claude Code writes: it names the call but must neither add a second
+        // marker for it nor block the records after it.
+        let started = json!({"type":"call-started","sessionId":"s1","toolUseId":"toolu_1",
+            "name":"Bash","input":{"command":"SENSITIVE"},"promptUuid":"p","lastRowUuid":"r",
+            "timestamp":"2026-12-08T10:00:00Z"});
+        let skipped = claude_activity_record(&started, &mut ctx, "cli").unwrap();
+        assert!(skipped.is_empty());
         let assistant = claude_activity_record(
             &json!({
                 "type": "assistant",
