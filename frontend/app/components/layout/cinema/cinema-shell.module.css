@@ -381,7 +381,9 @@
     gap: 0.125rem;
   }
 
+  /* The page title gives up width first, so the account button never leaves the screen. */
   .slateTools {
+    flex-shrink: 0;
     gap: 0;
   }
 }
