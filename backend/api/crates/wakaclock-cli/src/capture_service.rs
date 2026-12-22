@@ -266,7 +266,8 @@ fn handoff_pending(
                 &event.session_id,
             ));
         }
-        if matches!(adapter.as_str(), "codex" | "claude-code") && event.kind == ActivityKind::ToolEnd
+        if matches!(adapter.as_str(), "codex" | "claude-code")
+            && event.kind == ActivityKind::ToolEnd
             && event.provenance == "native"
         {
             // Receipt readback scopes these operations by the collector used for the session ID.
@@ -913,7 +914,9 @@ async fn run_inner(
                 )?;
             }
         }
-        if !dry_run && date.is_none() && config.api_key.is_some()
+        if !dry_run
+            && date.is_none()
+            && config.api_key.is_some()
             && began.elapsed() < Duration::from_secs(10)
         {
             // Retry local evidence after handoff, outside the heartbeat budgets.
