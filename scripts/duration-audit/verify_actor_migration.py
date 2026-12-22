@@ -26,6 +26,8 @@ PRODUCTION_ROOTS = (
 # Compatibility adapters, storage columns/migrations, and the deprecated client type
 # are the only production locations allowed to mention the legacy field.
 ALLOWED_FILES = {
+    # Only a unit test asserts the deprecated boolean, next to its actor_type check.
+    "backend/api/crates/wakaclock-cli/src/ai_anchor.rs",
     "backend/api/crates/wakaclock-cli/src/broker.rs",
     # Codex transcript capture sets the deprecated boolean next to an explicit
     # actor_type = AiVerified so older clients and servers still read the row.
