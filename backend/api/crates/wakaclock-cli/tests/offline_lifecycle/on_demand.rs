@@ -492,9 +492,44 @@ async fn an_idle_collector_is_up_to_date_until_a_request_goes_unserved() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(1200))
         .unwrap();
+    let lock = fs::File::open(scopes(&home)[0].join("worker.lock")).unwrap();
+    lock.lock_exclusive().unwrap();
+    let waking = status(&home).await;
+    assert_eq!(waking["status"], "idle", "a live worker owns it: {waking}");
+    drop(lock);
     let stopped = status(&home).await;
     assert_eq!(stopped["status"], "stale", "{stopped}");
     assert_eq!(stopped["incomplete"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conflicting_transcript_blocks_neither_other_files_nor_the_worker_exit() {
+    let home = TempHome::new("on-demand-conflict");
+    let api = MockApi::start(&[(KEY_A, "account-1")]).await;
+    let start = chrono::Utc::now() - chrono::Duration::minutes(10);
+    codex_transcript(&home, "conflict", start);
+    trigger(&home, &api.url, KEY_A).await;
+    settled(&home).await;
+    let before = received(&api).await.len();
+
+    // The same turn again with another time, as a replaced file.
+    let moved = codex_transcript(&home, "conflict", start + chrono::Duration::minutes(1));
+    let copy = moved.with_extension("copy");
+    fs::copy(&moved, &copy).unwrap();
+    fs::rename(&copy, &moved).unwrap();
+    let healthy = codex_transcript(&home, "healthy", start);
+    append(&healthy, &codex_operation("healthy", start, 20));
+    trigger(&home, &api.url, KEY_A).await;
+    settled(&home).await;
+
+    let state = fs::read(home.path().join(".wakaclock/capture-state.json")).unwrap();
+    let state: Value = serde_json::from_slice(&state).unwrap();
+    assert_eq!(
+        state["parser_failure_codes"],
+        serde_json::json!(["activity_revision_conflict"]),
+        "{state}"
+    );
+    assert!(received(&api).await.len() > before, "healthy file not sent");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

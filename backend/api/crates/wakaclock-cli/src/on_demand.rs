@@ -117,8 +117,9 @@ fn schedule(scope: &QueueScope, antigravity: bool) -> Outcome<()> {
     mark(&directory.join(REQUEST))?;
     // The probe is released before the worker starts. Whoever probed successfully
     // always starts one, so a worker losing the lock to a probe is never the last.
+    // Shared, so that a concurrent status check never passes for a worker.
     let probe = open_lock(&directory)?;
-    if probe.try_lock_exclusive().is_err() {
+    if FileExt::try_lock_shared(&probe).is_err() {
         return Ok(());
     }
     drop(probe);
@@ -179,7 +180,7 @@ pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
     // Never recreate a removed directory: a deleted home stays deleted.
     while directory.is_dir() {
         let mut lock = open_lock(&directory)?;
-        if lock.try_lock_exclusive().is_err() {
+        if !acquire(&lock).await {
             return Ok(json!({"status":"already_running","passes":passes}));
         }
         lock.set_len(0)?;
@@ -193,6 +194,17 @@ pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
         }
     }
     Ok(json!({"status":"idle","passes":passes}))
+}
+
+/// A status check holds the lock for an instant; only a lasting holder is a worker.
+async fn acquire(lock: &fs::File) -> bool {
+    for _ in 0..5 {
+        if lock.try_lock_exclusive().is_ok() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
 }
 
 async fn work(config: &Config, api: &ApiClient, directory: &Path) -> Outcome<u32> {
@@ -348,11 +360,21 @@ fn served_by_other_collector(api: &ApiClient, since: chrono::DateTime<chrono::Ut
 }
 
 /// Work was requested and nobody has done it for a while: a real stop, as opposed to
-/// a quiet collector with nothing to collect.
+/// a quiet collector with nothing to collect. A live worker still owns the request
+/// however old it is: after the laptop slept, it collects within seconds of waking.
 pub fn overdue(scope: &str) -> bool {
-    let Ok(directory) = root().map(|root| root.join(scope)) else {
-        return false;
-    };
+    root().is_ok_and(|root| {
+        let directory = root.join(scope);
+        waiting_too_long(&directory) && !worker_alive(&directory)
+    })
+}
+
+/// Never creates the lock: reading a status leaves the directory as it was.
+fn worker_alive(directory: &Path) -> bool {
+    fs::File::open(directory.join(LOCK)).is_ok_and(|lock| FileExt::try_lock_shared(&lock).is_err())
+}
+
+fn waiting_too_long(directory: &Path) -> bool {
     [REQUEST, CLAIMED].iter().any(|name| {
         fs::metadata(directory.join(name))
             .and_then(|metadata| metadata.modified())
