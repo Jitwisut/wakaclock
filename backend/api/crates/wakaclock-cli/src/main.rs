@@ -24,6 +24,7 @@ mod capture_service;
 mod delivery_service;
 mod native_hooks;
 mod native_spool;
+mod on_demand;
 mod opencode_plugin;
 mod producer_handoff;
 mod producer_tool_boundary;
@@ -377,6 +378,12 @@ enum Commands {
         #[command(subcommand)]
         action: DeliveryAction,
     },
+    /// The short-lived worker started by activity; exits when nothing is left.
+    #[command(hide = true)]
+    OnDemand {
+        #[command(subcommand)]
+        action: OnDemandAction,
+    },
     /// Codex metadata activity collection, independent of delivery.
     Capture {
         #[command(subcommand)]
@@ -429,6 +436,11 @@ enum DoctorTarget {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum OnDemandAction {
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -1364,11 +1376,104 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let api_client = ApiClient::new(config.clone())?;
     let status_uploads = api_client.status_uploads();
+    let collection = collection_request(&cli.command)
+        .filter(|_| config.api_key.as_deref().is_some_and(|key| !key.is_empty()));
+    let scope = api_client.queue_scope();
     let result = run_command(cli, config, api_client).await;
+    // After the command, so its own data is stored before any pass looks for it, and
+    // on failure too: a refused send leaves rows in the queue.
+    if let Some(antigravity) = collection {
+        on_demand::request(&scope, antigravity);
+    }
     // Heartbeats are durable by now; this only lets a status snapshot still in flight
     // reach the server, so the dashboard sees this run's final queue state.
     status_uploads.settle(STATUS_SETTLE_LIMIT).await;
     result
+}
+
+/// Commands that record or announce activity ask for a collection pass; the value says
+/// whether Antigravity's own transcript should be read soon. Reads, configuration and
+/// the collectors themselves never do.
+fn collection_request(command: &Commands) -> Option<bool> {
+    match command {
+        Commands::Heartbeat { .. }
+        | Commands::HeartbeatBatch
+        | Commands::Sync {
+            dry_run: false,
+            transcript: None,
+            ..
+        }
+        | Commands::Ai {
+            action:
+                AiAction::Anchor
+                | AiAction::Emit { .. }
+                | AiAction::ProducerBatch { .. }
+                | AiAction::ToolBefore { .. }
+                | AiAction::ToolAfter { .. }
+                | AiAction::SessionStart { .. }
+                | AiAction::SessionEnd { .. },
+        } => Some(false),
+        // A repair queues what it recovered; nothing else announces those rows.
+        Commands::Capture {
+            action:
+                CaptureAction::Run {
+                    dry_run: false,
+                    date,
+                    transcript,
+                    ..
+                },
+        } => (date.is_some() || transcript.is_some()).then_some(false),
+        Commands::Ai {
+            action: AiAction::ActivityHook { adapter, .. },
+        } => Some(adapter == "antigravity"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod collection_request_tests {
+    use super::*;
+
+    fn requested(args: &[&str]) -> Option<bool> {
+        let args = std::iter::once("wakaclock").chain(args.iter().copied());
+        collection_request(&Cli::try_parse_from(args).unwrap().command)
+    }
+
+    #[test]
+    fn activity_asks_for_a_pass_and_nothing_else_does() {
+        let hook = |adapter| {
+            requested(&[
+                "ai",
+                "activity-hook",
+                "--adapter",
+                adapter,
+                "--surface",
+                "ide",
+            ])
+        };
+        assert_eq!(hook("antigravity"), Some(true));
+        assert_eq!(hook("codex"), Some(false));
+        for activity in [
+            &["sync", "--agent", "codex", "--automatic", "--json"][..],
+            &["capture", "run", "--date", "2026-12-20"],
+        ] {
+            assert_eq!(requested(activity), Some(false), "{activity:?}");
+        }
+        // The worker and the services run these; a request from them would never end.
+        for other in [
+            &["capture", "run", "--once"][..],
+            &["capture", "run"],
+            &["capture", "run", "--date", "2026-12-20", "--dry-run"],
+            &["capture", "status"],
+            &["delivery", "run", "--once"],
+            &["on-demand", "run"],
+            &["sync", "--dry-run"],
+            &["today", "--json"],
+            &["journal-health"],
+        ] {
+            assert_eq!(requested(other), None, "{other:?}");
+        }
+    }
 }
 
 /// The longest a command waits on exit for its delivery status upload to finish.
@@ -2921,6 +3026,9 @@ async fn run_command(
             };
             println!("{}", report);
         }
+        Commands::OnDemand {
+            action: OnDemandAction::Run,
+        } => println!("{}", on_demand::run(&config, &api_client).await?),
         Commands::Capture { action } => {
             let report = match action {
                 CaptureAction::Run {

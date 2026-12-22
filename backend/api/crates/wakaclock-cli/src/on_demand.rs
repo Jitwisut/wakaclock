@@ -1,0 +1,374 @@
+//! Event-driven capture and delivery: the work of the two background services
+//! without a resident process.
+//!
+//! A command that just recorded activity leaves a request and starts one detached
+//! worker. The worker waits for a fixed window so nearby events share one pass, runs
+//! the same `capture run --once` and `delivery run --once` rounds the services run,
+//! and exits as soon as a pass finds nothing new. No activity means no process.
+//!
+//! Only *when* a round runs changes here. Event identity, timestamps, intervals,
+//! queue backoff and retention belong to the rounds themselves.
+//!
+//! Requests are files, so they survive a killed worker: `request` is waiting,
+//! `claimed` is being worked on, and `claimed` is removed only after a complete pass.
+use fs2::FileExt;
+use serde_json::{json, Value};
+use std::{
+    error::Error,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime},
+};
+use wakaclock_core::{
+    api_client::ApiClient,
+    config::Config,
+    queue::{Queue, QueueScope},
+};
+
+/// Activity is collected once per window. Fixed from the start of the window, never
+/// extended by later events, so continuous work cannot postpone collection.
+const WINDOW: Duration = Duration::from_secs(120);
+/// How often the waiting worker looks at the wall clock and at Antigravity requests.
+const STEP: Duration = Duration::from_secs(15);
+/// Upper bound for one pass; anything left is picked up by the next window.
+const PASS_BUDGET: Duration = Duration::from_secs(90);
+/// A service or another one-shot run may hold a lock for one 10 s round.
+const BUSY_WAIT: Duration = Duration::from_secs(45);
+const MAX_FAILED_PASSES: u32 = 3;
+/// A request older than this with no worker alive means collection really stopped.
+const OVERDUE: Duration = Duration::from_secs(600);
+
+/// `off` keeps every command self-contained (tests, or a machine that runs the
+/// background services). Any other value, or none, enables the worker.
+const MODE_ENV: &str = "WAKACLOCK_ON_DEMAND";
+const WINDOW_ENV: &str = "WAKACLOCK_ON_DEMAND_WINDOW_MS";
+
+const REQUEST: &str = "request";
+const CLAIMED: &str = "claimed";
+/// Antigravity has no hook that syncs its own transcript; the capture service did it
+/// every 15 s. Its branch and project are read at sync time, so keep that latency.
+const ANTIGRAVITY: &str = "antigravity";
+const LOCK: &str = "worker.lock";
+
+type Outcome<T> = Result<T, Box<dyn Error>>;
+
+fn root() -> Outcome<PathBuf> {
+    Ok(wakaclock_core::runtime::directory()?.join("on-demand"))
+}
+
+/// Requests and workers are separate per server + account: a worker never serves a
+/// request made under another identity.
+fn scope_directory(scope: &QueueScope) -> Outcome<PathBuf> {
+    Ok(root()?.join(wakaclock_core::editor_health::scope_id(scope)))
+}
+
+fn window() -> Duration {
+    std::env::var(WINDOW_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(WINDOW, Duration::from_millis)
+}
+
+fn open_lock(directory: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join(LOCK))
+}
+
+/// Create the file unless it is already waiting. An existing request has not been
+/// claimed yet, so the pass that claims it starts after the caller's data was stored.
+fn mark(path: &Path) -> std::io::Result<()> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other.map(|_| ()),
+    }
+}
+
+/// Ask for a collection pass. Called after the command stored its own data. Failing
+/// to schedule never fails the command: the data is durable and the next event asks
+/// again.
+pub fn request(scope: &QueueScope, antigravity: bool) {
+    if std::env::var(MODE_ENV).is_ok_and(|mode| mode == "off") {
+        return;
+    }
+    let _ = schedule(scope, antigravity);
+}
+
+fn schedule(scope: &QueueScope, antigravity: bool) -> Outcome<()> {
+    let directory = scope_directory(scope)?;
+    fs::create_dir_all(&directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    }
+    if antigravity {
+        mark(&directory.join(ANTIGRAVITY))?;
+    }
+    mark(&directory.join(REQUEST))?;
+    // The probe is released before the worker starts. Whoever probed successfully
+    // always starts one, so a worker losing the lock to a probe is never the last.
+    let probe = open_lock(&directory)?;
+    if probe.try_lock_exclusive().is_err() {
+        return Ok(());
+    }
+    drop(probe);
+    spawn_worker()
+}
+
+fn spawn_worker() -> Outcome<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(["on-demand", "run"])
+        .current_dir(wakaclock_core::runtime::directory()?)
+        // Inherited pipes would keep the hook or editor waiting for this process.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // The services never saw the caller's editor, terminal or remote session, and
+    // those values label heartbeats. Keep only identity and this module's settings.
+    for (name, _) in std::env::vars_os() {
+        let Some(name) = name.to_str() else { continue };
+        let describes_caller = matches!(
+            name,
+            "TERM_PROGRAM"
+                | "EDITOR"
+                | "SSH_CONNECTION"
+                | "WSL_DISTRO_NAME"
+                | "REMOTE_CONTAINERS"
+                | "DEV_CONTAINER"
+        ) || name.starts_with("WAKACLOCK_")
+            && !matches!(
+                name,
+                "WAKACLOCK_API_KEY" | "WAKACLOCK_SERVER_URL" | "WAKACLOCK_RECOVERY_PROBE"
+            )
+            && name != WINDOW_ENV;
+        if describes_caller {
+            command.env_remove(name);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    command.spawn()?;
+    Ok(())
+}
+
+/// The worker. Returns when there is nothing left to do.
+pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
+    let directory = scope_directory(&api.queue_scope())?;
+    let mut passes = 0;
+    // Never recreate a removed directory: a deleted home stays deleted.
+    while directory.is_dir() {
+        let mut lock = open_lock(&directory)?;
+        if lock.try_lock_exclusive().is_err() {
+            return Ok(json!({"status":"already_running","passes":passes}));
+        }
+        lock.set_len(0)?;
+        writeln!(lock, "{}", std::process::id())?;
+        passes += work(config, api, &directory).await?;
+        drop(lock);
+        // A request made between the last look and the release found the lock held
+        // and started no worker, so it is ours.
+        if !directory.join(REQUEST).exists() {
+            break;
+        }
+    }
+    Ok(json!({"status":"idle","passes":passes}))
+}
+
+async fn work(config: &Config, api: &ApiClient, directory: &Path) -> Outcome<u32> {
+    let (request, claimed) = (directory.join(REQUEST), directory.join(CLAIMED));
+    let mut passes = 0;
+    let mut failed = 0;
+    loop {
+        wait(config, api, directory).await;
+        if !directory.is_dir() {
+            return Ok(passes);
+        }
+        if request.exists() {
+            fs::rename(&request, &claimed)?;
+        }
+        passes += 1;
+        // Newly read activity means work is still going on: look once more later, so
+        // the end of a session is collected even if no further event announces it.
+        let active = match pass(api).await {
+            Ok(active) => {
+                failed = 0;
+                if claimed.exists() {
+                    fs::remove_file(&claimed)?;
+                }
+                active
+            }
+            Err(_) => {
+                // The claim stays, for the next window or the next worker.
+                failed += 1;
+                if failed == MAX_FAILED_PASSES {
+                    return Ok(passes);
+                }
+                true
+            }
+        };
+        if !active && !request.exists() {
+            return Ok(passes);
+        }
+    }
+}
+
+/// Sleep until the window ends by the wall clock, so a laptop that slept through it
+/// collects on wake instead of starting the wait again.
+async fn wait(config: &Config, api: &ApiClient, directory: &Path) {
+    let window = window();
+    let started = SystemTime::now();
+    let antigravity = directory.join(ANTIGRAVITY);
+    // A clock set backwards ends the wait early instead of extending it.
+    let left = || {
+        let elapsed = started.elapsed().ok()?;
+        window.checked_sub(elapsed).filter(|left| !left.is_zero())
+    };
+    while let Some(left) = left() {
+        tokio::time::sleep(left.min(STEP)).await;
+        if antigravity.exists()
+            && fs::remove_file(&antigravity).is_ok()
+            && !wakaclock_core::runtime::paused("capture")
+        {
+            crate::run_bounded_agent_sync(config, api, "antigravity", Duration::from_secs(2)).await;
+        }
+    }
+}
+
+/// One complete collection. `Ok(true)` when it read new AI activity.
+async fn pass(api: &ApiClient) -> Outcome<bool> {
+    let began = Instant::now();
+    // An explicit `capture uninstall` where no service exists writes "0".
+    let capture_disabled =
+        fs::read_to_string(wakaclock_core::runtime::directory()?.join("capture-enabled"))
+            .is_ok_and(|value| value.trim() == "0");
+    let active = !capture_disabled && collect(api, began).await?;
+    deliver(api, began).await?;
+    Ok(active)
+}
+
+/// Run capture rounds until one moves nothing.
+async fn collect(api: &ApiClient, began: Instant) -> Outcome<bool> {
+    let since = chrono::Utc::now();
+    let mut active = false;
+    let mut boundaries_left = u64::MAX;
+    let mut busy_since = None;
+    loop {
+        let state = match crate::capture_service::run(true, false, None, None).await {
+            Ok(state) => state,
+            Err(error) if error.to_string() == crate::capture_service::ALREADY_RUNNING => {
+                if served_by_other_collector(api, since) {
+                    return Ok(active);
+                }
+                if busy_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_WAIT {
+                    return Err(error);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let count = |value: &Value| value.as_u64().unwrap_or(0);
+        let parsed = count(&state["parsed_records"]);
+        active |= parsed > 0;
+        // One round reads a bounded number of batches. Continue only while a round
+        // moves something; what stays pending after that waits for its own retry.
+        let ready = count(&state["tool_boundaries"]["ready"]);
+        let progress = parsed
+            + count(&state["queued"])
+            + count(&state["producer_spool"]["accepted"])
+            + count(&state["broker_handoff"]["processed"]);
+        let boundaries_moved = ready > 0 && ready < boundaries_left;
+        boundaries_left = ready;
+        if progress == 0 && !boundaries_moved {
+            return Ok(active);
+        }
+        if began.elapsed() >= PASS_BUDGET {
+            // Cursors are saved; the next window continues from them.
+            return Ok(true);
+        }
+    }
+}
+
+async fn deliver(api: &ApiClient, began: Instant) -> Outcome<()> {
+    let waiting_since = Instant::now();
+    loop {
+        match crate::delivery_service::run(true).await {
+            // `flushed` stops at zero on a refusal or an offline server. The queue
+            // keeps those rows and their own backoff.
+            Ok(state) if state["flushed"].as_u64().unwrap_or(0) == 0 => return Ok(()),
+            Ok(state) if state["pending"].as_u64() == Some(0) => return Ok(()),
+            Ok(_) if began.elapsed() >= PASS_BUDGET => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.to_string() == crate::delivery_service::ALREADY_RUNNING => {
+                let left = Queue::open()?.eligible_len_scoped(&api.queue_scope())?;
+                if left == 0 {
+                    return Ok(());
+                }
+                if waiting_since.elapsed() >= BUSY_WAIT {
+                    return Err(error);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Whoever holds `capture.lock` only counts once it finished a scan of this scope
+/// after the pass began; a busy lock alone proves nothing.
+fn served_by_other_collector(api: &ApiClient, since: chrono::DateTime<chrono::Utc>) -> bool {
+    let state = crate::capture_service::status();
+    state["scope"].as_str() == Some(&wakaclock_core::editor_health::scope_id(&api.queue_scope()))
+        && state["parsed_records"].is_u64()
+        && state["checked_at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at >= since)
+}
+
+/// Work was requested and nobody has done it for a while: a real stop, as opposed to
+/// a quiet collector with nothing to collect.
+pub fn overdue(scope: &str) -> bool {
+    let Ok(directory) = root().map(|root| root.join(scope)) else {
+        return false;
+    };
+    [REQUEST, CLAIMED].iter().any(|name| {
+        fs::metadata(directory.join(name))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > OVERDUE)
+    })
+}
+
+/// The running binary's digest. It cannot change while this process lives, and the
+/// file is over 100 MB, so repeated rounds in one worker read it once.
+pub fn executable_hash() -> Outcome<String> {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(hash) = HASH.get() {
+        return Ok(hash.clone());
+    }
+    let hash = crate::runtime_service::executable_hash()?;
+    Ok(HASH.get_or_init(|| hash).clone())
+}

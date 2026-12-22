@@ -29,6 +29,7 @@ import { StatusBarController } from "./statusBar";
 import { resolveHost } from "./hostIdentity";
 import { SingleFlight } from "./singleFlight";
 import { RooBridge, cachedRooProfile, rooProfileOwner, type RooSpool, type RooPublicApi } from "./rooBridge";
+import type { JournalHealth } from "./heartbeatJournal";
 import { registerJournalRecoveryCommands } from "./journalRecoveryCommands";
 import { maybePromptForApiKey } from "./apiKeyPrompt";
 import { maybeOfferAiSetup } from "./aiSetupPrompt";
@@ -86,6 +87,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     async () => (await getStoredApiKey(context.secrets)) ?? (await getPendingApiKey(context.secrets))
   );
   const presenceHeartbeat = createPresenceHeartbeatPing(configService, cliService);
+  context.subscriptions.push(vscode.window.onDidChangeWindowState((state) => {
+    if (state.focused) statusBar.handleFocus();
+  }));
+  const reconcileAuthorship = () => { void activeBufferManager?.reconcileMatchedAuthorship(); };
   const bufferManager = new HeartbeatBufferManager(
     () => configService.getSnapshot(),
     cliService,
@@ -93,6 +98,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     () => {
       statusBar.handleHeartbeatSent();
       presenceHeartbeat();
+      reconcileAuthorship();
       void cliService.syncAiActivity().catch((error) =>
         logger.debug("on-demand AI sync after heartbeat was deferred", {
           error: error instanceof Error ? error.message : String(error),
@@ -121,8 +127,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const workspaceId = createHash("sha256").update(context.storageUri?.fsPath ?? "no-workspace").digest("hex");
   bufferManager.setAttributionOwnerScopes(sidecarScopes);
   bufferManager.enableJournal(path.join(context.globalStorageUri.fsPath, "editor-journals", journalScope, workspaceId), journalScope, verifiedJournalScopes.filter(scope => scope !== journalScope).map(scope => path.join(context.globalStorageUri.fsPath, "editor-journals", scope, workspaceId)));
-  const reconcileAuthorship = () => { void bufferManager.reconcileMatchedAuthorship(); };
-  const authorshipTimer = setInterval(reconcileAuthorship, 15_000);
+  // New evidence and sent heartbeats start it at once; the timer only retries receipts
+  // that were still waiting then.
+  const authorshipTimer = setInterval(reconcileAuthorship, 120_000);
   context.subscriptions.push({dispose:() => clearInterval(authorshipTimer)});
   try {
     const watcher = fs.watch(path.join(os.homedir(), ".wakaclock"), (_event, filename) => {
@@ -135,6 +142,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let journalPublication: Promise<void> | undefined;
   let journalFault: string | undefined;
   let healthHandoffFailed = false;
+  // Health is checked locally every 15 s, but a CLI process starts only when it changed,
+  // plus one keepalive inside the 5 minutes after which readers call it stale.
+  let publishedJournal: { health: string; pending: boolean; at: number } | undefined;
+  const journalPublicationDue = (health: JournalHealth) => {
+    const next = { health: JSON.stringify([health.status, health.errorCode, health.deadLetter, health.historicalIncomplete]), pending: health.pending > 0, at: Date.now() };
+    const age = next.at - (publishedJournal?.at ?? 0);
+    const due = publishedJournal?.health !== next.health || age >= 240_000 || (publishedJournal.pending !== next.pending && age >= 60_000);
+    if (due) publishedJournal = next;
+    return due;
+  };
   const publishJournal = () => {
     if (journalPublication) return;
     const health = bufferManager.getJournalHealth();
@@ -145,9 +162,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         else if (journalFault && journalFault !== "journal_historical_incomplete") void vscode.window.showInformationMessage(health.historicalIncomplete ? "AtoAxis: journal writer recovered; historical data remains incomplete. Delivery evidence is checked separately." : "AtoAxis: activity journal recovered. Delivery completeness is checked separately.");
         journalFault = fault;
       }
+      if (!journalPublicationDue(health)) return;
       journalPublication = cliService.publishJournalHealth(journalScope, journalCollectorId, health)
         .then(() => { healthHandoffFailed = false; })
-        .catch(() => { if (!healthHandoffFailed) logger.warn("Editor journal health handoff unavailable; private activity remains retained."); healthHandoffFailed = true; })
+        .catch(() => { publishedJournal = undefined; if (!healthHandoffFailed) logger.warn("Editor journal health handoff unavailable; private activity remains retained."); healthHandoffFailed = true; })
         .finally(() => { journalPublication = undefined; });
     }
   };

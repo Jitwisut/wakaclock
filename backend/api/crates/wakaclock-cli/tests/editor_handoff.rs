@@ -20,6 +20,7 @@ impl Home {
         command
             .args(args)
             .env_clear()
+            .env("WAKACLOCK_ON_DEMAND", "off")
             .env("HOME", &self.0)
             .env("USERPROFILE", &self.0)
             .env("APPDATA", self.0.join("appdata"))

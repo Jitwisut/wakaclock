@@ -101,7 +101,9 @@ is required.
 - Resuming the same file after a gap starts a new heartbeat window; gaps over 120 seconds
   are never counted, even when the deprecated `idleMinutes` setting is 15
 - CLI delivery is serialized and retains activity that arrives while a request is in flight
-- The status bar refreshes every 15 seconds and renders local activity immediately without
+- The status bar refreshes after each sent heartbeat, about 2.5 minutes later for collected
+  AI activity, and when the window regains focus; an idle window does not poll the server
+- The status bar renders local activity immediately without
   creating a persisted or visual tail after the final event
 
 ## Supported editors

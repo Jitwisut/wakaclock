@@ -73,6 +73,19 @@ impl Health {
         }
     }
 }
+/// The capture CLI ran on demand, not as a service; it marks its own stages
+/// (`build_version` in `wakaclock-cli/src/capture_service.rs`).
+fn reports_on_demand(device: &DeliveryStatusDevice) -> bool {
+    device
+        .capture
+        .as_ref()
+        .and_then(|capture| capture.pipeline.as_ref())
+        .is_some_and(|stages| {
+            stages
+                .iter()
+                .any(|stage| stage.version.ends_with(".on-demand"))
+        })
+}
 pub fn device_health(
     devices: &[DeliveryStatusDevice],
     capture: bool,
@@ -98,8 +111,23 @@ pub fn device_health(
             .unwrap();
     }
     let at = devices.iter().map(|d| d.captured_at).min();
+    // An on-demand client reports nothing while nothing happens: judge its old snapshot
+    // at the time it was taken. Anything wrong in it keeps its own status.
+    let idle = devices
+        .first()
+        .filter(|device| device.status == "stale" && reports_on_demand(device));
+    let now = idle.map_or(now, |device| device.captured_at);
+    // Activity after a break is reported at once and collected about two minutes later.
+    // Until then capture is judged at its last pass and reported as in progress.
+    let collected_at = devices
+        .first()
+        .filter(|device| capture && idle.is_none() && reports_on_demand(device))
+        .and_then(|device| device.capture.as_ref())
+        .map(|capture| capture.captured_at)
+        .filter(|at| now.signed_duration_since(*at).num_seconds() > 300);
+    let scan_now = collected_at.unwrap_or(now);
     for d in devices {
-        if d.status != "fresh" {
+        if d.status != "fresh" && idle.is_none() {
             return Health::new(d.status, "snapshot_not_fresh", at, "own_account");
         }
         if capture {
@@ -109,7 +137,7 @@ pub fn device_health(
             if c.pipeline.as_ref().is_some_and(|stages| {
                 stages
                     .iter()
-                    .any(|stage| stage.assessment(now) == "critical")
+                    .any(|stage| stage.assessment(scan_now) == "critical")
             }) {
                 return Health::new("failure", "pipeline_needs_attention", at, "own_account");
             }
@@ -129,9 +157,9 @@ pub fn device_health(
             {
                 return Health::new("partial", "journal_not_ready", at, "own_account");
             }
-            if !(0..=300).contains(&now.signed_duration_since(c.captured_at).num_seconds())
+            if !(0..=300).contains(&scan_now.signed_duration_since(c.captured_at).num_seconds())
                 || c.last_scan_success_at.is_none_or(|a| {
-                    !(0..=300).contains(&now.signed_duration_since(a).num_seconds())
+                    !(0..=300).contains(&scan_now.signed_duration_since(a).num_seconds())
                 })
             {
                 return Health::new("stale", "capture_scan_stale", at, "own_account");
@@ -148,7 +176,7 @@ pub fn device_health(
                 );
             };
             if spool.last_scan_success_at.is_none_or(|scan| {
-                !(0..=300).contains(&now.signed_duration_since(scan).num_seconds())
+                !(0..=300).contains(&scan_now.signed_duration_since(scan).num_seconds())
             }) {
                 return Health::new(
                     "unconfirmed",
@@ -169,7 +197,7 @@ pub fn device_health(
                 );
             };
             for stage in stages {
-                let state = stage.assessment(now);
+                let state = stage.assessment(scan_now);
                 if state != "complete" {
                     return Health::new(
                         match state {
@@ -204,9 +232,21 @@ pub fn device_health(
             }
         }
     }
+    if collected_at.is_some() {
+        return Health::new(
+            "pending",
+            "collection_in_progress",
+            collected_at,
+            "own_account",
+        );
+    }
     Health::new(
         "observed",
-        "fresh_snapshot_only_not_capture_certification",
+        if idle.is_some() {
+            "idle_since_snapshot"
+        } else {
+            "fresh_snapshot_only_not_capture_certification"
+        },
         at,
         "own_account",
     )
@@ -393,6 +433,55 @@ mod tests {
                 version: "fixture".into(),
             }]);
         assert_eq!(health(s.clone(), true).status, "observed");
+        // The same clean snapshot an hour later: a service stopped, an on-demand client idled.
+        let later = |snapshot: &DeliveryQueueSnapshot, capture| {
+            let after = now + Duration::hours(1);
+            device_health(
+                &[DeliveryStatusDevice::from_received(
+                    ReceivedDeliverySnapshot {
+                        snapshot: snapshot.clone(),
+                        received_at: now,
+                    },
+                    after,
+                )],
+                capture,
+                after,
+            )
+        };
+        assert_eq!(later(&s, true).status, "stale");
+        let mut idle = s.clone();
+        // Clear the backlog, dead letter and refusal set above.
+        idle.pending = Some(0);
+        idle.dead_letter = Some(0);
+        idle.details.as_mut().unwrap().backlog_error = None;
+        idle.capture.as_mut().unwrap().pipeline.as_mut().unwrap()[0].version =
+            "0.2.0-abc.on-demand".into();
+        for capture in [true, false] {
+            assert_eq!(later(&idle, capture).reason, "idle_since_snapshot");
+        }
+        // Back at work: a new report that still carries the capture state of the last pass.
+        let resumed = |snapshot: &DeliveryQueueSnapshot| {
+            let after = now + Duration::hours(1);
+            let mut snapshot = snapshot.clone();
+            snapshot.captured_at = after;
+            let capture = snapshot.capture.as_mut().unwrap();
+            capture.editor_journal.as_mut().unwrap().last_observed_at = after;
+            let received = ReceivedDeliverySnapshot {
+                snapshot,
+                received_at: after,
+            };
+            device_health(
+                &[DeliveryStatusDevice::from_received(received, after)],
+                true,
+                after,
+            )
+        };
+        assert_eq!(resumed(&idle).reason, "collection_in_progress");
+        assert_eq!(resumed(&s).status, "stale");
+        idle.pending = Some(2);
+        assert_eq!(later(&idle, false).status, "pending");
+        idle.capture.as_mut().unwrap().parser_errors = 1;
+        assert_eq!(later(&idle, true).reason, "capture_not_ready");
         s.capture
             .as_mut()
             .unwrap()

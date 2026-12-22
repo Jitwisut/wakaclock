@@ -294,11 +294,12 @@ fn save(path: &Path, state: &Value) -> Result<(), Box<dyn std::error::Error>> {
     fs::rename(temporary_path, path)?;
     Ok(())
 }
+pub(crate) const ALREADY_RUNNING: &str = "capture collector already running";
 #[derive(Debug)]
 struct CollectorAlreadyRunning;
 impl std::fmt::Display for CollectorAlreadyRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("capture collector already running")
+        f.write_str(ALREADY_RUNNING)
     }
 }
 impl std::error::Error for CollectorAlreadyRunning {}
@@ -320,18 +321,31 @@ fn assess_status(mut state: Value, now: chrono::DateTime<Utc>) -> Value {
     };
     let checked_age = age("checked_at");
     let scan_age = age("last_scan_success_at");
-    let stale = checked_age.is_some_and(|age| age > 300) || scan_age.is_some_and(|age| age > 300);
+    let aged = checked_age.is_some_and(|age| age > 300) || scan_age.is_some_and(|age| age > 300);
     let known = state["schema_version"].as_u64() == Some(2)
         && state["enabled"].as_bool() == Some(true)
         && checked_age.is_some_and(|age| age >= -60)
         && scan_age.is_some_and(|age| age >= -60)
         && state["pending"].as_u64().is_some()
         && state["parser_errors"].as_u64().is_some();
+    // An on-demand collector exits when a pass finds nothing left. Its last clean
+    // result stays the truth until activity asks for another pass; only a request
+    // nobody served means it stopped. A service must keep reporting instead.
+    let idle = aged
+        && known
+        && state["status"] == "fresh"
+        && state["run_mode"] == "on_demand"
+        && state["request_overdue"] != true
+        && state["pending"].as_u64() == Some(0)
+        && state["parser_errors"].as_u64() == Some(0);
+    let stale = aged && !idle;
     if state["status"] == "fresh" {
         if stale {
             state["status"] = json!("stale");
         } else if !known {
             state["status"] = json!("unavailable");
+        } else if idle {
+            state["status"] = json!("idle");
         }
     }
     state["stale"] = json!(stale);
@@ -339,19 +353,86 @@ fn assess_status(mut state: Value, now: chrono::DateTime<Utc>) -> Value {
         state["incomplete"].as_bool().unwrap_or(true)
             || !known
             || stale
-            || state["status"] != "fresh"
+            || !(idle || state["status"] == "fresh")
             || state["pending"].as_u64() != Some(0)
             || state["parser_errors"].as_u64() != Some(0)
     );
     state
 }
 pub fn status() -> Value {
-    let state = directory()
+    let now = Utc::now();
+    let mut state = saved_state();
+    if state["run_mode"] == "on_demand" {
+        state["request_overdue"] = json!(state["scope"]
+            .as_str()
+            .is_some_and(crate::on_demand::overdue));
+    }
+    let mut state = assess_status(state, now);
+    if let Some(gap) = recent_gap(now) {
+        state["gap"] = gap;
+    }
+    state
+}
+fn saved_state() -> Value {
+    directory()
         .ok()
         .and_then(|d| fs::read(d.join("capture-state.json")).ok())
         .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or_else(|| json!({"status":"unavailable"}));
-    assess_status(state, Utc::now())
+        .unwrap_or_else(|| json!({"status":"unavailable"}))
+}
+
+const GAP_FILE: &str = "capture-gap.json";
+/// A detected gap stays visible this long; `capture run --date` can recover it.
+const GAP_VISIBLE_DAYS: i64 = 7;
+
+fn timestamp(value: &Value) -> Option<chrono::DateTime<Utc>> {
+    value
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+}
+
+fn recent_gap(now: chrono::DateTime<Utc>) -> Option<Value> {
+    let bytes = fs::read(directory().ok()?.join(GAP_FILE)).ok()?;
+    let gap: Value = serde_json::from_slice(&bytes).ok()?;
+    let detected = timestamp(&gap["detected_at"])?;
+    (now.signed_duration_since(detected).num_days() < GAP_VISIBLE_DAYS).then_some(gap)
+}
+
+/// Live capture never imports activity older than 24 hours from a transcript it sees
+/// for the first time. When no round ran for longer than that, sessions started in
+/// between lose their older part. Count them so the loss is reported, not silent.
+/// A transcript with a saved cursor continues from it and loses nothing.
+fn sources_outside_window(
+    store: &ActivityStore,
+    scope: &str,
+    sources: &[ActivitySource],
+    last_round: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+) -> u32 {
+    let cutoff = now - chrono::Duration::hours(24);
+    if last_round >= cutoff {
+        return 0;
+    }
+    let missed = sources.iter().filter(|input| {
+        let Ok(metadata) = fs::metadata(&input.path) else {
+            return false;
+        };
+        let Ok(modified) = metadata.modified().map(chrono::DateTime::<Utc>::from) else {
+            return false;
+        };
+        // Without a creation time only a file that also ended before the cutoff is certain.
+        let started = metadata
+            .created()
+            .map_or(modified, chrono::DateTime::<Utc>::from)
+            .min(modified);
+        modified > last_round
+            && started < cutoff
+            && store
+                .cursor(scope, &source_key(input))
+                .is_ok_and(|cursor| cursor.file_identity.is_empty())
+    });
+    missed.count() as u32
 }
 #[derive(Clone)]
 struct ActivitySource {
@@ -367,6 +448,16 @@ fn scan_source_identity(source: &ActivitySource) -> String {
         source.surface,
         source.path.to_string_lossy()
     ))
+}
+
+/// The saved-cursor key of a live source.
+fn source_key(input: &ActivitySource) -> String {
+    let identity = format!("{}\0live", input.path.to_string_lossy());
+    opaque(&if input.adapter == "codex" && !input.metadata_contract {
+        identity
+    } else {
+        format!("{}\0{}\0{}", input.adapter, input.surface, identity)
+    })
 }
 
 fn sources(scope: &str) -> Vec<ActivitySource> {
@@ -433,12 +524,7 @@ fn unvisited_backlog(
 ) -> u32 {
     let mut count = 0;
     for input in sources {
-        let identity = format!("{}\0{}", input.path.to_string_lossy(), "live");
-        let source = opaque(&if input.adapter == "codex" && !input.metadata_contract {
-            identity
-        } else {
-            format!("{}\0{}\0{}", input.adapter, input.surface, identity)
-        });
+        let source = source_key(&input);
         let Ok(cursor) = store.cursor(scope, &source) else {
             continue;
         };
@@ -512,11 +598,26 @@ async fn run_inner(
     } else {
         Some(ActivityStore::open(&dir.join("capture.db"))?)
     };
-    let binary_hash = crate::runtime_service::executable_hash()?;
-    if !dry_run {
+    let binary_hash = crate::on_demand::executable_hash()?;
+    // Short-lived runs start often. Their last finished round stays readable until the
+    // next one finishes, or every pass would briefly look like missing data; a run that
+    // dies in between leaves its request, which `request_overdue` reports.
+    let previous_state = saved_state();
+    let mut last_round = timestamp(&previous_state["last_round_at"]);
+    // Reading one day or one transcript is a repair, not a round of live collection:
+    // how this machine collects and when it last did so stay as they were.
+    let repair = date.is_some() || transcript.is_some();
+    let run_mode = match previous_state["run_mode"].as_str() {
+        Some("service") if repair => "service",
+        _ if once || repair => "on_demand",
+        _ => "service",
+    };
+    let on_demand = run_mode == "on_demand";
+    let keep_previous = on_demand && last_round.is_some();
+    if !dry_run && !keep_previous {
         save(
             &dir.join("capture-state.json"),
-            &json!({"schema_version":2,"checked_at":Utc::now(),"status":"starting","pid":std::process::id(),"binary_sha256":binary_hash,"incomplete":true}),
+            &json!({"schema_version":2,"checked_at":Utc::now(),"status":"starting","run_mode":run_mode,"last_round_at":last_round,"last_scan_success_at":previous_state["last_scan_success_at"],"pid":std::process::id(),"binary_sha256":binary_hash,"incomplete":true}),
         )?;
     }
     let mut interval = tokio::time::interval(Duration::from_secs(15));
@@ -678,6 +779,15 @@ async fn run_inner(
             }
         }
         paths.sort_by(|a, b| a.adapter.cmp(&b.adapter).then(a.path.cmp(&b.path)));
+        if let (Some(store), Some(last), None, None) = (&store, last_round, &date, &transcript) {
+            let missed = sources_outside_window(store, &scope, &paths, last, now);
+            if missed > 0 {
+                save(
+                    &dir.join(GAP_FILE),
+                    &json!({"from":last,"to":now - chrono::Duration::hours(24),"sources":missed,"detected_at":now}),
+                )?;
+            }
+        }
         let scan_checkpoint = dir.join(format!("capture-scan-cursor-{scope}.metadata"));
         if !dry_run && date.is_none() {
             if scan_checkpoint.is_symlink() {
@@ -934,10 +1044,13 @@ async fn run_inner(
             .transpose()?
             .unwrap_or(0)
             .saturating_add(unread_sources);
+        // The suffix tells the dashboard that this collector reports only when it runs
+        // (`isOnDemandCollector`); the stage contract has no field for it.
         let build_version = format!(
-            "{}-{}",
+            "{}-{}{}",
             env!("CARGO_PKG_VERSION"),
-            env!("WAKACLOCK_GIT_SHA")
+            env!("WAKACLOCK_GIT_SHA"),
+            if on_demand { ".on-demand" } else { "" }
         );
         let context_unconfigured = context_is_unconfigured(&context);
         let stage = |name: &str, value: &Value, status: &str| {
@@ -1042,9 +1155,12 @@ async fn run_inner(
             || broker_handoff["dead_lettered"]
                 .as_u64()
                 .is_some_and(|n| n > 0);
-        let state = json!({"schema_version":2,"checked_at":now,"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if scanned==0{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&scanned>0{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":incomplete,"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
+        let state = json!({"schema_version":2,"checked_at":now,"run_mode":run_mode,"last_round_at":if repair{last_round}else{Some(now)},"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if scanned==0{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&scanned>0{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":incomplete,"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
         if !dry_run {
             save(&dir.join("capture-state.json"), &state)?;
+            if !repair {
+                last_round = Some(now);
+            }
         }
         if once || dry_run || date.is_some() {
             return Ok(state);

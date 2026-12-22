@@ -31,6 +31,9 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "offline_lifecycle/on_demand.rs"]
+mod on_demand;
+
 const CLI_TIMEOUT: Duration = Duration::from_secs(60);
 
 // Fixture credentials. They are not real keys and are only ever sent to the
@@ -98,6 +101,7 @@ struct ReceivedHeartbeat {
     bearer: String,
     heartbeat_id: String,
     time: Option<f64>,
+    payload: Value,
 }
 
 struct MockState {
@@ -114,6 +118,9 @@ struct MockState {
     received: Vec<ReceivedHeartbeat>,
     heartbeat_requests: usize,
     bulk_heartbeat_requests: usize,
+    status_snapshots: Vec<Value>,
+    /// Contract versions the receiver accepts; the live server accepts 2 and 3.
+    capture_versions: Vec<u8>,
 }
 
 struct MockApi {
@@ -140,6 +147,8 @@ impl MockApi {
             received: Vec::new(),
             heartbeat_requests: 0,
             bulk_heartbeat_requests: 0,
+            status_snapshots: Vec::new(),
+            capture_versions: vec![2],
         }));
         let shared = state.clone();
         let task = tokio::spawn(async move {
@@ -255,7 +264,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
         let mut state = state.lock().await;
         let account = state.accounts.get(&bearer).cloned();
         match (method.as_str(), path.as_str(), account) {
-            ("GET", "/api/v2/capabilities", _) => (200,None,serde_json::json!({"data":{"capture_activity_versions":[2],"capture_status_supported":true,"delivery_snapshot_versions":[1,2]}}).to_string()),
+            ("GET", "/api/v2/capabilities", _) => (200,None,serde_json::json!({"data":{"capture_activity_versions":state.capture_versions,"capture_status_supported":true,"delivery_snapshot_versions":[1,2]}}).to_string()),
             (_, _, None) => (401, None, r#"{"error":"invalid api key"}"#.to_string()),
             ("GET", "/api/v1/status_bar/today", Some(account)) => match state.today {
                 Reply::Ok => (
@@ -302,6 +311,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
                                         .unwrap_or_default()
                                         .to_string(),
                                     time: item.get("time").and_then(Value::as_f64),
+                                    payload: item,
                                 });
                             }
                             if state.accept_drop_once {
@@ -314,6 +324,11 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
                     }
                     reply => error_reply(reply),
                 }
+            }
+            ("POST", "/api/v2/me/delivery-status", Some(_)) => {
+                let snapshot = serde_json::from_slice(body).unwrap_or(Value::Null);
+                state.status_snapshots.push(snapshot);
+                (404, None, r#"{"error":"not found"}"#.to_string())
             }
             _ => (404, None, r#"{"error":"not found"}"#.to_string()),
         }
@@ -436,6 +451,7 @@ async fn cli_with_input(
         .env("WAKACLOCK_SERVER_URL", server_url)
         .env("WAKACLOCK_API_KEY", api_key)
         .env("WAKACLOCK_RECOVERY_PROBE", "1")
+        .env("WAKACLOCK_ON_DEMAND", "off")
         .current_dir(home.path())
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -1938,6 +1954,7 @@ async fn backlog_1191_across_three_days_drains_on_idle_worker_ticks() {
         .env("WAKACLOCK_SERVER_URL", &api.url)
         .env("WAKACLOCK_API_KEY", KEY_A)
         .env("WAKACLOCK_RECOVERY_PROBE", "1")
+        .env("WAKACLOCK_ON_DEMAND", "off")
         .current_dir(home.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

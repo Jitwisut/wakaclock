@@ -2,6 +2,9 @@ import type { DeliveryStatusResponse } from '@/lib/wakaclock/measurement-types';
 import { assessPipeline, healthRank } from '@/lib/wakaclock/pipeline-health';
 
 export interface DeliveryHealth {
+  /** Set for an on-demand collector: complete up to this time (state `complete`), or
+   * complete up to it with newer activity still being collected (state `pending`). */
+  asOf?: string;
   deadLetter: number;
   incomplete: boolean;
   message: string;
@@ -25,7 +28,8 @@ const isIdleOnDemand = (device: DeliveryDevice) =>
 
 const isCleanlyStoppedEditor = (
   journal: NonNullable<DeliveryDevice['capture']>['editor_journal']
-) => Boolean(journal && journal.status === 'stopped' && !journal.dead_letter && journal.pending === 0);
+) =>
+  Boolean(journal && journal.status === 'stopped' && !journal.dead_letter && journal.pending === 0);
 
 /** On an on-demand device a closed or idle editor (or one that exited before its final
  * report) leaves a journal that is stopped, unavailable, stale or an aged-out ready with
@@ -41,14 +45,107 @@ const isClosedEditor = (device: DeliveryDevice) => {
   );
 };
 
-/** A successful new send is separate from a fully reconciled queue. Missing v2
- * details and old snapshots cannot establish completeness. */
-// Each branch is one ordered delivery/pipeline signal; splitting it would obscure the precedence.
-// eslint-disable-next-line sonarjs/cognitive-complexity
+/** The capture CLI ran on demand instead of as a service. It marks its own stages
+ * (`build_version` in the CLI's `capture_service.rs`), because it reports only when
+ * activity makes it run. */
+const isOnDemandCollector = (device: DeliveryDevice) =>
+  Boolean(device.capture?.pipeline?.some((stage) => stage.version.endsWith('.on-demand')));
+
+const STALE_AFTER_MS = 300_000;
+
+/** The device as if its capture evidence had been observed at `at`: every age inside the
+ * evidence stays what it was when the pass ran. */
+function withCaptureAt(device: DeliveryDevice, at: number): DeliveryDevice {
+  const capture = device.capture!;
+  const shift = at - Date.parse(capture.captured_at);
+  const moved = <T extends null | string | undefined>(iso: T) =>
+    iso ? new Date(Date.parse(iso) + shift).toISOString() : iso;
+  const spool = capture.producer_spool;
+  return {
+    ...device,
+    capture: {
+      ...capture,
+      captured_at: new Date(at).toISOString(),
+      last_scan_success_at: moved(capture.last_scan_success_at),
+      producer_spool: spool && {
+        ...spool,
+        last_scan_success_at: moved(spool.last_scan_success_at),
+      },
+      pipeline: capture.pipeline?.map((stage) => ({
+        ...stage,
+        last_observed_at: moved(stage.last_observed_at),
+        oldest_pending_at: moved(stage.oldest_pending_at),
+      })),
+    },
+  } as DeliveryDevice;
+}
+
+/** One device. An on-demand collector runs only when activity asks for it, so silence is
+ * judged at the time of its last evidence instead of being called stale. Backlog,
+ * failures and unconfirmed parts keep their own state; a service that stops reporting is
+ * still stale. */
+function assessDevice(
+  data: DeliveryStatusResponse,
+  device: DeliveryDevice,
+  now: number
+): DeliveryHealth {
+  const health = assessDelivery({ ...data, devices: [device] }, false, now);
+  if (health.state !== 'stale' || !isOnDemandCollector(device)) return health;
+  const reported = Date.parse(device.captured_at);
+  const collected = Date.parse(device.capture!.captured_at);
+  if (now - reported > STALE_AFTER_MS || device.status === 'stale') {
+    // Nothing reported for a while: true as of the last report. Activity reported after
+    // the last pass, and never collected, is not complete.
+    if (reported - collected > STALE_AFTER_MS) return health;
+    const then = { ...device, received_at: device.captured_at, status: 'fresh' as const };
+    const past = assessDelivery({ ...data, devices: [then] }, false, reported);
+    if (past.state !== 'complete') return health;
+    return {
+      ...past,
+      asOf: device.captured_at,
+      message: `No new activity reported since ${formatWhen(device.captured_at)}. Everything up to then is synced.`,
+    };
+  }
+  // Activity after a break is reported at once and collected about two minutes later.
+  const current = withCaptureAt(device, now);
+  const present = assessDelivery({ ...data, devices: [current] }, false, now);
+  if (present.state !== 'complete') return present;
+  const asOf = device.capture!.captured_at;
+  return {
+    ...present,
+    asOf,
+    incomplete: true,
+    message: `AI activity is complete up to ${formatWhen(asOf)}. Newer activity is being collected.`,
+    state: 'pending',
+  };
+}
+
 export function deliveryHealth(
   data: DeliveryStatusResponse | undefined,
   unavailable = false,
   now = Date.now()
+): DeliveryHealth {
+  const health = assessDelivery(data, unavailable, now);
+  if (health.state !== 'stale' || !data?.devices.some((device) => isOnDemandCollector(device))) {
+    return health;
+  }
+  const devices = data.devices.map((device) => assessDevice(data, device, now));
+  const rank = Math.max(...devices.map((device) => healthRank[device.state]));
+  const worst = devices.filter((device) => healthRank[device.state] === rank);
+  // Among equals the device with the oldest evidence limits what can be claimed.
+  const dated = worst.filter((device) => device.asOf);
+  const [oldest = worst[0]] = dated.sort((a, b) => a.asOf!.localeCompare(b.asOf!));
+  return { ...oldest, pending: health.pending, deadLetter: health.deadLetter };
+}
+
+/** A successful new send is separate from a fully reconciled queue. Missing v2
+ * details and old snapshots cannot establish completeness. */
+// Each branch is one ordered delivery/pipeline signal; splitting it would obscure the precedence.
+// eslint-disable-next-line sonarjs/cognitive-complexity
+function assessDelivery(
+  data: DeliveryStatusResponse | undefined,
+  unavailable: boolean,
+  now: number
 ): DeliveryHealth {
   const devices = data?.devices ?? [];
   const pending = devices.reduce((n, device) => n + (device.pending ?? 0), 0);
@@ -236,11 +333,14 @@ const formatWhen = (iso: string) =>
  * It reads the same `deliveryHealth` state (no new thresholds) and names the
  * reported cause instead of listing every pipeline field. */
 export function syncSummary(
-  health: Pick<DeliveryHealth, 'message' | 'pending' | 'state'>,
+  health: Pick<DeliveryHealth, 'asOf' | 'message' | 'pending' | 'state'>,
   devices: DeliveryDevice[]
 ): SyncSummary {
   if (health.state === 'complete') {
-    return { tone: 'ok', title: 'All activity synced', detail: health.message };
+    const title = health.asOf
+      ? `Up to date as of ${formatWhen(health.asOf)}`
+      : 'All activity synced';
+    return { tone: 'ok', title, detail: health.message };
   }
   const tone: SyncTone = health.state === 'critical' ? 'attention' : 'syncing';
   // Capture, journal or spool failures outrank the delivery backlog in deliveryHealth;
@@ -292,5 +392,6 @@ export function syncSummary(
       detail: 'Totals may rise as queued activity arrives.',
     };
   }
+  if (health.asOf) return { tone, title: 'Collecting recent activity', detail: health.message };
   return { tone, title: 'Sync not confirmed', detail: health.message };
 }
