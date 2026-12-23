@@ -27,6 +27,9 @@ export interface AgentPluginsSyncOptions {
  * extension to the five adapters known when it was first shipped. */
 export type AiAgentId = string;
 
+/** No managed hook here; `wakaclock.setupNativeActivity` offers these, and nothing reports whether they are installed. */
+export const NATIVE_HOOK_ONLY_IDS: ReadonlySet<AiAgentId> = new Set(["cursor", "copilot", "cline", "opencode", "antigravity"]);
+
 export type AdapterVerificationStatus = "verified" | "scaffold" | "unverified";
 
 export interface AiAgentStatus {
@@ -34,7 +37,10 @@ export interface AiAgentStatus {
   label: string;
   provider: string;
   detected: boolean;
+  /** Hooks are set up for this tool. Says nothing about log reading. */
   enabled: boolean;
+  /** False when the adapter has no hook to install. Absent means it has one. */
+  hookSupport?: boolean;
   executable?: string;
   reason?: string;
   /** From the CLI adapter registry (`wakaclock adapter list --json`), when reachable. */
@@ -439,6 +445,8 @@ export async function detectAiAgents(options: {
         provider: manifest.provider,
         detected: probe.detected,
         enabled,
+        hookSupport: !["transcript_only", "manual"].includes(manifest.install.kind) &&
+          !NATIVE_HOOK_ONLY_IDS.has(manifest.id),
         executable: probe.path,
         reason: probe.reason,
         verificationStatus: manifest.verification?.status
@@ -448,7 +456,7 @@ export async function detectAiAgents(options: {
   return detected;
 }
 
-function humanAgentLabel(id: string): string {
+export function humanAgentLabel(id: string): string {
   return id
     .split("-")
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
@@ -1060,7 +1068,63 @@ async function resolveExecutablePath(command: string): Promise<string> {
 
 async function codexHookIsConfigured(homeDir: string): Promise<boolean> {
   const config = await readTextIfExists(path.join(homeDir, ".codex", "config.toml"));
-  return Boolean(config?.includes("# AtoAxis managed AI attribution hook"));
+  return config !== undefined && codexHooksConfigured(config);
+}
+
+/** Matches any marketplace: `atoaxis-heartbeat@atoaxis-local`, `...@atoaxis-plugins`. */
+const CODEX_PLUGIN_PREFIX = "atoaxis-heartbeat@";
+
+/** A dotted TOML key at the start of `text`, and what follows it. */
+function readTomlKey(text: string): { path: string[]; rest: string } {
+  const segment = /^\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*/;
+  const keys: string[] = [];
+  let rest = text;
+  for (;;) {
+    const match = segment.exec(rest);
+    if (!match) break;
+    keys.push(match[1] ?? match[2] ?? match[3]);
+    rest = rest.slice(match[0].length);
+    if (!rest.startsWith(".")) break;
+    rest = rest.slice(1);
+  }
+  return { path: keys, rest };
+}
+
+/**
+ * Codex hooks are registered either as the managed blocks written for builds
+ * without plugin support (the CLI's `MANAGED_BLOCK`), or as an enabled plugin.
+ * A line scanner, not a TOML parser: the extension ships without one.
+ */
+export function codexHooksConfigured(config: string): boolean {
+  if (config.includes("# AtoAxis managed AI")) return true;
+  let table: string[] = [];
+  let openString: string | undefined;
+  for (const line of config.split("\n")) {
+    if (openString) {
+      if (line.includes(openString)) openString = undefined;
+      continue;
+    }
+    const text = line.trim();
+    if (text.startsWith("#")) continue;
+    if (text.startsWith("[")) {
+      const header = readTomlKey(text.replace(/^\[\[?/, ""));
+      if (/^\]\]?\s*(#.*)?$/.test(header.rest)) {
+        // An array of tables is never a plugin registration.
+        table = text.startsWith("[[") ? ["[[]]"] : header.path;
+      }
+      continue;
+    }
+    const key = readTomlKey(text);
+    if (!key.rest.startsWith("=")) continue;
+    const value = key.rest.slice(1).trim();
+    const [root, plugin, property, ...deeper] = [...table, ...key.path];
+    if (root === "plugins" && plugin?.startsWith(CODEX_PLUGIN_PREFIX) && deeper.length === 0) {
+      if (property === "enabled" && /^true\s*(#.*)?$/.test(value)) return true;
+      if (property === undefined && /^\{[^}#]*\benabled\s*=\s*true\b/.test(value)) return true;
+    }
+    openString = ['"""', "'''"].find((quote) => value.split(quote).length % 2 === 0);
+  }
+  return false;
 }
 
 async function readTextIfExists(filePath: string): Promise<string | undefined> {

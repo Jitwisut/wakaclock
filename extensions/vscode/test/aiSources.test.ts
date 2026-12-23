@@ -137,6 +137,16 @@ describe('manageAiSources', () => {
     expect(d.showInformation).toHaveBeenCalledWith(expect.stringContaining('Stopped reading cursor'));
   });
 
+  it('mentions installed hooks only when the tool has them', async () => {
+    const off = 'Stopped reading cursor logs, for time and line counts. Activity while this is off is not read later.';
+    const without = deps({ hasHooks: vi.fn().mockResolvedValue(false) });
+    await manageAiSources(without);
+    expect(without.showInformation).toHaveBeenCalledWith(off);
+    const hooked = deps({ hasHooks: vi.fn().mockResolvedValue(true) });
+    await manageAiSources(hooked);
+    expect(hooked.showInformation).toHaveBeenCalledWith(`${off} Installed cursor hooks are not affected by this switch.`);
+  });
+
   it('turns a tool that is off on and says history is not uploaded', async () => {
     const d = deps({ pick: vi.fn().mockImplementation(async (items) => items[1]) });
     expect(await manageAiSources(d)).toBe('qoder');

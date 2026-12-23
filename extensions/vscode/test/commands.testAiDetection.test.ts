@@ -97,7 +97,7 @@ describe('wakaclock.showAiTrackingStatus command', () => {
     getStatus.mockResolvedValue([codex]);
     getAiDiagnosticsSnapshot.mockResolvedValue({ codex_hook_trust: { state: 'review_required', hooks: ['preToolUse'] } });
     await registered.get('wakaclock.showAiTrackingStatus')!();
-    expect(shownItem()[0]?.description).toContain('hooks need review');
+    expect(shownItem()[0]?.description).toBe('Logs: unknown · Hooks: needs review in Codex');
     expect(shownItem()[0]?.detail).toContain('/hooks');
   });
 
@@ -105,6 +105,6 @@ describe('wakaclock.showAiTrackingStatus command', () => {
     const { getStatus } = harness();
     getStatus.mockResolvedValue([codex]);
     await registered.get('wakaclock.showAiTrackingStatus')!();
-    expect(shownItem()[0]?.description).toContain('capture configured');
+    expect(shownItem()[0]?.description).toBe('Logs: unknown · Hooks: installed');
   });
 });

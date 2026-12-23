@@ -188,7 +188,7 @@ describe("StatusBarController", () => {
 
     expect(item.tooltip).toContain("AI sync: on-demand · pending 4 · retry 1 · dead-letter 0");
     expect(item.tooltip).toContain("AI last sync: 2026-09-22T01:02:03Z");
-    expect(item.tooltip).toContain("AI adapter coverage: 1/2 detected adapters enabled · 1 verified");
+    expect(item.tooltip).toContain("AI tools: 2 detected · 2 verified");
   });
 
   it("warns once each time Codex starts waiting for a hook review", async () => {

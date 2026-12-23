@@ -116,6 +116,8 @@ export interface ManageAiSourcesDeps {
   pick(items: AiSourcePickItem[], placeHolder: string): Promise<AiSourcePickItem | undefined>;
   showInformation(message: string): Promise<unknown>;
   showError(message: string): Promise<unknown>;
+  /** Whether this tool has hooks installed; they report whether or not logs are read. */
+  hasHooks?(agent: string): Promise<boolean>;
 }
 
 /** Show the tools, toggle the one picked. Returns the toggled agent, if any. */
@@ -133,7 +135,7 @@ export async function manageAiSources(deps: ManageAiSourcesDeps): Promise<string
   }
   const picked = await deps.pick(
     aiSourcePickItems(sources),
-    `Pick a tool to turn reading its local logs on or off. ${AI_SOURCES_PRIVACY_NOTE}`,
+    `Pick a tool to turn its log reading on or off (off: no time or line counts from logs). ${AI_SOURCES_PRIVACY_NOTE}`,
   );
   if (!picked) {
     return undefined;
@@ -147,10 +149,15 @@ export async function manageAiSources(deps: ManageAiSourcesDeps): Promise<string
     );
     return undefined;
   }
+  if (enable) {
+    await deps.showInformation(`Reading ${picked.agent} logs from now on. Earlier history is not uploaded.`);
+    return picked.agent;
+  }
+  // The switch is already saved; a failed hook check only drops the extra sentence.
+  const hooks = await deps.hasHooks?.(picked.agent).catch(() => false);
   await deps.showInformation(
-    enable
-      ? `Reading ${picked.agent} logs from now on. Earlier history is not uploaded.`
-      : `Stopped reading ${picked.agent} logs. Nothing more is read until you turn it back on.`,
+    `Stopped reading ${picked.agent} logs, for time and line counts. Activity while this is off is not read later.` +
+      (hooks ? ` Installed ${picked.agent} hooks are not affected by this switch.` : ""),
   );
   return picked.agent;
 }

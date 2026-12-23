@@ -33,10 +33,11 @@ plugin can report to the same dashboard.
 
 1. [Join Early Access](https://www.atoaxis.com/join?utm_source=vscode_listing&utm_medium=extension_gallery&utm_campaign=vscode_extension). It is free and asks for no payment
    details; API keys are issued to people on the list.
-2. Install this extension. VS Code picks the build for your operating system.
+2. Install the VSIX for your operating system (see [Installation](#installation)).
 3. Create an API key in the AtoAxis dashboard (Settings → API key) and run
    `AtoAxis: Set API Key` from the Command Palette.
-4. Optional: accept the AI tracking prompt, or run `AtoAxis: Set Up AI Tracking` later.
+4. That is all: AI time is read from local logs. For extra line evidence you can add
+   optional hooks with `AtoAxis: Set Up AI Tracking`.
 
 ## Pricing
 
@@ -65,9 +66,9 @@ $12/month or $99/year, with no free tier at launch. Nothing is charged today. Se
 
 ## Installation
 
-Install the extension from the VS Code Marketplace or Open VSX. Your editor picks the
-build for your operating system automatically. Then create an API key in the AtoAxis
-dashboard (Settings → API key) and set it from the command palette:
+The extension is not listed on the VS Code Marketplace or Open VSX yet. Install the VSIX
+for your operating system with **Extensions: Install from VSIX…**. Then create an API key
+in the AtoAxis dashboard (Settings → API key) and set it from the command palette:
 
 ```
 > AtoAxis: Set API Key
@@ -85,7 +86,7 @@ The status bar shows `AtoAxis: Connect`, `Connecting`, `Verified` or `Offline qu
 AtoAxis records how long you spend coding in VS Code and breaks it down by project,
 programming language, branch and editor. This extension captures editor activity,
 buffers it in memory, and delegates heartbeat delivery to the `wakaclock` binary, which sends
-it to the hosted AtoAxis API. The Marketplace package contains the native CLI for
+it to the hosted AtoAxis API. The VSIX contains the native CLI for
 your operating system, so no Rust toolchain, terminal process or manual binary path
 is required.
 
@@ -113,24 +114,43 @@ data: the AtoAxis heartbeat API is WakaTime-compatible, so any editor with a Wak
 plugin can point its `api_url` at your AtoAxis server instead.
 
 The same VSIX runs in VS Code-based editors and reports each one by name: Cursor,
-Windsurf, Kiro, Qoder, Azure Data Studio, VSCodium, Antigravity and Trae. Install it from
-Open VSX or with **Extensions: Install from VSIX…**. An editor the extension does not
+Windsurf, Kiro, Qoder, Azure Data Studio, VSCodium, Antigravity and Trae. Install it
+with **Extensions: Install from VSIX…**. An editor the extension does not
 recognise is reported as VS Code. Older editors without the paste-edit API still track
 time; only clipboard attribution is unavailable there.
 
 ## AI tracking
 
-After the API key is verified, AtoAxis detects Claude Code, Codex CLI, Gemini CLI, Kilo
-Code and Kimi Code CLI in the background. A multi-select consent dialog lets you enable
-each tool independently;
-`Not now` defers the prompt and `Don't ask again` disables it. Only after consent does
-the extension install hooks/transcript watching and write the key to the protected
-agent config. The local AI Activity Broker accepts these events durably before handing
-them to the existing heartbeat/outbound queue, and scans transcripts every five
-seconds, so AI edits are still recorded when VS Code is closed. Use
+Setting an API key is enough. AtoAxis then reads the local logs that AI coding tools
+already keep on your computer, and counts AI time from them. The first read covers
+sessions that were active in the last 24 hours; edits made earlier in such a session can
+be included. Only metadata is sent: times, project, model, file paths and line counts,
+never prompts, code or AI responses.
+
+Logs do not show everything. File changes made by a shell command have no line counts
+without a hook, and Gemini CLI logs give file edits but no tool run times.
+
+Reading starts when VS Code opens, after coding activity, and when you return to the
+window (at most once every two minutes). It runs as a short-lived process, so nothing
+stays in the background. Activity from while VS Code was closed is picked up the next
+time you open it; anything older than 24 hours by then has to be recovered with
+`wakaclock capture run --date`.
+
+Use `AtoAxis: Manage AI Log Sources` to turn a tool off. AtoAxis then stops reading its
+logs, for time, line counts and token usage, and does not read that period later. Line
+counts start at the end of the log when you turn a tool back on, so edits that had not
+been read yet when you turned it off stay uncounted.
+
+### Optional hooks
+
+Hooks add before/after line evidence for file edits, and record activity while VS Code is
+closed. They are available for Claude Code, Codex, Gemini CLI, Kilo Code and Kimi Code CLI
+on macOS and Linux, and need `bash` and `jq`. AtoAxis installs a hook only after you choose
+it, and turning off a log source does not remove a hook. Codex asks you to review new
+hooks yourself: open Codex, run `/hooks` and trust the AtoAxis hooks. Use
 `wakaclock broker status --json` or `AtoAxis: Show AI Broker Status` to inspect
-pending/retry/dead-letter work. Windows and hosts without a service manager use the
-broker as an Extension Host child while the remote workspace is open.
+pending/retry/dead-letter work.
+
 Kilo Code is installed as a managed TypeScript plugin under
 `~/.config/kilo/plugin/` (one top-level entrypoint plus private helper modules);
 Kimi Code CLI uses a marker-bounded Beta hook block in `~/.kimi-code/config.toml`
@@ -188,8 +208,9 @@ advertisers, or used to train models. See the
 | `AtoAxis: Set API Key`         | Store your API key in secret storage   |
 | `AtoAxis: Clear API Key`       | Remove the stored key                  |
 | `AtoAxis: Configure CLI Path`  | Point the extension at the CLI binary  |
-| `AtoAxis: Set Up AI Tracking`    | Install hooks for detected AI CLIs     |
-| `AtoAxis: Show AI Tracking Status` | Show detected/enabled AI integrations |
+| `AtoAxis: Manage AI Log Sources` | Turn reading an AI tool's local logs on or off |
+| `AtoAxis: Set Up AI Tracking`    | Install optional hooks for detected AI CLIs |
+| `AtoAxis: Show AI Tracking Status` | Show log reading and hooks for each tool |
 | `AtoAxis: Repair AI Integrations` | Re-register managed AI hooks           |
 | `AtoAxis: Show Today's Total`  | Display today's tracked time           |
 | `AtoAxis: Send Heartbeat Now`  | Flush pending activity immediately     |
@@ -202,7 +223,7 @@ advertisers, or used to train models. See the
   systems (`vscode-vfs`, Git views) are not recorded
 - AI hooks currently cover Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code
   CLI; Cursor/Copilot need provider-specific adapters
-- Native binaries are bundled per Marketplace target; unsupported platforms are
+- Native binaries are bundled per platform-specific VSIX; unsupported platforms are
   rejected with a clear CLI-unavailable status rather than executing an unverified file
 
 ## FAQ
@@ -210,8 +231,8 @@ advertisers, or used to train models. See the
 **Do I need an AtoAxis account?** Yes. The extension does nothing until you add an
 AtoAxis API key, and keys are currently issued to Early Access members.
 
-**Can I use it in Cursor, Windsurf or VSCodium?** These editors install extensions from
-Open VSX, where AtoAxis is listed too. Time tracking does not depend on the editor's AI
+**Can I use it in Cursor, Windsurf or VSCodium?** Yes. Install the VSIX with
+**Extensions: Install from VSIX…**. Time tracking does not depend on the editor's AI
 features. AI written by Cursor's own agent or by GitHub Copilot is not attributed yet;
 see [Limitations](#limitations).
 

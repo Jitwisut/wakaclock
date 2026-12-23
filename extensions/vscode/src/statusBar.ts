@@ -119,12 +119,10 @@ function summarizeAdapterCoverage(snapshot: AiDiagnosticsSnapshot): string {
   const detected = snapshot.adapters.filter(
     (adapter) => adapter.detected.availability === "available" && adapter.detected.value === true,
   );
-  const enabled = detected.filter(
-    (adapter) => adapter.enabled.availability === "available" && adapter.enabled.value === true,
-  );
-  const verified = enabled.filter((adapter) => adapter.verification === "verified");
+  // `adapters[].enabled` is the hook setup flag, not log reading, so it is not counted.
+  const verified = detected.filter((adapter) => adapter.verification === "verified");
   const verification = verified.length > 0 ? ` · ${verified.length} verified` : "";
-  return `${enabled.length}/${detected.length} detected adapters enabled${verification}`;
+  return `${detected.length} detected${verification}`;
 }
 
 export class StatusBarController implements vscode.Disposable {
@@ -466,7 +464,7 @@ export class StatusBarController implements vscode.Disposable {
       (agentState ? `\nAgent: ${agentState}` : "") +
       (brokerState ? `\nAI sync: ${brokerState}` : "") +
       (brokerState ? `\nAI last sync: ${lastSyncAt ?? "never"}` : "") +
-      (adapterCoverage ? `\nAI adapter coverage: ${adapterCoverage}` : "") +
+      (adapterCoverage ? `\nAI tools: ${adapterCoverage}` : "") +
       (codexReview ? `\n${codexReview}` : "") +
       (brokerError ? `\nAI sync last error: ${brokerError}` : "");
   }

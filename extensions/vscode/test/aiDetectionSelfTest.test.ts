@@ -27,6 +27,49 @@ function deps(overrides: Partial<AiDetectionSelfTestDeps> = {}): AiDetectionSelf
   };
 }
 
+const logs = (agent: string, enabled = true) => ({
+  agent, enabled, source_kind: 'jsonl', sources: 1, time_mode: 'counted',
+});
+
+describe('log reading in the self-test', () => {
+  const codexWithoutHooks = vi.fn().mockResolvedValue([
+    { id: 'codex', label: 'Codex', provider: 'openai', detected: true, enabled: false },
+  ]);
+
+  it('does not warn about a tool that has logs on and no hooks', async () => {
+    const report = await runAiDetectionSelfTest(
+      deps({ getAiAgentStatuses: codexWithoutHooks, listAiSources: vi.fn().mockResolvedValue([logs('codex')]) }),
+    );
+    expect(report.verdict).toBe('ok');
+  });
+
+  it('does not treat the unset hook observer as a problem when logs are read', async () => {
+    const value = (v: unknown) => ({ availability: 'available', value: v });
+    const snapshot = {
+      schema_version: 2,
+      runtime_health: 'disabled',
+      broker: { availability: 'available', running: value(false), pending: value(0), retry: value(0), dead_letter: value(0) },
+      adapters: [{ agent: 'codex', detected: value(true), enabled: value(false) }],
+    };
+    const report = await runAiDetectionSelfTest(
+      deps({
+        getDiagnosticsSnapshot: vi.fn().mockResolvedValue(snapshot),
+        listAiSources: vi.fn().mockResolvedValue([logs('codex')]),
+      }),
+    );
+    expect(report.verdict).toBe('ok');
+
+    const off = await runAiDetectionSelfTest(
+      deps({
+        getDiagnosticsSnapshot: vi.fn().mockResolvedValue(snapshot),
+        getAiAgentStatuses: codexWithoutHooks,
+        listAiSources: vi.fn().mockResolvedValue([logs('codex', false)]),
+      }),
+    );
+    expect(off.checks.find((c) => c.id === 'adapters-enabled')?.detail).toBe('log reading is off and no hooks: codex');
+  });
+});
+
 describe('runAiDetectionSelfTest', () => {
   it('reports ok when the broker runs, evidence is fresh and an agent is enabled', async () => {
     const report = await runAiDetectionSelfTest(deps());
