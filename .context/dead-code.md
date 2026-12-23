@@ -32,6 +32,13 @@ reached them: `frontend/app/{ralph,tasks,mocks,th}/`, `new_com.md`, `gen.mjs`,
 unmounted `components/marketing/time/scene/` files, `RoomInviteBar`, `RoomStatusCard`,
 `use-presence-rooms`, `user-switcher` and `active-days-badge`.
 
+Removed on 2026-12-23 (`claude/remove-leftovers`): `start.sh` and `start-docker.sh`
+(scripts of an unrelated project), `docker-compose.dev.yaml` (only those scripts used
+it), the schema snapshots `schema.txt` and `ch_schema.json`, `heartbeat-test.md`, and ten
+demo images. Storybook builds some image names in code
+(`_handlers/reel.handlers.ts`), so a search for the file name alone does not prove
+that an image is unused.
+
 Kept although nothing imports them: `scene/atmosphere.tsx`, `voyage/weather.tsx`,
 `lib/arcjet.ts`, `lib/posthog.ts` (optional integrations), and
 `analytics/analytics-filter-bar.tsx` plus the undeclared `wakaclock-core/src/ai/`
@@ -48,7 +55,6 @@ are feature/config gated, and their workers are separate processes:
 | Redis | `presence_store.rs` is deliberately in-memory; `CacheStore`/lock contracts are live but no provider adapter is wired yet. |
 | RabbitMQ | `infrastructure/rabbitmq.rs` implements `JobPublisher`/`JobConsumer`; the dedicated `src/bin/job-worker.rs` runs the outbox relay and `analytics.reprocess` processor (plans R3/R4). `src/bin/outbox-relay.rs` remains a legacy stub that errors on purpose. |
 | Redpanda | `infrastructure/kafka.rs` implements the feature-gated producer/consumer. Heartbeat workers and the K5 AI usage fact-sink/verifier connect only when their mode is enabled. |
-| Qdrant (`docker-compose.dev.yaml`) | Only the removed `model/v1` tree used it; no live code references it. |
 
 Actually used: **ClickHouse** (required) and **PostgreSQL** (optional). See
 [data/overview.md](data/overview.md).
