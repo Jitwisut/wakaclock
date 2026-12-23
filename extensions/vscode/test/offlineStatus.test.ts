@@ -28,6 +28,7 @@ const item = {
 };
 
 const showWarningMessage = vi.fn().mockResolvedValue(undefined);
+const showInformationMessage = vi.fn().mockResolvedValue(undefined);
 const showErrorMessage = vi.fn().mockResolvedValue(undefined);
 const spawnMock = vi.fn();
 
@@ -39,6 +40,7 @@ vi.mock("vscode", () => ({
   window: {
     createStatusBarItem: () => item,
     showWarningMessage: (...args: unknown[]) => showWarningMessage(...args),
+    showInformationMessage: (...args: unknown[]) => showInformationMessage(...args),
     showErrorMessage: (...args: unknown[]) => showErrorMessage(...args),
   },
   commands: { executeCommand: vi.fn() },
@@ -495,5 +497,153 @@ describe("offline status contract", () => {
     await controller.refresh();
     expect(showWarningMessage).toHaveBeenCalledTimes(2);
     controller.dispose();
+  });
+});
+
+describe("failed line measurements", () => {
+  type Json = Record<string, unknown>;
+  const stage = (name: string, over: Json = {}) => ({
+    adapter_id: "all", execution_surface: "unknown", stage: name, status: "observed", pending: 0, failure_count: 0,
+    last_observed_at: new Date().toISOString(), oldest_pending_at: null, error_code: null, version: "1", ...over,
+  });
+  /** The shape of `wakaclock today --json`; `failed` tool calls could not be measured. */
+  const captureWith = (failed: number, over: Json = {}, boundaries: Json = {}, otherFault = false) => ({
+    status: "fresh", checked_at: new Date().toISOString(), last_scan_success_at: new Date().toISOString(),
+    pending: 0, parser_errors: 0, incomplete: failed > 0 || otherFault,
+    tool_boundaries: { unavailable: failed, clock_unconfirmed: 0, ready: 0, retry_pending: 0, pending: 42, ...boundaries },
+    producer_spool: { status: "observed", pending: 0 },
+    broker_handoff: { status: "observed", pending: 0, retained_dead_letters: 0, owner_unconfirmed: 0, dead_lettered: 0 },
+    // Unconfigured Team Context is not a pipeline stage and does not count as incomplete.
+    context: { status: "unresolved", error_code: "context_configuration_missing" },
+    pipeline: [stage("tool_boundaries", failed > 0 ? { status: "capture_failure", failure_count: failed } : {}), stage("parser")],
+    ...over,
+  });
+  const today = (capture: Json, over: Json = {}): Json => ({
+    humanReadable: "5m", totalSeconds: 300, heartbeatCount: 1, deliveryDetails: { eligible: 0 }, queuedHeartbeats: 0,
+    deadLetter: 0, connection: { state: "online", reachable: true }, dataIncomplete: capture.incomplete, capture, ...over,
+  });
+  const run = (first: Json) => {
+    const state = { snapshot: first };
+    const getToday = vi.fn().mockImplementation(async () => ({ ...state.snapshot }));
+    return { state, controller: new StatusBarController(createConfig, { getToday: getToday as never }, logger) };
+  };
+  const warnings = () => showWarningMessage.mock.calls.map((call) => String(call[0]));
+
+  beforeEach(() => {
+    showWarningMessage.mockClear();
+    showInformationMessage.mockClear();
+  });
+
+  it.each(["fresh", "idle"])("old_failures_are_shown_in_the_tooltip_only_when_%s", async (status) => {
+    const { controller } = run(today(captureWith(7, { status })));
+    await controller.refresh();
+    expect(item.text).toBe("$(clock) 5m 0s");
+    expect(String(item.tooltip)).toContain("Line changes not measured: 7 AI tool call(s)");
+    expect(String(item.tooltip)).not.toContain("Data incomplete");
+    controller.handleActivity();
+    expect(item.text).toBe("$(clock) 5m 0s");
+    expect(String(item.tooltip)).toContain("Line changes not measured: 7 AI tool call(s)");
+    expect(warnings()).toEqual([]);
+  });
+
+  it("only_an_increase_is_announced_and_only_once", async () => {
+    const { state, controller } = run(today(captureWith(7)));
+    await controller.refresh();
+    // A status without the count keeps the known number.
+    state.snapshot = today(captureWith(7, { tool_boundaries: undefined, pipeline: [stage("parser")], incomplete: false }));
+    await controller.refresh();
+    state.snapshot = today(captureWith(8));
+    await controller.refresh();
+    await controller.refresh();
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain("1 new AI tool call(s)");
+    expect(warnings()[0]).toContain("8 in total");
+
+    // Another key or server starts from its own number.
+    controller.invalidateScope();
+    state.snapshot = today(captureWith(20));
+    await controller.refresh();
+    expect(warnings()).toHaveLength(1);
+  });
+
+  it("a_normal_backlog_shows_pending_without_a_warning_or_a_recovery_message", async () => {
+    const { state, controller } = run(today(captureWith(7)));
+    await controller.refresh();
+    state.snapshot = today(captureWith(7), {
+      queuedHeartbeats: 3, dataIncomplete: true, oldestPendingAt: new Date().toISOString(),
+    });
+    await controller.refresh();
+    expect(item.text).toBe("$(cloud-upload) 5m 0s · pending");
+    state.snapshot = today(captureWith(7));
+    await controller.refresh();
+    expect(item.text).toBe("$(clock) 5m 0s");
+    expect(warnings()).toEqual([]);
+    expect(showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it("a_reported_problem_is_followed_by_one_recovery_message", async () => {
+    const { state, controller } = run(today(captureWith(7, { status: "parser_failure", parser_errors: 1 }, {}, true)));
+    await controller.refresh();
+    expect(warnings()).toHaveLength(1);
+    state.snapshot = today(captureWith(7), { queuedHeartbeats: 1, dataIncomplete: true });
+    await controller.refresh();
+    state.snapshot = today(captureWith(7));
+    await controller.refresh();
+    await controller.refresh();
+    expect(warnings()).toHaveLength(1);
+    expect(showInformationMessage).toHaveBeenCalledTimes(1);
+  });
+
+  const handoff = { status: "observed", pending: 0, retained_dead_letters: 0, owner_unconfirmed: 0, dead_lettered: 0 };
+  it.each<[string, (failed: number) => Json]>([
+    ["parser error", (n) => today(captureWith(n, { status: "parser_failure", parser_errors: 1 }, {}, true))],
+    ["unread activity", (n) => today(captureWith(n, { pending: 2 }, {}, true))],
+    ["stale collector", (n) => today(captureWith(n, { status: "stale" }, {}, true))],
+    ["paused collector", (n) => today(captureWith(n, { status: "paused_by_user" }, {}, true))],
+    ["waiting spool", (n) => today(captureWith(n, { producer_spool: { status: "observed", pending: 1 } }, {}, true))],
+    ["unreadable spool", (n) => today(captureWith(n, { producer_spool: { status: "unavailable" } }, {}, true))],
+    ["retained dead letter", (n) => today(captureWith(n, { broker_handoff: { ...handoff, retained_dead_letters: 1 } }, {}, true))],
+    ["unknown handoff", (n) => today(captureWith(n, { broker_handoff: undefined }, {}, true))],
+    ["tool call to retry", (n) => today(captureWith(n, {}, { retry_pending: 1 }, true))],
+    ["failed stage", (n) => {
+      const capture = captureWith(n, {}, {}, true);
+      return today({ ...capture, pipeline: [...capture.pipeline, stage("inbox", { status: "dead_letter", failure_count: 1 })] });
+    }],
+    ["dead letter in the queue", (n) => today(captureWith(n), { deadLetter: 1, dataIncomplete: true })],
+    ["old backlog", (n) => today(captureWith(n), {
+      queuedHeartbeats: 2, dataIncomplete: true, oldestPendingAt: new Date(Date.now() - 3_600_000).toISOString(),
+    })],
+  ])("never_hides_another_fault: %s", async (_name, build) => {
+    const seen: unknown[] = [];
+    for (const failed of [0, 7]) {
+      showWarningMessage.mockClear();
+      const { controller } = run(build(failed));
+      await controller.refresh();
+      expect(warnings()).toHaveLength(1);
+      expect(warnings()[0]).toContain("AtoAxis data is incomplete");
+      expect(item.text).toContain("pending");
+      seen.push([item.text, warnings()]);
+    }
+    expect(seen[1]).toEqual(seen[0]);
+  });
+
+  it("a_corrupt_editor_journal_is_still_reported", async () => {
+    const { controller } = run(today(captureWith(7)));
+    controller.setJournalHealthProvider(() => ({ status: "corrupt", pending: 0 }));
+    await controller.refresh();
+    expect(warnings()).toHaveLength(1);
+    expect(item.text).toBe("$(cloud-upload) 5m 0s · pending");
+  });
+
+  it.each<[string, Json]>([
+    ["unconfirmed clock", { tool_boundaries: { unavailable: 7, clock_unconfirmed: 1, ready: 0, retry_pending: 0 } }],
+    ["unreadable records", { tool_boundaries: { status: "unavailable" } }],
+    ["no details", { tool_boundaries: undefined }],
+  ])("keeps_the_general_warning_when_the_cause_is_not_certain: %s", async (_name, over) => {
+    const { controller } = run(today(captureWith(7, over)));
+    await controller.refresh();
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain("AtoAxis data is incomplete");
+    expect(String(item.tooltip)).toContain("Data incomplete");
   });
 });
