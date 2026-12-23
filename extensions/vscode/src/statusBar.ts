@@ -24,6 +24,64 @@ interface CaptureGap {
   detected_at: string;
 }
 
+type CaptureStatus = NonNullable<StatusBarSnapshot["capture"]>;
+
+/** Parts of the CLI's capture status that explain `incomplete`. */
+interface CaptureDetails {
+  tool_boundaries?: {
+    status?: string;
+    unavailable?: number;
+    clock_unconfirmed?: number;
+    ready?: number;
+    retry_pending?: number;
+  };
+  producer_spool?: { status?: string; pending?: number };
+  broker_handoff?: {
+    status?: string;
+    pending?: number;
+    retained_dead_letters?: number;
+    owner_unconfirmed?: number;
+    dead_lettered?: number;
+  };
+}
+
+/** AI tool calls whose line changes could not be measured; undefined when unknown. */
+function measurementFailures(capture: CaptureStatus | undefined): number | undefined {
+  const boundaries = (capture as CaptureDetails | undefined)?.tool_boundaries;
+  if (!boundaries || boundaries.status === "unavailable" || boundaries.clock_unconfirmed !== 0) return undefined;
+  return typeof boundaries.unavailable === "number" ? boundaries.unavailable : undefined;
+}
+
+/**
+ * The capture status as it would be without its failed line measurements. Those are
+ * final, so they get their own message; left in, they would report every later state
+ * as incomplete. Any other fault, or a field this version does not know, is kept.
+ */
+function withoutMeasurementFailures(capture: CaptureStatus | undefined): CaptureStatus | undefined {
+  if (!capture || !measurementFailures(capture)) return capture;
+  const { tool_boundaries: boundaries, producer_spool: spool, broker_handoff: handoff } = capture as CaptureDetails;
+  const unfinished = boundaries?.ready !== 0 || boundaries.retry_pending !== 0;
+  const pipeline = capture.pipeline?.map((stage) =>
+    stage.stage === "tool_boundaries"
+      ? { ...stage, failure_count: 0, status: unfinished ? "pending" : "observed" }
+      : stage,
+  );
+  const explained =
+    !unfinished &&
+    ["fresh", "idle"].includes(capture.status) &&
+    capture.pending === 0 &&
+    capture.parser_errors === 0 &&
+    !!pipeline?.length &&
+    pipeline.every((stage) => stage.status === "observed" && stage.pending === 0 && stage.failure_count === 0) &&
+    spool?.status === "observed" &&
+    spool.pending === 0 &&
+    handoff?.status === "observed" &&
+    [handoff.pending, handoff.retained_dead_letters, handoff.owner_unconfirmed, handoff.dead_lettered].every(
+      (count) => count === 0,
+    );
+  return { ...capture, pipeline, incomplete: explained ? false : capture.incomplete };
+}
+
 /** The CLI collects activity in one pass about two minutes after it happens
  * (`on_demand.rs`). One refresh after that pass shows its result. */
 const AFTER_COLLECTION_MS = 150_000;
@@ -135,7 +193,9 @@ export class StatusBarController implements vscode.Disposable {
   private authFailureReported = false;
   private deliveryFailureReported = false;
   private legacyCliReported = false;
-  private deliveryHealthState?: string;
+  private healthProblemReported = false;
+  /** Failed line measurements already known to this window. */
+  private knownMeasurementFailures?: number;
   private deliveryHealthTransition?: string;
   private journalHealthProvider?: () => import("./heartbeatJournal").JournalHealth | undefined;
   public setJournalHealthProvider(provider: () => import("./heartbeatJournal").JournalHealth | undefined): void { this.journalHealthProvider = provider; }
@@ -187,8 +247,9 @@ export class StatusBarController implements vscode.Disposable {
    */
   public invalidateScope(): void {
     this.inFlight.invalidate();
-    this.deliveryHealthState = undefined;
+    this.healthProblemReported = false;
     this.deliveryHealthTransition = undefined;
+    this.knownMeasurementFailures = undefined;
   }
 
   public handleHeartbeatSent(): void {
@@ -264,6 +325,10 @@ export class StatusBarController implements vscode.Disposable {
 
     try {
       const snapshot = await this.cli.getToday(localTimezone());
+      const capture = withoutMeasurementFailures(snapshot.capture);
+      if (snapshot.capture?.incomplete && !capture?.incomplete && !snapshot.queuedHeartbeats && !snapshot.deadLetter) {
+        snapshot.dataIncomplete = false;
+      }
       const journal = this.journalHealthProvider?.();
       if (journal && (journal.status !== "ready" || journal.pending > 0 || journal.deadLetter || journal.historicalIncomplete)) snapshot.dataIncomplete = true;
       if (!this.inFlight.isCurrent(generation)) {
@@ -293,7 +358,6 @@ export class StatusBarController implements vscode.Disposable {
       }
       const details = snapshot.deliveryDetails;
       const age = snapshot.oldestPendingAt ? (Date.now() - Date.parse(snapshot.oldestPendingAt)) / 1000 : 0;
-      const capture = snapshot.capture;
       const captureAge = capture?.checked_at ? (Date.now() - Date.parse(capture.checked_at)) / 1000 : Infinity;
       // An on-demand collector with nothing to do reports "idle": its last clean pass
       // is judged at the time it ran, not by how long ago that was.
@@ -308,17 +372,18 @@ export class StatusBarController implements vscode.Disposable {
       const transition = `${health}:${details?.backlog_error?.kind ?? ""}:${pipelineTransitionKey(capture?.pipeline)}`;
       if (this.deliveryHealthTransition !== transition) {
         this.deliveryHealthTransition = transition;
-        const previous = this.deliveryHealthState;
-        this.deliveryHealthState = health;
         if (health === "warning" || health === "critical" || health === "stale" || health === "unavailable") {
+          this.healthProblemReported = true;
           void vscode.window.showWarningMessage(`AtoAxis data is incomplete: ${backlog} pending heartbeat(s), ${snapshot.deadLetter ?? 0} recoverable dead letter(s). Capture: ${capture?.status ?? "unknown"}. Check capture and delivery status.`);
-        } else if (health === "complete" && previous && previous !== "unknown" && previous !== "complete") {
+        } else if (health === "complete" && this.healthProblemReported) {
+          this.healthProblemReported = false;
           void vscode.window.showInformationMessage("AtoAxis capture and delivery recovered.");
         }
       }
+      this.reportNewMeasurementFailures(measurementFailures(snapshot.capture));
       this.reportGapOnce((capture as { gap?: CaptureGap } | undefined)?.gap);
       this.render(snapshot);
-      if (capture?.pipeline) this.item.tooltip = `${this.item.tooltip ?? ""}\n${capture.pipeline.map(stage => `${stage.adapter_id}/${stage.execution_surface} ${stage.stage}: ${stage.status}; pending ${stage.pending ?? "unknown"}${stage.error_code ? ` (${stage.error_code})` : ""}`).join("\n")}`;
+      if (snapshot.capture?.pipeline) this.item.tooltip = `${this.item.tooltip ?? ""}\n${snapshot.capture.pipeline.map(stage => `${stage.adapter_id}/${stage.execution_surface} ${stage.stage}: ${stage.status}; pending ${stage.pending ?? "unknown"}${stage.error_code ? ` (${stage.error_code})` : ""}`).join("\n")}`;
       if (journal) this.item.tooltip = `${this.item.tooltip ?? ""}\nEditor journal: ${journal.status}; history ${journal.historicalIncomplete ? "incomplete" : "unconfirmed"}; pending ${journal.pending}; dead letter ${journal.deadLetter ?? 0}${journal.errorCode ? ` (${journal.errorCode})` : ""}`;
       if (snapshot.legacyCli && !this.legacyCliReported) {
         this.legacyCliReported = true;
@@ -412,6 +477,7 @@ export class StatusBarController implements vscode.Disposable {
       : undefined;
     const codexReview = codexHookReviewNotice(this.lastAiDiagnostics?.codex_hook_trust);
     const brokerError = this.lastBrokerStatus?.inbox?.last_error_message;
+    const unmeasured = measurementFailures(snapshot.capture);
     if (this.connectionState === "needs-api-key") {
       this.item.text = "$(plug) AtoAxis: Connect";
       this.item.command = "wakaclock.setApiKey";
@@ -458,6 +524,7 @@ export class StatusBarController implements vscode.Disposable {
         ? `\nHeld locally: ${snapshot.queuedHeartbeats} heartbeat(s)`
         : "") +
       (snapshot.dataIncomplete ? "\nData incomplete: check capture and delivery." : "") +
+      (unmeasured ? `\nLine changes not measured: ${unmeasured} AI tool call(s); their line counts may be missing.` : "") +
       (snapshot.capture ? `\nCapture: ${snapshot.capture.status} · pending ${snapshot.capture.pending ?? "unknown"} · parser failures ${snapshot.capture.parser_errors ?? "unknown"}\nLast successful scan: ${snapshot.capture.last_scan_success_at ?? "unknown"}` : "\nCapture details unavailable.") +
       (snapshot.deliveryDetails ? `\nQueue ready: ${snapshot.deliveryDetails.eligible} · leased: ${snapshot.deliveryDetails.leased}\nNext retry: ${snapshot.deliveryDetails.next_retry_at ?? "—"}\nOldest event: ${snapshot.deliveryDetails.oldest_event_at ?? "—"}\nAccepted deliveries: ${snapshot.deliveryDetails.accepted_total}` : "\nDelivery details not available.") +
       (snapshot.delivery ? `\nDelivery: ${snapshot.delivery}` : "") +
@@ -467,6 +534,17 @@ export class StatusBarController implements vscode.Disposable {
       (adapterCoverage ? `\nAI tools: ${adapterCoverage}` : "") +
       (codexReview ? `\n${codexReview}` : "") +
       (brokerError ? `\nAI sync last error: ${brokerError}` : "");
+  }
+
+  /** The first reading is what this window starts from; only a later increase is news. */
+  private reportNewMeasurementFailures(total: number | undefined): void {
+    if (total === undefined) return;
+    const known = this.knownMeasurementFailures;
+    this.knownMeasurementFailures = total;
+    if (known === undefined || total <= known) return;
+    void vscode.window.showWarningMessage(
+      `AtoAxis could not measure the line changes of ${total - known} new AI tool call(s), so their line counts may be missing (${total} in total).`
+    );
   }
 
   /** Sessions that ran while nothing collected for over a day lose their older part. */
