@@ -134,8 +134,7 @@ means adding it to **both** the schema block and `runtimeEnv`.
 
 ## Compose
 
-[../docker-compose.yml](../docker-compose.yml) and
-[../docker-compose.dev.yaml](../docker-compose.dev.yaml) set credentials for
+[../docker-compose.yml](../docker-compose.yml) sets credentials for
 containers. Treat any value there as a local-development default, not something
 to reuse or document.
 

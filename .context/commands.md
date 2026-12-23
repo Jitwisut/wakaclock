@@ -63,9 +63,7 @@ make logs
 make help
 ```
 
-`docker-compose.yml` is the supported local stack. The old
-`docker-compose.dev.yaml` and e-commerce/Caddy/Qdrant services are legacy
-template material and are not referenced by the live Makefile or server.
+`docker-compose.yml` is the supported local stack.
 
 Redpanda is started by the local baseline and is consumed only by feature-enabled
 workers. Use `make dev-heartbeat-enrichment`, `make dev-ai-usage-ingest` or

@@ -64,9 +64,6 @@ that block casually.
 - `backend/api/migrations/clickhouse/` contains legacy template notes and is not
   invoked by the live server. Template leftover —
   [../dead-code.md](../dead-code.md).
-- [../../ch_schema.json](../../ch_schema.json) and
-  [../../schema.txt](../../schema.txt) are schema snapshots, not applied
-  artifacts. Treat as documentation of a point in time; verify against code.
 
 ## Recommended Convention (not currently practiced)
 
