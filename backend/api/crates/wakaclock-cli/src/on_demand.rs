@@ -5,6 +5,8 @@
 //! worker. The worker waits for a fixed window so nearby events share one pass, runs
 //! the same `capture run --once` and `delivery run --once` rounds the services run,
 //! and exits as soon as a pass finds nothing new. No activity means no process.
+//! During continuous work it may live for hours, so after each pass it checks whether
+//! its program file was replaced and, if so, leaves the rest to the new version.
 //!
 //! Only *when* a round runs changes here. Event identity, timestamps, intervals,
 //! queue backoff and retention belong to the rounds themselves.
@@ -123,11 +125,54 @@ fn schedule(scope: &QueueScope, antigravity: bool) -> Outcome<()> {
         return Ok(());
     }
     drop(probe);
-    spawn_worker()
+    spawn_worker(&std::env::current_exe()?)
 }
 
-fn spawn_worker() -> Outcome<()> {
-    let mut command = Command::new(std::env::current_exe()?);
+/// The program file a worker was started from, as it was then.
+struct Program {
+    path: PathBuf,
+    identity: Option<FileIdentity>,
+}
+
+#[derive(PartialEq)]
+struct FileIdentity {
+    length: u64,
+    modified: Option<SystemTime>,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+            inode,
+        })
+    }
+}
+
+impl Program {
+    /// Read once at the start: on Linux the path of a replaced program is lost later.
+    fn current() -> Outcome<Self> {
+        let path = std::env::current_exe()?;
+        let identity = FileIdentity::of(&path);
+        Ok(Self { path, identity })
+    }
+
+    /// A missing file is an uninstall or an installation in progress, not a new version.
+    fn replaced(&self) -> bool {
+        let now = FileIdentity::of(&self.path);
+        now.is_some() && self.identity.is_some() && now != self.identity
+    }
+}
+
+fn spawn_worker(program: &Path) -> Outcome<()> {
+    let mut command = Command::new(program);
     command
         .args(["on-demand", "run"])
         .current_dir(wakaclock_core::runtime::directory()?)
@@ -175,6 +220,7 @@ fn spawn_worker() -> Outcome<()> {
 
 /// The worker. Returns when there is nothing left to do.
 pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
+    let program = Program::current()?;
     let directory = scope_directory(&api.queue_scope())?;
     let mut passes = 0;
     // Never recreate a removed directory: a deleted home stays deleted.
@@ -185,12 +231,16 @@ pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
         }
         lock.set_len(0)?;
         writeln!(lock, "{}", std::process::id())?;
-        passes += work(config, api, &directory).await?;
+        passes += work(config, api, &directory, &program).await?;
         drop(lock);
         // A request made between the last look and the release found the lock held
         // and started no worker, so it is ours.
         if !directory.join(REQUEST).exists() {
             break;
+        }
+        // If the new version cannot be started, this one keeps collecting.
+        if program.replaced() && spawn_worker(&program.path).is_ok() {
+            return Ok(json!({"status":"replaced","passes":passes}));
         }
     }
     Ok(json!({"status":"idle","passes":passes}))
@@ -207,7 +257,12 @@ async fn acquire(lock: &fs::File) -> bool {
     false
 }
 
-async fn work(config: &Config, api: &ApiClient, directory: &Path) -> Outcome<u32> {
+async fn work(
+    config: &Config,
+    api: &ApiClient,
+    directory: &Path,
+    program: &Program,
+) -> Outcome<u32> {
     let (request, claimed) = (directory.join(REQUEST), directory.join(CLAIMED));
     let mut passes = 0;
     let mut failed = 0;
@@ -240,6 +295,12 @@ async fn work(config: &Config, api: &ApiClient, directory: &Path) -> Outcome<u32
             }
         };
         if !active && !request.exists() {
+            return Ok(passes);
+        }
+        // Only after a complete pass, so that failing passes still end the worker.
+        if failed == 0 && program.replaced() {
+            // The request carries the remaining work over to the new version.
+            mark(&request)?;
             return Ok(passes);
         }
     }

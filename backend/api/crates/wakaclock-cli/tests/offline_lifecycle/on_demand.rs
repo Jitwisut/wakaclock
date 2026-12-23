@@ -7,7 +7,18 @@ use std::time::Instant;
 const WINDOW_MS: u64 = 400;
 
 fn command(home: &TempHome, url: &str, key: &str, args: &[&str]) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_wakaclock"));
+    let path = Path::new(env!("CARGO_BIN_EXE_wakaclock"));
+    program(path, home, url, key, args)
+}
+
+fn program(
+    path: &Path,
+    home: &TempHome,
+    url: &str,
+    key: &str,
+    args: &[&str],
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(path);
     command
         .args(args)
         .env_clear()
@@ -296,6 +307,72 @@ async fn a_killed_worker_leaves_its_request_for_the_next_trigger() {
     trigger(&home, &api.url, KEY_A).await;
     settled(&home).await;
     assert_eq!(api.received_ids().await.len(), 3);
+}
+
+/// Start a worker from an installed copy, replace that file during its first pass and
+/// let it finish. Returns the ids the server received.
+#[cfg(unix)]
+async fn replace_program_during_a_pass(home: &TempHome, new: &[u8], mode: u32) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let api = MockApi::start(&[(KEY_A, "account-1")]).await;
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let path = codex_transcript(home, "replaced", start);
+    append(&path, &codex_operation("before", start, 5));
+    let installed = home.path().join("wakaclock");
+    fs::copy(env!("CARGO_BIN_EXE_wakaclock"), &installed).unwrap();
+    // The collector lock is busy, so the pass lasts until the replacement is in place.
+    fs::create_dir_all(home.path().join(".wakaclock")).unwrap();
+    let busy = fs::File::create(home.path().join(".wakaclock/capture.lock")).unwrap();
+    busy.lock_exclusive().unwrap();
+    let args = ["sync", "--agent", "codex", "--automatic", "--json"];
+    let status = program(&installed, home, &api.url, KEY_A, &args).status();
+    assert!(timeout(CLI_TIMEOUT, status)
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    until("claim", 30, || scopes(home)[0].join("claimed").exists()).await;
+    let temporary = home.path().join("wakaclock.new");
+    fs::write(&temporary, new).unwrap();
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)).unwrap();
+    fs::rename(&temporary, &installed).unwrap();
+    drop(busy);
+    until("first pass", 30, || {
+        !scopes(home)[0].join("claimed").exists()
+    })
+    .await;
+    // Nothing announces this one: the work left over must still collect it.
+    append(
+        &path,
+        &codex_operation("after", start + chrono::Duration::seconds(30), 5),
+    );
+    settled(home).await;
+    api.received_ids().await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_program_takes_over_the_remaining_work() {
+    let home = TempHome::new("on-demand-replaced");
+    let started = home.path().join("started");
+    let new = format!(
+        "#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+        started.display(),
+        env!("CARGO_BIN_EXE_wakaclock")
+    );
+    let ids = replace_program_during_a_pass(&home, new.as_bytes(), 0o755).await;
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!((ids.len(), unique.len()), (5, 5), "{ids:?}");
+    assert_eq!(fs::read_to_string(started).unwrap(), "on-demand run\n");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_that_cannot_start_loses_nothing() {
+    let home = TempHome::new("on-demand-broken-replacement");
+    let ids = replace_program_during_a_pass(&home, b"not a program", 0o644).await;
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!((ids.len(), unique.len()), (5, 5), "{ids:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
