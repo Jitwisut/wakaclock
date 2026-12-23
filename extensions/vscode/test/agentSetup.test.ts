@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   assertStableManagedHookPath,
+  codexHooksConfigured,
   ensureCodexHook,
   ensureCodexHooksFeature,
   parseAdapterCatalog,
@@ -210,6 +211,37 @@ describe("shared broker consent policy", () => {
     const consent = JSON.parse(await fs.readFile(consentPath, "utf8")) as Record<string, string>;
     expect(consent).toEqual({ codex: "enabled", "claude-code": "enabled" });
     expect(JSON.stringify(consent)).not.toMatch(/prompt|content|path|command/);
+  });
+});
+
+describe("codexHooksConfigured", () => {
+  const plugin = '[plugins."atoaxis-heartbeat@atoaxis-local"]';
+
+  it.each([
+    ["plugin table", `${plugin}\nenabled = true\n`],
+    ["another marketplace, CRLF and comments", `[plugins.'atoaxis-heartbeat@other'] # x\r\nenabled = true # y\r\n`],
+    ["key before enabled", `${plugin}\nsource = "x"\nenabled = true`],
+    ["dotted key", 'plugins."atoaxis-heartbeat@atoaxis-local".enabled = true'],
+    ["inline table", '[plugins]\n"atoaxis-heartbeat@atoaxis-local" = { enabled = true }'],
+    ["managed block", "# AtoAxis managed AI attribution hook\n[[hooks.PostToolUse]]\n"],
+  ])("accepts %s", (_name, config) => {
+    expect(codexHooksConfigured(config)).toBe(true);
+  });
+
+  it.each([
+    ["disabled", `${plugin}\nenabled = false\n`],
+    ["no enabled key", `${plugin}\n`],
+    ["commented line", `${plugin}\n# enabled = true\n`],
+    ["commented table", `# ${plugin}\nenabled = true\n`],
+    ["another plugin", '[plugins."other@atoaxis-local"]\nenabled = true\n'],
+    ["similar name", '[plugins."atoaxis-heartbeat-next@atoaxis-local"]\nenabled = true\n'],
+    ["enabled in the next table", `${plugin}\n[features]\nenabled = true\n`],
+    ["enabled in a subtable", `${plugin}\n[plugins."atoaxis-heartbeat@atoaxis-local".extra]\nenabled = true\n`],
+    ["enabled in an array of tables", `${plugin}\n[[hooks.Stop]]\nenabled = true\n`],
+    ["text in a multi-line string", `note = """\n${plugin}\nenabled = true\n"""\n`],
+    ["empty", ""],
+  ])("rejects %s", (_name, config) => {
+    expect(codexHooksConfigured(config)).toBe(false);
   });
 });
 

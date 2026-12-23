@@ -15,6 +15,7 @@ const item = {
 };
 
 const showErrorMessage = vi.fn().mockResolvedValue(undefined);
+const showWarningMessage = vi.fn().mockResolvedValue(undefined);
 const executeCommand = vi.fn();
 
 vi.mock("vscode", () => ({
@@ -24,7 +25,8 @@ vi.mock("vscode", () => ({
   },
   window: {
     createStatusBarItem: () => item,
-    showErrorMessage: (...args: unknown[]) => showErrorMessage(...args)
+    showErrorMessage: (...args: unknown[]) => showErrorMessage(...args),
+    showWarningMessage: (...args: unknown[]) => showWarningMessage(...args)
   },
   commands: {
     executeCommand: (...args: unknown[]) => executeCommand(...args)
@@ -56,6 +58,7 @@ describe("StatusBarController", () => {
     item.hide.mockReset();
     item.dispose.mockReset();
     showErrorMessage.mockClear();
+    showWarningMessage.mockClear();
     executeCommand.mockClear();
   });
 
@@ -185,7 +188,49 @@ describe("StatusBarController", () => {
 
     expect(item.tooltip).toContain("AI sync: on-demand · pending 4 · retry 1 · dead-letter 0");
     expect(item.tooltip).toContain("AI last sync: 2026-09-22T01:02:03Z");
-    expect(item.tooltip).toContain("AI adapter coverage: 1/2 detected adapters enabled · 1 verified");
+    expect(item.tooltip).toContain("AI tools: 2 detected · 2 verified");
+  });
+
+  it("warns once each time Codex starts waiting for a hook review", async () => {
+    const probe = { availability: "available", value: 0 };
+    const trust = (state: string, hooks: string[] = []) => ({
+      schema_version: 2,
+      runtime_health: "healthy",
+      broker: { availability: "available", running: probe, pending: probe, retry: probe, dead_letter: probe },
+      adapters: [],
+      codex_hook_trust: { state, hooks }
+    });
+    const getAiDiagnosticsSnapshot = vi.fn();
+    const controller = new StatusBarController(
+      () => createConfig(),
+      {
+        getToday: vi.fn().mockResolvedValue({ humanReadable: "2m", totalSeconds: 120, heartbeatCount: 3 }),
+        getAiDiagnosticsSnapshot
+      },
+      new Logger(() => false)
+    );
+    const refresh = async (snapshot: unknown) => {
+      getAiDiagnosticsSnapshot.mockResolvedValueOnce(snapshot);
+      await controller.refresh();
+    };
+
+    await refresh({ ...trust("trusted"), codex_hook_trust: undefined });
+    await refresh(trust("trusted"));
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(item.tooltip).not.toContain("Codex is not running");
+
+    await refresh(trust("review_required", ["preToolUse", "postToolUse"]));
+    await refresh(trust("unknown"));
+    await refresh(trust("review_required", ["preToolUse"]));
+    expect(showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(showWarningMessage.mock.calls[0]![0]).toContain("Codex is not running the AtoAxis hooks (preToolUse, postToolUse)");
+    controller.handleActivity();
+    expect(item.tooltip).toContain("run /hooks");
+
+    await refresh(trust("trusted"));
+    expect(item.tooltip).not.toContain("Codex is not running");
+    await refresh(trust("review_required", ["preToolUse"]));
+    expect(showWarningMessage).toHaveBeenCalledTimes(2);
   });
 
   it("falls back to broker status when typed AI diagnostics are unavailable", async () => {

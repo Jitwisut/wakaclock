@@ -1,9 +1,15 @@
 import * as vscode from "vscode";
 import * as os from "node:os";
-import { writeHookConsentState } from "./agentSetup";
+import { humanAgentLabel, NATIVE_HOOK_ONLY_IDS, writeHookConsentState } from "./agentSetup";
 import type { AiAgentId, AiAgentSetupResult, AiAgentStatus } from "./agentSetup";
-import { formatAiDetectionReport, runAiDetectionSelfTest } from "./aiDetectionSelfTest";
-import { manageAiSources } from "./aiSources";
+import {
+  codexHookReviewNotice,
+  formatAiDetectionReport,
+  runAiDetectionSelfTest,
+  type CodexHookTrust,
+} from "./aiDetectionSelfTest";
+import { AiSourcesUnsupportedError, manageAiSources, type AiSourceSummary } from "./aiSources";
+import { API_KEY_INPUT_PROMPT } from "./apiKeyPrompt";
 import type { HeartbeatBufferManager } from "./buffer";
 import type { WakaclockCliService } from "./cli";
 import type { WakaclockConfigService } from "./config";
@@ -155,9 +161,7 @@ export function registerCommands(
     }),
     vscode.commands.registerCommand("wakaclock.setApiKey", async () => {
       const value = await vscode.window.showInputBox({
-        prompt:
-          "API key generated from the AtoAxis dashboard (Settings → API key). " +
-          "Don't have a key? Join Early Access at https://www.atoaxis.com/join",
+        prompt: API_KEY_INPUT_PROMPT,
         placeHolder: "wcl_...",
         password: true,
         ignoreFocusOut: true
@@ -207,7 +211,7 @@ export function registerCommands(
         }
         await statusBar.refresh();
         void pendingVerification.run(() =>
-          retryPendingVerification(context, cliService, statusBar),
+          retryPendingVerification(context, cliService, statusBar, onVerifiedApiKey),
         );
         await vscode.window.showWarningMessage(
           "AtoAxis is unreachable right now. The key is stored securely and editor activity will be queued offline; verification will retry automatically."
@@ -262,7 +266,20 @@ export function registerCommands(
     vscode.commands.registerCommand("wakaclock.showAiTrackingStatus", async () => {
       try {
         const statuses = await aiIntegrations.getStatus();
-        await showAiStatus(statuses);
+        let sources: AiSourceSummary[] | undefined;
+        let sourcesProblem: string | undefined;
+        try {
+          sources = await cliService.listAiSources();
+        } catch (error) {
+          sourcesProblem = error instanceof AiSourcesUnsupportedError
+            ? "Update the AtoAxis CLI to see log reading status."
+            : "Log reading status could not be read.";
+        }
+        // Hook trust is an extra: the list still opens when the CLI cannot report it.
+        const diagnostics = statuses.some((status) => status.id === "codex" && status.enabled)
+          ? await cliService.getAiDiagnosticsSnapshot().catch(() => undefined)
+          : undefined;
+        await showAiStatus(statuses, sources, sourcesProblem, diagnostics?.codex_hook_trust);
       } catch (error) {
         await vscode.window.showErrorMessage(
           error instanceof Error ? error.message : "Unable to inspect AI integrations."
@@ -277,6 +294,9 @@ export function registerCommands(
           Promise.resolve(vscode.window.showQuickPick(items, { placeHolder, matchOnDescription: true })),
         showInformation: (message) => Promise.resolve(vscode.window.showInformationMessage(message)),
         showError: (message) => Promise.resolve(vscode.window.showErrorMessage(message)),
+        hasHooks: async (agent) => (await aiIntegrations.getStatus()).some(
+          (status) => status.id === agent && status.enabled && status.hookSupport !== false,
+        ),
       });
     }),
     vscode.commands.registerCommand("wakaclock.showBrokerStatus", async () => {
@@ -311,6 +331,7 @@ export function registerCommands(
           getBrokerStatus: () => cliService.getBrokerStatus(),
           getAiAgentStatuses: () => aiIntegrations.getStatus(),
           getDiagnosticsSnapshot: () => cliService.getAiDiagnosticsSnapshot(),
+          listAiSources: () => cliService.listAiSources(),
         });
         const body = formatAiDetectionReport(report);
         if (report.verdict === "ok") {
@@ -341,7 +362,7 @@ async function setupAiTracking(
   preselected?: AiAgentId[]
 ): Promise<boolean> {
   try {
-    // "Enable all" from the activation prompt is the user's confirmation for the
+    // "Add hooks" from the activation prompt is the user's confirmation for the
     // tools it named; anything not currently detected is dropped, never installed.
     const selectedIds = preselected?.length
       ? await detectedAmong(aiIntegrations, preselected)
@@ -352,7 +373,7 @@ async function setupAiTracking(
     const key = await getStoredApiKey(context.secrets);
     if (!key || (await cliService.verifyApiKey(key)).status !== "verified") {
       await vscode.window.showWarningMessage(
-        "Verify an AtoAxis API key before enabling AI tracking. Editor heartbeats remain available offline.",
+        "Verify an AtoAxis API key before setting up hooks. Editor heartbeats remain available offline.",
       );
       return false;
     }
@@ -367,7 +388,10 @@ async function setupAiTracking(
     const configured = result.configured.length;
     const failed = result.failed.length;
     const suggestedAction = result.outcomes?.find((outcome) => outcome.suggested_action)?.suggested_action;
-    const prefix = repairing ? "AI integrations repaired" : "AI tracking configured";
+    const prefix = repairing ? "AI hooks repaired" : "AI hooks set up";
+    const codexStep = result.configured.includes("codex")
+      ? " If Codex asks, open /hooks and approve the AtoAxis hooks."
+      : "";
     if (configured > 0) {
       const key = await getStoredApiKey(context.secrets);
       if (key) {
@@ -375,20 +399,20 @@ async function setupAiTracking(
       }
       if (failed > 0) {
         await vscode.window.showWarningMessage(
-          `${prefix}: ${configured} configured, ${failed} failed.${suggestedAction ? ` ${suggestedAction}.` : ""} Hooks use on-demand CLI sync. Run “AtoAxis: Show AI Tracking Status” for details.`
+          `${prefix}: ${configured} configured, ${failed} failed.${suggestedAction ? ` ${suggestedAction}.` : ""}${codexStep} Run “AtoAxis: Show AI Tracking Status” for details.`
         );
         return false;
       }
-      await vscode.window.showInformationMessage(`${prefix}: ${configured} AI tool(s) enabled. Hooks use on-demand CLI sync.`);
+      await vscode.window.showInformationMessage(`${prefix} for ${configured} AI tool(s).${codexStep}`);
       return true;
     } else if (failed > 0) {
       await vscode.window.showWarningMessage(
-        `AI setup did not complete.${suggestedAction ? ` ${suggestedAction}.` : ""} Run “AtoAxis: Show AI Tracking Status” for details.`
+        `Hook setup did not complete.${suggestedAction ? ` ${suggestedAction}.` : ""} Run “AtoAxis: Show AI Tracking Status” for details.`
       );
       return false;
     } else {
       await vscode.window.showInformationMessage(
-        "No supported AI CLI was detected. Install a supported integration and run setup again."
+        "No hooks were installed. Log reading works without them."
       );
       return false;
     }
@@ -417,30 +441,33 @@ async function chooseAiAgents(
   repairing = false,
 ): Promise<AiAgentId[] | undefined> {
   const statuses = await aiIntegrations.getStatus();
-  const candidates = statuses.filter(
-    (status) => status.detected && (repairing || !status.enabled),
+  const capable = statuses.filter(
+    (status) => status.detected && status.hookSupport !== false,
   );
+  const candidates = capable.filter((status) => repairing || !status.enabled);
   if (candidates.length === 0) {
     await vscode.window.showInformationMessage(
-      repairing
-        ? "No configured supported AI coding tool was detected. Install a supported integration and run repair again."
-        : "No new supported AI coding tool was detected. Install a supported integration and run setup again.",
+      capable.length > 0
+        ? "Hooks are already installed for every detected tool that supports them. Log reading works without hooks."
+        : "No AI tool with hook support was detected. Log reading works without hooks.",
     );
     return undefined;
   }
   const picked = await vscode.window.showQuickPick(
     candidates.map((status) => ({
       label: status.label,
-      description: status.id,
-      detail:
-        "Adds an AtoAxis hook when supported and enables on-demand transcript sync. Only explicit hook/transcript evidence can name an agent; process/filesystem checks are diagnostics-only. Prompts and source code are never uploaded.",
+      description: status.id === "codex"
+        ? "codex · Codex will ask you to approve the hooks in /hooks"
+        : status.id,
+      detail: "Optional extra to log reading. Prompts and source code are never uploaded.",
+      picked: false,
       id: status.id,
     })),
     {
       title: repairing
-        ? "Choose AI tools to repair for AtoAxis"
-        : "Choose AI tools for AtoAxis tracking",
-      placeHolder: "Select one or more detected tools",
+        ? "Choose AI tool hooks to repair"
+        : "Optional AtoAxis hooks",
+      placeHolder: "Log reading works without hooks. Select the tools to add them to.",
       canPickMany: true,
       ignoreFocusOut: true,
     },
@@ -453,10 +480,10 @@ async function chooseAiAgents(
       ? ["Repair selected", "Cancel"]
       : ["Enable selected", "Not now", "Don't ask again"],
     {
-      title: repairing ? "Confirm AI integration repair" : "Confirm AI tracking setup",
+      title: repairing ? "Confirm hook repair" : "Confirm optional hook setup",
       placeHolder: repairing
         ? "Repair hooks and token permissions"
-        : "Choose when to install the selected integrations",
+        : "Choose when to install the selected hooks",
       ignoreFocusOut: true,
     },
   );
@@ -484,27 +511,87 @@ async function chooseAiAgents(
   return picked.map((item) => item.id);
 }
 
-async function showAiStatus(statuses: AiAgentStatus[]): Promise<void> {
-  const items = statuses.map((status) => ({
-    label: `${status.detected ? "$(check)" : "$(circle-slash)"} ${status.label}`,
-    description: status.detected
-      ? status.enabled
-        ? "detected · capture configured (live certification shown separately)"
-        : "detected · setup required"
-      : "not detected",
-    detail: status.reason
-  }));
+type AiStatusItem = vscode.QuickPickItem & { command?: string };
 
-  await vscode.window.showQuickPick(items, {
-    title: "AtoAxis AI Tracking Status",
-    placeHolder: "Supported CLI integrations"
+/** One row per tool with two separate facts: log reading and hooks. */
+export function aiStatusItems(
+  statuses: AiAgentStatus[],
+  sources: AiSourceSummary[] | undefined,
+  codexTrust?: CodexHookTrust,
+): AiStatusItem[] {
+  const ids = new Set([...statuses.map((status) => status.id), ...(sources ?? []).map((source) => source.agent)]);
+  const rows = [...ids].map((id) => {
+    const status = statuses.find((item) => item.id === id);
+    const source = sources?.find((item) => item.agent === id);
+    const logsOn = Boolean(source && source.enabled && source.sources > 0);
+    const logs = !sources
+      ? "unknown"
+      : !source
+        ? "not available for this tool"
+        : source.sources === 0
+          ? "not found on this computer"
+          : source.enabled ? "on" : "off";
+    const separate = NATIVE_HOOK_ONLY_IDS.has(id);
+    const hookSupport = !separate && status !== undefined && status.hookSupport !== false;
+    const installed = hookSupport && status.enabled;
+    const review = id === "codex" && installed ? codexHookReviewNotice(codexTrust) : undefined;
+    const hooks = separate
+      ? "set up separately (optional)"
+      : !hookSupport
+      ? "not available for this tool"
+      : !installed
+        ? "not installed (optional)"
+        : review
+          ? "needs review in Codex"
+          : id === "codex" && codexTrust?.state === "disabled"
+            ? "installed, turned off in Codex"
+            : "installed";
+    // For other tools "installed" is a saved flag that outlives an uninstall.
+    // The Codex desktop app is not on PATH, so its registration is enough.
+    const working = logsOn || (hooks === "installed" && (status?.detected === true || id === "codex"));
+    return {
+      rank: review ? 0 : working ? 1 : source?.sources || status?.detected ? 2 : 3,
+      label: `$(${review ? "warning" : working ? "check" : "circle-slash"}) ${status?.label ?? humanAgentLabel(id)}`,
+      description: `Logs: ${logs} · Hooks: ${hooks}`,
+      detail: review,
+      command: source
+        ? "wakaclock.manageAiSources"
+        : hookSupport ? "wakaclock.setupAiTracking" : undefined,
+    };
   });
+  return rows
+    .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label))
+    .map(({ rank: _rank, ...item }) => item);
+}
+
+async function showAiStatus(
+  statuses: AiAgentStatus[],
+  sources: AiSourceSummary[] | undefined,
+  sourcesProblem: string | undefined,
+  codexTrust: CodexHookTrust | undefined,
+): Promise<void> {
+  const actions: AiStatusItem[] = [
+    ...(sources ? [{ label: "$(settings-gear) Manage AI log sources…", command: "wakaclock.manageAiSources" }] : []),
+    { label: "$(plug) Set up optional hooks…", command: "wakaclock.setupAiTracking" },
+  ];
+  const picked = await vscode.window.showQuickPick(
+    [...aiStatusItems(statuses, sources, codexTrust), ...actions],
+    {
+      title: "AtoAxis AI Tracking Status",
+      placeHolder: sourcesProblem ?? "Log reading tracks AI tools; hooks are an optional extra.",
+    },
+  );
+  // No arguments: setup must open its own picker and confirmation.
+  if (picked?.command) {
+    await vscode.commands.executeCommand(picked.command);
+  }
 }
 
 async function retryPendingVerification(
   context: vscode.ExtensionContext,
   cliService: Pick<WakaclockCliService, "verifyApiKey" | "getStatus">,
   statusBar: Pick<StatusBarController, "refresh">,
+  onVerifiedApiKey?: () => void,
 ): Promise<void> {
   let delayMs = 5_000;
   for (;;) {
@@ -517,6 +604,7 @@ async function retryPendingVerification(
       await setStoredApiKey(context.secrets, pending);
       await clearPendingApiKey(context.secrets);
       await statusBar.refresh();
+      onVerifiedApiKey?.();
       void cliService.getStatus().catch(() => undefined);
       await vscode.window.showInformationMessage(
         "AtoAxis is connected again; pending activity will be uploaded once.",

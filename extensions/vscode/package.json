@@ -285,7 +285,7 @@
         "wakaclock.autoInstallAgentHooks": {
           "type": "boolean",
           "default": true,
-          "description": "Offer one-time consent to install metadata-only hooks for detected AI tools. Turning this off stops automatic setup; existing hooks are not removed."
+          "description": "Offer optional metadata-only hooks for detected AI tools. Reading local AI logs does not depend on this setting. Turning this off stops the offer and automatic setup; existing hooks are not removed."
         },
         "wakaclock.presenceAutoJoinEnabled": {
           "type": "boolean",

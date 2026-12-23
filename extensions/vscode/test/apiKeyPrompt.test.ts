@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import {
+  API_KEY_INPUT_PROMPT,
   API_KEY_PROMPT_DISMISSED_KEY,
   API_KEY_PROMPT_SHOWN_KEY,
   EARLY_ACCESS_URL,
@@ -60,13 +61,18 @@ describe("maybePromptForApiKey", () => {
     await maybePromptForApiKey(context, logger);
 
     expect(showInformationMessage).toHaveBeenCalledWith(
-      "AtoAxis needs an API key. Keys are issued to invite-only Early Access members.",
+      "AtoAxis needs an API key. Keys are issued to invite-only Early Access members. " +
+        "Once a key is set, AtoAxis reads the local logs of AI coding tools on this computer.",
       "Set API Key",
       "Join Early Access",
       "Don't show again"
     );
     expect(state.get(API_KEY_PROMPT_SHOWN_KEY)).toBe(true);
     expect(state.get(API_KEY_PROMPT_DISMISSED_KEY)).toBeUndefined();
+  });
+
+  it("says in the key input box that setting a key starts log reading", () => {
+    expect(API_KEY_INPUT_PROMPT).toContain("reads the local logs of AI coding tools on this computer");
   });
 
   it.each([["wakaclock.apiKey"], ["wakaclock.pendingApiKey"]])(

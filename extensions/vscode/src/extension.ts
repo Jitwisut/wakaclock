@@ -32,7 +32,8 @@ import { RooBridge, cachedRooProfile, rooProfileOwner, type RooSpool, type RooPu
 import type { JournalHealth } from "./heartbeatJournal";
 import { registerJournalRecoveryCommands } from "./journalRecoveryCommands";
 import { maybePromptForApiKey } from "./apiKeyPrompt";
-import { maybeOfferAiSetup } from "./aiSetupPrompt";
+import { createAiActivation } from "./aiActivation";
+import type { AiActivation } from "./aiActivation";
 
 let activeBufferManager: HeartbeatBufferManager | undefined;
 
@@ -87,8 +88,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     async () => (await getStoredApiKey(context.secrets)) ?? (await getPendingApiKey(context.secrets))
   );
   const presenceHeartbeat = createPresenceHeartbeatPing(configService, cliService);
+  let aiActivation: AiActivation | undefined;
   context.subscriptions.push(vscode.window.onDidChangeWindowState((state) => {
-    if (state.focused) statusBar.handleFocus();
+    if (!state.focused) return;
+    statusBar.handleFocus();
+    void aiActivation?.windowFocused();
   }));
   const reconcileAuthorship = () => { void activeBufferManager?.reconcileMatchedAuthorship(); };
   const bufferManager = new HeartbeatBufferManager(
@@ -344,6 +348,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
+  const activation = createAiActivation({
+    context,
+    cliService,
+    aiIntegrations,
+    logger,
+    currentKey: async () =>
+      (await getStoredApiKey(context.secrets)) ?? (await getPendingApiKey(context.secrets)),
+  });
+  aiActivation = activation;
+
   context.subscriptions.push(
     configService,
     statusBar,
@@ -381,7 +395,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     bufferManager,
     statusBar,
     aiIntegrations,
-    () => startConnectionBootstrap(context, cliService, aiIntegrations, logger),
+    () => startConnectionBootstrap(context, cliService, activation, logger),
   );
   registerEventSubscriptions(context, configService, bufferManager, logger);
   void vscode.commands.executeCommand("setContext", "wakaclock.enabled", true);
@@ -391,7 +405,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // AI discovery/setup is deliberately detached from the editor heartbeat pipeline.
   // It starts only after an authenticated key is available and never blocks the
   // event listeners or their serialized buffer snapshots.
-  startConnectionBootstrap(context, cliService, aiIntegrations, logger);
+  startConnectionBootstrap(context, cliService, activation, logger);
 
   logger.debug("wakaclock extension activated");
 }
@@ -428,19 +442,19 @@ const connectionBootstrap = new SingleFlight();
 
 function startConnectionBootstrap(
   context: vscode.ExtensionContext,
-  cliService: Pick<WakaclockCliService, "verifyApiKey" | "getStatus" | "syncAiActivity">,
-  aiIntegrations: AiIntegrationController,
+  cliService: Pick<WakaclockCliService, "verifyApiKey" | "getStatus">,
+  activation: AiActivation,
   logger: Logger,
 ): void {
   void connectionBootstrap.run(() =>
-    initializeConnection(context, cliService, aiIntegrations, logger),
+    initializeConnection(context, cliService, activation, logger),
   );
 }
 
 async function initializeConnection(
   context: vscode.ExtensionContext,
-  cliService: Pick<WakaclockCliService, "verifyApiKey" | "getStatus" | "syncAiActivity">,
-  aiIntegrations: AiIntegrationController,
+  cliService: Pick<WakaclockCliService, "verifyApiKey" | "getStatus">,
+  activation: AiActivation,
   logger: Logger
 ): Promise<void> {
   try {
@@ -469,12 +483,7 @@ async function initializeConnection(
         }
         await clearPendingApiKey(context.secrets);
         void cliService.getStatus().catch(() => undefined);
-        void cliService.syncAiActivity().catch((error) =>
-          logger.debug("on-demand AI sync at extension activation was deferred", {
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-        await maybeOfferAiSetup(context, aiIntegrations, logger);
+        activation.keyVerified(verifiedKey ?? candidates[0]);
         return;
       }
       if (verification.status !== "unreachable" && verification.status !== "server_error") {

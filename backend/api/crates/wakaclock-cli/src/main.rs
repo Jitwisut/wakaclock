@@ -21,6 +21,7 @@ mod ai_anchor;
 mod ai_setup;
 mod broker;
 mod capture_service;
+mod codex_hook_trust;
 mod delivery_service;
 mod native_hooks;
 mod native_spool;
@@ -3476,6 +3477,7 @@ fn print_ai_status(json: bool) -> Result<(), Box<dyn Error>> {
     let diagnostics = collect_ai_diagnostics_v2(false)?;
     let context = ai_discovery_context()?;
     let preferences = AiAttributionState::open().ok();
+    let codex_hook_trust = codex_hook_trust::check();
     let mut reports = Vec::new();
     for (id, parser) in supported_ai_parsers() {
         let discoveries = parser.discover_sources(&context);
@@ -3544,7 +3546,7 @@ fn print_ai_status(json: bool) -> Result<(), Box<dyn Error>> {
             "status": description.clone(),
             "detected": freshness.and_then(|adapter| adapter.detected.value),
             "installed": freshness.and_then(|adapter| adapter.enabled.value),
-            "hook_state": serde_json::Value::Null,
+            "hook_state": (id == "codex").then_some(codex_hook_trust.state),
             "transcript_state": description,
             "runtime_health": freshness.map(|adapter| adapter.runtime_health),
             "verification": freshness.map(|adapter| adapter.verification),
@@ -3619,6 +3621,7 @@ fn print_ai_status(json: bool) -> Result<(), Box<dyn Error>> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "diagnostics": diagnostics,
                 "agents": reports,
+                "codex_hook_trust": codex_hook_trust,
                 "sync_lock_skips_24h": sync_lock_skips,
             }))?
         );
@@ -3637,6 +3640,7 @@ fn print_ai_status(json: bool) -> Result<(), Box<dyn Error>> {
                 sync_event_suffix(&report["last_24h"])
             );
         }
+        println!("Codex hooks: {}", codex_hook_trust.summary());
         if sync_lock_skips > 0 {
             println!(
                 "AI sync passes skipped because another sync was running (24h): {sync_lock_skips}"
@@ -3682,8 +3686,14 @@ async fn run_ai_doctor(
         }
     }
 
+    // Local only: added to what is printed, never to the uploaded report.
+    let codex_hook_trust = codex_hook_trust::check();
+
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&with_codex_hook_trust(&report, &codex_hook_trust)?)?
+        );
     } else {
         println!(
             "Observer: {} (production attribution: disabled)",
@@ -3711,11 +3721,21 @@ async fn run_ai_doctor(
                 format_diagnostic_measurement(&adapter.enabled)
             );
         }
+        println!("Codex hooks: {}", codex_hook_trust.summary());
         if upload {
             println!("Diagnostics upload attempted (metadata-only)");
         }
     }
     Ok(())
+}
+
+fn with_codex_hook_trust(
+    report: &AiDiagnosticsReportV2,
+    trust: &codex_hook_trust::CodexHookTrust,
+) -> serde_json::Result<serde_json::Value> {
+    let mut printed = serde_json::to_value(report)?;
+    printed["codex_hook_trust"] = serde_json::to_value(trust)?;
+    Ok(printed)
 }
 
 /// Print a topology context for the workspace where a remote/container collector
@@ -4597,6 +4617,7 @@ mod ai_doctor_tests {
                 "at": 1.0, "message": "HTTP status 402", "category": "payment_402"
             })),
             configured_server_url: "http://localhost".to_string(),
+            codex_hook_trust: serde_json::json!({"state": "trusted"}),
             diagnostics_v2: serde_json::json!({
                 "schema_version": wakaclock_core::ai::AI_DIAGNOSTICS_SCHEMA_VERSION_V2
             }),
@@ -4927,6 +4948,7 @@ fn print_ai_doctor_report(config: &Config, json: bool) -> Result<(), Box<dyn Err
             })
     });
     let latest_native_hook_event_at = latest_sidecar_event_time();
+    let codex_hook_trust = codex_hook_trust::check();
 
     let identity = build_identity();
     let service = agent_service::status();
@@ -4962,6 +4984,7 @@ fn print_ai_doctor_report(config: &Config, json: bool) -> Result<(), Box<dyn Err
         outbound_queue_depth: queue_count(),
         last_delivery_failure: last_delivery_failure.clone(),
         configured_server_url: config.server_url.clone(),
+        codex_hook_trust: serde_json::to_value(&codex_hook_trust)?,
         diagnostics_v2,
     });
     // planai2.md Phase 0.5: the report must always carry every pipeline-stage key so
@@ -5026,6 +5049,7 @@ fn print_ai_doctor_report(config: &Config, json: bool) -> Result<(), Box<dyn Err
         "  latest native-hook event: {}",
         latest_native_hook_event_at.as_deref().unwrap_or("none")
     );
+    println!("  Codex hooks: {}", codex_hook_trust.summary());
     println!("== Agents ==");
     for agent in &agents {
         println!("  {agent}");
@@ -5057,6 +5081,7 @@ fn ai_doctor_report_keys() -> &'static [&'static str] {
         "outbound_queue_depth",
         "last_delivery_failure",
         "configured_server_url",
+        "codex_hook_trust",
         "diagnostics_v2",
     ]
 }
@@ -5073,6 +5098,7 @@ struct AiDoctorReportParts {
     outbound_queue_depth: usize,
     last_delivery_failure: Option<serde_json::Value>,
     configured_server_url: String,
+    codex_hook_trust: serde_json::Value,
     diagnostics_v2: serde_json::Value,
 }
 
@@ -5091,6 +5117,7 @@ fn build_ai_doctor_report(parts: AiDoctorReportParts) -> serde_json::Value {
         "outbound_queue_depth": parts.outbound_queue_depth,
         "last_delivery_failure": parts.last_delivery_failure,
         "configured_server_url": parts.configured_server_url,
+        "codex_hook_trust": parts.codex_hook_trust,
         "diagnostics_v2": parts.diagnostics_v2,
     })
 }
@@ -5700,12 +5727,13 @@ async fn run_ai_identity_repair(
     let mut transcripts_scanned = Vec::new();
     let mut warnings = Vec::new();
 
-    let preferences = AiAttributionState::open().ok();
+    // An unreadable switch store reads no log rather than assuming every tool is on.
+    let preferences = AiAttributionState::open()?;
     for (id, parser) in supported_ai_parsers() {
         if normalized_agent.as_deref().is_some_and(|agent| agent != id) {
             continue;
         }
-        if !source_turned_on(preferences.as_ref(), id) {
+        if !preferences.source_enabled(id)? {
             continue;
         }
         parser_versions.push(format!("{id}@{}", env!("CARGO_PKG_VERSION")));
@@ -6023,12 +6051,13 @@ async fn run_ai_measurement_repair_preview(
     let mut parser_versions = Vec::new();
     let mut transcripts_scanned = 0usize;
     let mut warning_count = 0usize;
-    let preferences = AiAttributionState::open().ok();
+    // An unreadable switch store reads no log rather than assuming every tool is on.
+    let preferences = AiAttributionState::open()?;
     for (id, parser) in supported_ai_parsers() {
         if normalized_agent.as_deref().is_some_and(|agent| agent != id) {
             continue;
         }
-        if !source_turned_on(preferences.as_ref(), id) {
+        if !preferences.source_enabled(id)? {
             continue;
         }
         parser_versions.push(format!("{id}@{}", env!("CARGO_PKG_VERSION")));
@@ -6427,6 +6456,10 @@ async fn run_ai_sync(
 
         for transcript_path in transcript_paths {
             check_deadline()?;
+            // Turned off while this pass was running: read no further file.
+            if !state.source_enabled(id)? {
+                break;
+            }
             // Resume from the saved cursor only if it still points at the same file — a
             // new session file (Claude Code starts one per session) means byte offset 0
             // against the file discover() just found, not a stale offset into a file we
@@ -6561,6 +6594,16 @@ async fn run_ai_sync(
                     eprintln!("  warning: {}", warning.message);
                 }
             }
+
+            // Never take anything from a time the tool was turned off, including a
+            // switch made while this file was being read. The usage reader reads the
+            // whole file, so this also keeps a later pass from going back to it.
+            let switches = state.source_switches()?;
+            let off = |at: chrono::DateTime<Utc>| switches.off_at(id, at.timestamp_millis());
+            let mut batch = batch;
+            batch.events.retain(|event| !off(event.occurred_at));
+            let mut usage_records = usage_records;
+            usage_records.retain(|record| !off(record.occurred_at));
 
             let candidate_keys: Vec<String> = batch
                 .events

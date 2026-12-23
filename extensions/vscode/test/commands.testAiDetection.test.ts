@@ -23,6 +23,7 @@ vi.mock('vscode', () => ({
   },
 }));
 
+import * as vscode from 'vscode';
 import { registerCommands } from '../src/commands';
 
 // planai2.md p7.2 — the "AtoAxis: Test AI Detection" command must be registered
@@ -32,6 +33,7 @@ function harness() {
   const context = { subscriptions: { push: vi.fn() }, secrets: { get: vi.fn(), store: vi.fn() }, globalState: { get: vi.fn(), update: vi.fn() } };
   const getBrokerStatus = vi.fn().mockResolvedValue({ running: true, inbox: { dead_letter: 0 } });
   const getStatus = vi.fn().mockResolvedValue([]);
+  const getAiDiagnosticsSnapshot = vi.fn().mockRejectedValue(new Error('older CLI'));
   const cliService = {
     getToday: vi.fn(),
     setApiKey: vi.fn(),
@@ -43,6 +45,7 @@ function harness() {
     verifyApiKey: vi.fn(),
     getStatus: vi.fn(),
     getBrokerStatus,
+    getAiDiagnosticsSnapshot,
   };
   const aiIntegrations = { getStatus, setup: vi.fn() };
   registerCommands(
@@ -53,7 +56,7 @@ function harness() {
     { applyVisibility: vi.fn(), refresh: vi.fn() } as never,
     aiIntegrations as never
   );
-  return { getBrokerStatus, getStatus };
+  return { getBrokerStatus, getStatus, getAiDiagnosticsSnapshot };
 }
 
 describe('wakaclock.testAiDetection command', () => {
@@ -80,5 +83,28 @@ describe('wakaclock.testAiDetection command', () => {
     ]) {
       expect(registered.has(id)).toBe(true);
     }
+  });
+});
+
+describe('wakaclock.showAiTrackingStatus command', () => {
+  const codex = { id: 'codex', label: 'Codex', provider: 'openai', detected: true, enabled: true };
+  const shownItem = () => vi.mocked(vscode.window.showQuickPick).mock.lastCall?.[0] as unknown as Array<{ description: string; detail?: string }>;
+
+  beforeEach(() => registered.clear());
+
+  it('says when Codex is waiting for a hook review', async () => {
+    const { getStatus, getAiDiagnosticsSnapshot } = harness();
+    getStatus.mockResolvedValue([codex]);
+    getAiDiagnosticsSnapshot.mockResolvedValue({ codex_hook_trust: { state: 'review_required', hooks: ['preToolUse'] } });
+    await registered.get('wakaclock.showAiTrackingStatus')!();
+    expect(shownItem()[0]?.description).toBe('Logs: unknown · Hooks: needs review in Codex');
+    expect(shownItem()[0]?.detail).toContain('/hooks');
+  });
+
+  it('still lists the tools when the trust check is unavailable', async () => {
+    const { getStatus } = harness();
+    getStatus.mockResolvedValue([codex]);
+    await registered.get('wakaclock.showAiTrackingStatus')!();
+    expect(shownItem()[0]?.description).toBe('Logs: unknown · Hooks: installed');
   });
 });

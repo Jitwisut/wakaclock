@@ -9,7 +9,15 @@ export const EARLY_ACCESS_URL = "https://www.atoaxis.com/join";
 export const API_KEY_PROMPT_SHOWN_KEY = "atoaxis.apiKeyPromptShown";
 export const API_KEY_PROMPT_DISMISSED_KEY = "atoaxis.apiKeyPromptDismissed";
 
-const MESSAGE = "AtoAxis needs an API key. Keys are issued to invite-only Early Access members.";
+const MESSAGE =
+  "AtoAxis needs an API key. Keys are issued to invite-only Early Access members. " +
+  "Once a key is set, AtoAxis reads the local logs of AI coding tools on this computer.";
+
+/** Prompt of the "Set API Key" input box: the disclosure that comes before any log reading. */
+export const API_KEY_INPUT_PROMPT =
+  "API key from the AtoAxis dashboard (Settings → API key). " +
+  "Once a key is set, AtoAxis reads the local logs of AI coding tools on this computer. " +
+  "No key? Join Early Access at https://www.atoaxis.com/join";
 const SET_API_KEY = "Set API Key";
 const JOIN_EARLY_ACCESS = "Join Early Access";
 const DONT_SHOW_AGAIN = "Don't show again";

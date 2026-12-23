@@ -6,6 +6,7 @@
 // lives here so it can be tested without the extension host.
 
 import type { AiAgentStatus } from './agentSetup';
+import type { AiSourceSummary } from './aiSources';
 import type { BrokerStatusSnapshot } from './types';
 
 /** The typed v2 snapshot emitted by the CLI collector. Values are nullable by
@@ -33,6 +34,23 @@ export interface AiDiagnosticsSnapshot {
     last_evidence_at?: string | null;
     diagnostic_code?: string | null;
   }>;
+  /** Whether Codex will run the AtoAxis hooks. Absent from older CLIs. */
+  codex_hook_trust?: CodexHookTrust;
+}
+
+export interface CodexHookTrust {
+  state: 'trusted' | 'review_required' | 'disabled' | 'not_installed' | 'unknown';
+  hooks: string[];
+  reason?: string | null;
+  suggested_action?: string | null;
+}
+
+/** What the user has to do, or undefined when Codex is not waiting for a review. */
+export function codexHookReviewNotice(trust: CodexHookTrust | undefined): string | undefined {
+  if (trust?.state !== 'review_required') return undefined;
+  return `Codex is not running the AtoAxis hooks (${trust.hooks.join(', ')}). ${
+    trust.suggested_action ?? 'Open Codex, run /hooks, then review and trust the AtoAxis hooks.'
+  }`;
 }
 
 export type SelfTestSeverity = 'ok' | 'warn' | 'fail';
@@ -57,6 +75,8 @@ export interface AiDetectionSelfTestDeps {
   /** Optional CLI v2 collector. Older extension test fixtures can use the two
    * legacy probes above until they opt into the typed snapshot. */
   getDiagnosticsSnapshot?: () => Promise<AiDiagnosticsSnapshot>;
+  /** Log reading per tool. Absent or failing on CLIs without `ai sources`. */
+  listAiSources?: () => Promise<AiSourceSummary[]>;
   /** Wall clock in epoch ms; injectable for tests. Defaults to `Date.now`. */
   now?: () => number;
 }
@@ -80,22 +100,34 @@ export async function runAiDetectionSelfTest(
   const now = deps.now ?? (() => Date.now());
   const checks: SelfTestCheck[] = [];
 
+  let sources: AiSourceSummary[] | undefined;
+  try {
+    sources = await deps.listAiSources?.();
+  } catch {
+    // An older CLI: only hooks can be judged.
+  }
+  const logsOn = new Set(
+    (sources ?? []).filter((s) => s.enabled && s.sources > 0).map((s) => s.agent),
+  );
+
   if (deps.getDiagnosticsSnapshot) {
     try {
       const snapshot = await deps.getDiagnosticsSnapshot();
+      // The collector reports `disabled` until hooks are set up; logs do not need them.
+      const logsOnly = snapshot.runtime_health === 'disabled' && logsOn.size > 0;
       const runtimeHealth = snapshot.runtime_health;
       checks.push({
         id: 'diagnostics-runtime',
         label: 'AI diagnostics collector runtime',
         severity:
-          runtimeHealth === 'healthy' || runtimeHealth === 'idle'
+          runtimeHealth === 'healthy' || runtimeHealth === 'idle' || logsOnly
             ? 'ok'
             : runtimeHealth === 'disabled'
               ? 'warn'
               : runtimeHealth === 'degraded'
                 ? 'warn'
                 : 'fail',
-        detail: runtimeHealth,
+        detail: logsOnly ? 'hook observer is off; log reading does not need it' : runtimeHealth,
       });
       const brokerRunning = snapshot.broker.running;
       checks.push({
@@ -106,7 +138,7 @@ export async function runAiDetectionSelfTest(
             ? 'warn'
             : brokerRunning.value === true
               ? 'ok'
-              : snapshot.runtime_health === 'healthy' || snapshot.runtime_health === 'idle'
+              : snapshot.runtime_health === 'healthy' || snapshot.runtime_health === 'idle' || logsOnly
                 ? 'ok'
                 : 'warn',
         detail:
@@ -114,7 +146,7 @@ export async function runAiDetectionSelfTest(
             ? 'on-demand queue probe unavailable'
             : brokerRunning.value === true
               ? undefined
-              : 'no background process; hooks invoke wakaclock for bounded syncs',
+              : 'no background process; syncs run on demand',
       });
       const deadLetter = snapshot.broker.dead_letter;
       checks.push({
@@ -145,15 +177,50 @@ export async function runAiDetectionSelfTest(
             ? detected.map((adapter) => adapter.agent).join(', ')
             : 'no supported AI agent found (Claude Code, Codex, Gemini CLI, …)',
       });
-      const disabled = snapshot.adapters.filter(
-        (adapter) => adapter.enabled.availability === 'available' && adapter.enabled.value === false
-      );
-      if (disabled.length > 0) {
+      if (sources) {
+        const off = sources.filter((s) => !s.enabled && s.sources > 0).map((s) => s.agent);
+        const hooked = new Set(
+          off.length > 0
+            ? (await deps.getAiAgentStatuses().catch(() => []))
+                .filter((a) => a.enabled && a.hookSupport !== false)
+                .map((a) => a.id)
+            : [],
+        );
+        const untracked = off.filter((agent) => !hooked.has(agent));
+        if (untracked.length > 0) {
+          checks.push({
+            id: 'adapters-enabled',
+            label: 'Detected agents are tracked',
+            severity: 'warn',
+            detail: `log reading is off and no hooks: ${untracked.join(', ')}`,
+          });
+        }
+      } else {
+        const disabled = snapshot.adapters.filter(
+          (adapter) => adapter.enabled.availability === 'available' && adapter.enabled.value === false
+        );
+        if (disabled.length > 0) {
+          checks.push({
+            id: 'adapters-enabled',
+            label: 'Detected agents have AI tracking enabled',
+            severity: 'warn',
+            detail: `not enabled: ${disabled.map((adapter) => adapter.agent).join(', ')}`,
+          });
+        }
+      }
+      const trust = snapshot.codex_hook_trust;
+      if (trust && trust.state !== 'not_installed') {
         checks.push({
-          id: 'adapters-enabled',
-          label: 'Detected agents have AI tracking enabled',
-          severity: 'warn',
-          detail: `not enabled: ${disabled.map((adapter) => adapter.agent).join(', ')}`,
+          id: 'codex-hook-trust',
+          label: 'Codex runs the AtoAxis hooks',
+          severity: trust.state === 'trusted' ? 'ok' : 'warn',
+          detail:
+            codexHookReviewNotice(trust) ??
+            (trust.state === 'disabled'
+              ? 'the hooks are turned off in Codex'
+              : trust.state === 'unknown'
+                ? `could not be checked (${trust.reason ?? 'unknown reason'})`
+                : undefined),
         });
       }
       return { verdict: rollUp(checks), checks };
@@ -184,7 +251,7 @@ export async function runAiDetectionSelfTest(
       id: 'on-demand-sync',
       label: 'On-demand AI sync available',
       severity: broker.running === true || (broker.inbox !== undefined) ? 'ok' : 'warn',
-      detail: broker.running === true ? undefined : 'no background process; hooks invoke wakaclock for bounded syncs',
+      detail: broker.running === true ? undefined : 'no background process; syncs run on demand',
     });
 
     const deadLetter = broker.inbox?.dead_letter ?? 0;
@@ -243,13 +310,15 @@ export async function runAiDetectionSelfTest(
         : 'no supported AI agent found (Claude Code, Codex, Gemini CLI, …)',
   });
 
-  const detectedNotEnabled = detected.filter((a) => !a.enabled);
-  if (detectedNotEnabled.length > 0) {
+  const untracked = detected.filter(
+    (a) => !(a.enabled && a.hookSupport !== false) && !logsOn.has(a.id),
+  );
+  if (untracked.length > 0) {
     checks.push({
       id: 'adapters-enabled',
-      label: 'Detected agents have AI tracking enabled',
+      label: 'Detected agents are tracked',
       severity: 'warn',
-      detail: `not enabled: ${detectedNotEnabled.map((a) => a.label).join(', ')}`,
+      detail: `${sources ? 'no log reading and no hooks' : 'no hooks'}: ${untracked.map((a) => a.label).join(', ')}`,
     });
   }
 
