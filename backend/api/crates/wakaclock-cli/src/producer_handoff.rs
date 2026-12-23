@@ -118,6 +118,13 @@ async fn accept_inner(
     if !wakaclock_core::runtime::capture_allowed_at(event.activity.occurred_at.timestamp()) {
         return Err(("paused_by_user", true));
     }
+    if is_app_close(o) {
+        // Same answer submit_activity_v3 leads to while capture is paused.
+        if wakaclock_core::runtime::paused("capture") {
+            return Err(("producer_ack_unconfirmed", true));
+        }
+        return Ok("accepted");
+    }
     let ack = crate::capture_service::submit_activity_v3(config, api, event)
         .await
         .map_err(|_| ("producer_activity_handoff_failed", true))?;
@@ -144,6 +151,11 @@ pub(crate) fn verified_scopes(
     scopes.sort();
     scopes.dedup();
     Ok(scopes)
+}
+/// Claude Code sends session_end when the app closes, not when work stops. Stored
+/// as an activity it would anchor the timeline and count the idle time before it.
+fn is_app_close(o: &Observation) -> bool {
+    o.kind == "session_end" && o.adapter_id == "claude-code"
 }
 fn lifecycle(o: &Observation) -> Result<BrokerActivityEventV3, &'static str> {
     let (session, root, operation, kind, tool, status, occurred_at) = match o.kind.as_str() {
@@ -341,5 +353,116 @@ mod tests {
             lifecycle(&record).unwrap_err(),
             "producer_context_unresolved"
         );
+    }
+    fn claude(metadata: Value, kind: &str) -> Observation {
+        Observation {
+            adapter_id: "claude-code".into(),
+            ..observation(metadata, kind)
+        }
+    }
+    #[test]
+    fn only_a_claude_code_session_end_is_an_app_close() {
+        let session = |agent: &str| json!({"session_id":"session","agent":agent,"cwd":"/fixture"});
+        assert!(is_app_close(&claude(session("claude-code"), "session_end")));
+        // Kilo sends session_end when a turn goes idle: real work ended there.
+        assert!(!is_app_close(&observation(
+            session("kilo-code"),
+            "session_end"
+        )));
+        for kind in ["session_start", "tool_before", "tool_after", "tool_abort"] {
+            assert!(!is_app_close(&claude(session("claude-code"), kind)));
+        }
+    }
+    /// The store path comes from HOME, so the body runs in a child process with
+    /// its own home. It never opens the real one or changes this process's env.
+    #[cfg(unix)]
+    #[test]
+    fn claude_code_session_end_is_acknowledged_without_a_stored_activity() {
+        const CHILD: &str = "PRODUCER_HANDOFF_FIXTURE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(session_end_in_fixture_home());
+        }
+        let home = std::env::temp_dir().join(format!("session-end-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "producer_handoff::tests::claude_code_session_end_is_acknowledged_without_a_stored_activity",
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("WAKACLOCK_ON_DEMAND", "off")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        // The child's last steps store rows; a missing file means it never ran.
+        let ran = home.join(".wakaclock/capture.db").exists();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(
+            output.status.success() && ran,
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    #[cfg(unix)]
+    async fn session_end_in_fixture_home() {
+        let config = Config {
+            server_url: "http://127.0.0.1:9".into(),
+            api_key: Some("fixture-account".into()),
+            ..Config::default()
+        };
+        let api = ApiClient::new(config.clone()).unwrap();
+        let scope = verified_scopes(&api).unwrap().remove(0);
+        let directory = wakaclock_core::runtime::directory().unwrap();
+        let submit = |o: Observation| {
+            let o = Observation {
+                scope_id: scope.clone(),
+                ..o
+            };
+            accept(&config, &api, o)
+        };
+        let valid = json!({"session_id":"session","agent":"claude-code","cwd":"/fixture"});
+
+        let no_cwd = json!({"session_id":"session","agent":"claude-code"});
+        let ack = submit(claude(no_cwd, "session_end")).await;
+        assert_eq!(ack["status"], "retryable_rejection");
+        assert_eq!(ack["error_code"], "producer_context_unresolved");
+        let other = json!({"session_id":"session","agent":"kilo-code","cwd":"/fixture"});
+        let ack = submit(claude(other.clone(), "session_end")).await;
+        assert_eq!(ack["status"], "permanent_rejection");
+        assert_eq!(ack["error_code"], "producer_adapter_mismatch");
+
+        // Paused after the event happened: still held back, as for any activity.
+        let state = directory.join("runtime-desired.json");
+        let paused = wakaclock_core::runtime::RuntimeState {
+            desired: [("capture".to_string(), false)].into(),
+            ..Default::default()
+        };
+        std::fs::write(&state, serde_json::to_vec(&paused).unwrap()).unwrap();
+        let ack = submit(claude(valid.clone(), "session_end")).await;
+        assert_eq!(ack["status"], "retryable_rejection");
+        assert_eq!(ack["error_code"], "producer_ack_unconfirmed");
+        std::fs::remove_file(&state).unwrap();
+
+        let ack = submit(claude(valid.clone(), "session_end")).await;
+        assert_eq!(ack["status"], "accepted");
+        assert_eq!(ack["durable"], true);
+        let store = directory.join("capture.db");
+        assert!(!store.exists(), "session_end was stored as an activity");
+
+        for (o, rows) in [
+            (observation(other, "session_end"), 1),
+            (claude(valid, "session_start"), 2),
+        ] {
+            assert_eq!(submit(o).await["status"], "accepted");
+            let stored: i64 = rusqlite::Connection::open(&store)
+                .unwrap()
+                .query_row("SELECT count(*) FROM activity_inbox_v2", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(stored, rows);
+        }
     }
 }
