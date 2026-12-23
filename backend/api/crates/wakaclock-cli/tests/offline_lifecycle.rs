@@ -31,6 +31,8 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "offline_lifecycle/log_only.rs"]
+mod log_only;
 #[path = "offline_lifecycle/on_demand.rs"]
 mod on_demand;
 

@@ -6,7 +6,9 @@ use crate::ai::revision::{
 };
 use crate::ai::usage::AiUsageRecord;
 use crate::error::AppError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -17,6 +19,35 @@ pub const SYNC_EVENT_WINDOW_SECONDS: i64 = 24 * 60 * 60;
 
 /// Parser id used for events that belong to a whole sync pass, not one parser.
 pub const SYNC_EVENT_ALL_PARSERS: &str = "*";
+
+/// The per-tool log reading switches and when each tool was off.
+#[derive(Debug, Default)]
+pub struct SourceSwitches {
+    off: HashSet<String>,
+    /// (tool, off at, back on at), in Unix milliseconds. `None` is still off.
+    intervals: Vec<(String, i64, Option<i64>)>,
+}
+
+impl SourceSwitches {
+    /// Whether this tool's logs must not be read now.
+    pub fn is_off(&self, parser_id: &str) -> bool {
+        self.off.contains(parser_id)
+    }
+
+    /// Whether this tool was off at this instant.
+    pub fn off_at(&self, parser_id: &str, at_ms: i64) -> bool {
+        self.intervals
+            .iter()
+            .any(|(id, off, on)| id == parser_id && *off <= at_ms && on.is_none_or(|on| at_ms < on))
+    }
+
+    /// Whether any part of `start_ms..end_ms` fell into a time this tool was off.
+    pub fn off_during(&self, parser_id: &str, start_ms: i64, end_ms: i64) -> bool {
+        self.intervals.iter().any(|(id, off, on)| {
+            id == parser_id && *off < end_ms && on.is_none_or(|on| on > start_ms)
+        })
+    }
+}
 
 /// Why a sync pass read less than it could have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +301,14 @@ impl AiAttributionState {
                 parser_id  TEXT PRIMARY KEY,
                 enabled    INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+
+            -- When each tool was turned off and on again (Unix milliseconds), so that
+            -- reading it again never collects what happened while it was off.
+            CREATE TABLE IF NOT EXISTS ai_source_off_intervals (
+                parser_id TEXT NOT NULL,
+                off_at    INTEGER NOT NULL,
+                on_at     INTEGER
             );
 
             -- When the bounded automatic pass last tried each parser, so the next pass
@@ -1287,19 +1326,86 @@ impl AiAttributionState {
         Ok(enabled.is_none_or(|value| value != 0))
     }
 
+    /// Turn reading one tool's logs on or off, keeping the off interval in step.
+    /// Repeating the current choice changes nothing.
     pub fn set_source_enabled(&self, parser_id: &str, enabled: bool) -> Result<(), AppError> {
-        self.conn.execute(
-            "INSERT INTO ai_source_preferences (parser_id, enabled, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(parser_id) DO UPDATE SET enabled = excluded.enabled,
-                                                  updated_at = excluded.updated_at",
-            params![
-                parser_id,
-                i64::from(enabled),
-                chrono::Utc::now().timestamp()
-            ],
-        )?;
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let previous: Option<(i64, i64)> = transaction
+            .query_row(
+                "SELECT enabled, updated_at FROM ai_source_preferences WHERE parser_id = ?1",
+                params![parser_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let was_enabled = previous.is_none_or(|(value, _)| value != 0);
+        let now = chrono::Utc::now();
+        // Since when the stored choice has held. A client that predates the
+        // intervals changes only the preference, so this is all it leaves behind.
+        let changed_at = previous.map_or(0, |(_, at)| at.saturating_mul(1000));
+        if was_enabled {
+            // Such a client turned the tool back on: end the interval it left open.
+            transaction.execute(
+                "UPDATE ai_source_off_intervals SET on_at = MAX(off_at, ?2)
+                 WHERE parser_id = ?1 AND on_at IS NULL",
+                params![parser_id, changed_at.saturating_add(999)],
+            )?;
+        }
+        if !enabled || !was_enabled {
+            let off_at = if was_enabled {
+                now.timestamp_millis()
+            } else {
+                changed_at
+            };
+            transaction.execute(
+                "INSERT INTO ai_source_off_intervals (parser_id, off_at)
+                 SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM ai_source_off_intervals
+                                                 WHERE parser_id = ?1 AND on_at IS NULL)",
+                params![parser_id, off_at],
+            )?;
+        }
+        if enabled && !was_enabled {
+            transaction.execute(
+                "UPDATE ai_source_off_intervals SET on_at = ?2
+                 WHERE parser_id = ?1 AND on_at IS NULL",
+                params![parser_id, now.timestamp_millis()],
+            )?;
+        }
+        if previous.is_none() || enabled != was_enabled {
+            transaction.execute(
+                "INSERT INTO ai_source_preferences (parser_id, enabled, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(parser_id) DO UPDATE SET enabled = excluded.enabled,
+                                                      updated_at = excluded.updated_at",
+                params![parser_id, i64::from(enabled), now.timestamp()],
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
+    }
+
+    /// The current switches and off intervals.
+    pub fn source_switches(&self) -> Result<SourceSwitches, AppError> {
+        read_switches(&self.conn)
+    }
+
+    /// The switches in the default state database, without creating or changing it.
+    /// No database means nothing was ever turned off. Any other failure is returned,
+    /// so that a caller can refuse to read logs instead of assuming "on".
+    pub fn read_source_switches() -> Result<SourceSwitches, AppError> {
+        Self::read_source_switches_at(&Self::db_path())
+    }
+
+    pub fn read_source_switches_at(path: &Path) -> Result<SourceSwitches, AppError> {
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(SourceSwitches::default())
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        read_switches(&conn)
     }
 
     /// Last automatic-pass attempt (Unix seconds) for each parser that has had one.
@@ -1390,6 +1496,55 @@ impl AiAttributionState {
         let home = dirs::home_dir().expect("could not resolve home directory");
         home.join(".wakaclock").join("ai-attribution.sqlite3")
     }
+}
+
+fn read_switches(conn: &Connection) -> Result<SourceSwitches, AppError> {
+    let has_table = |name: &str| -> Result<bool, rusqlite::Error> {
+        conn.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |row| row.get(0),
+        )
+    };
+    let mut switches = SourceSwitches::default();
+    if !has_table("ai_source_preferences")? {
+        return Ok(switches);
+    }
+    // One read transaction: a toggle must not land between the two queries.
+    let snapshot = conn.unchecked_transaction()?;
+    let mut disabled = snapshot
+        .prepare("SELECT parser_id, updated_at FROM ai_source_preferences WHERE enabled = 0")?;
+    let disabled = disabled
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if has_table("ai_source_off_intervals")? {
+        // An interval left open although the tool is on again ended at that change.
+        let mut intervals = snapshot.prepare(
+            "SELECT i.parser_id, i.off_at,
+                    COALESCE(i.on_at, CASE WHEN p.enabled != 0 THEN p.updated_at * 1000 + 999 END)
+             FROM ai_source_off_intervals i
+             LEFT JOIN ai_source_preferences p ON p.parser_id = i.parser_id",
+        )?;
+        switches.intervals = intervals
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+    }
+    for (parser_id, updated_at) in disabled {
+        // Turned off before the intervals existed: off since that change.
+        if !switches
+            .intervals
+            .iter()
+            .any(|(id, _, on)| *id == parser_id && on.is_none())
+        {
+            switches
+                .intervals
+                .push((parser_id.clone(), updated_at.saturating_mul(1000), None));
+        }
+        switches.off.insert(parser_id);
+    }
+    Ok(switches)
 }
 
 fn sanitize_usage_error_code(code: &str) -> String {
@@ -2209,6 +2364,72 @@ mod tests {
         assert!(!stored.contains("repo"));
         state.prune_source_state(90, 30).unwrap();
         assert_eq!(state.dry_run_edit_count("cursor").unwrap(), 1);
+    }
+
+    #[test]
+    fn off_intervals_follow_the_switch() {
+        let dir = std::env::temp_dir().join(format!("source-switches-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("state.sqlite3");
+        let missing = AiAttributionState::read_source_switches_at(&path).unwrap();
+        assert!(!missing.is_off("codex"));
+        assert!(
+            !dir.exists(),
+            "reading the switches must not create a store"
+        );
+
+        let state = AiAttributionState::open_at(&path).unwrap();
+        let read = || AiAttributionState::read_source_switches_at(&path).unwrap();
+        let count = || -> i64 {
+            state
+                .conn
+                .query_row("SELECT count(*) FROM ai_source_off_intervals", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let before = chrono::Utc::now().timestamp_millis();
+        state.set_source_enabled("codex", false).unwrap();
+        state.set_source_enabled("codex", false).unwrap();
+        assert_eq!(count(), 1);
+        assert!(read().is_off("codex") && !read().is_off("claude-code"));
+        assert!(read().off_at("codex", i64::MAX - 1));
+        assert!(!read().off_at("codex", before - 1));
+        assert!(!read().off_at("claude-code", before + 1));
+        state.set_source_enabled("codex", true).unwrap();
+        state.set_source_enabled("codex", true).unwrap();
+        assert_eq!(count(), 1);
+        let after = chrono::Utc::now().timestamp_millis();
+        assert!(!read().is_off("codex") && !read().off_at("codex", after));
+
+        // Turned off by a client without intervals: off since the preference changed.
+        let old_client = |enabled: i64, at: i64| {
+            state
+                .conn
+                .execute(
+                    "UPDATE ai_source_preferences SET enabled = ?1, updated_at = ?2",
+                    params![enabled, at],
+                )
+                .unwrap();
+        };
+        state
+            .conn
+            .execute("DELETE FROM ai_source_off_intervals", [])
+            .unwrap();
+        old_client(0, 1_000);
+        assert!(read().off_at("codex", 1_000_000) && !read().off_at("codex", 999_999));
+        state.set_source_enabled("codex", false).unwrap();
+        state.set_source_enabled("codex", true).unwrap();
+        assert_eq!(count(), 1);
+        assert!(read().off_at("codex", 1_000_000));
+
+        // Turned on again by such a client: the open interval ends there.
+        state.set_source_enabled("codex", false).unwrap();
+        old_client(1, chrono::Utc::now().timestamp() + 60);
+        let later = chrono::Utc::now().timestamp_millis() + 120_000;
+        assert!(!read().off_at("codex", later));
+        state.set_source_enabled("codex", false).unwrap();
+        assert_eq!(count(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

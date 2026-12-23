@@ -5727,12 +5727,13 @@ async fn run_ai_identity_repair(
     let mut transcripts_scanned = Vec::new();
     let mut warnings = Vec::new();
 
-    let preferences = AiAttributionState::open().ok();
+    // An unreadable switch store reads no log rather than assuming every tool is on.
+    let preferences = AiAttributionState::open()?;
     for (id, parser) in supported_ai_parsers() {
         if normalized_agent.as_deref().is_some_and(|agent| agent != id) {
             continue;
         }
-        if !source_turned_on(preferences.as_ref(), id) {
+        if !preferences.source_enabled(id)? {
             continue;
         }
         parser_versions.push(format!("{id}@{}", env!("CARGO_PKG_VERSION")));
@@ -6050,12 +6051,13 @@ async fn run_ai_measurement_repair_preview(
     let mut parser_versions = Vec::new();
     let mut transcripts_scanned = 0usize;
     let mut warning_count = 0usize;
-    let preferences = AiAttributionState::open().ok();
+    // An unreadable switch store reads no log rather than assuming every tool is on.
+    let preferences = AiAttributionState::open()?;
     for (id, parser) in supported_ai_parsers() {
         if normalized_agent.as_deref().is_some_and(|agent| agent != id) {
             continue;
         }
-        if !source_turned_on(preferences.as_ref(), id) {
+        if !preferences.source_enabled(id)? {
             continue;
         }
         parser_versions.push(format!("{id}@{}", env!("CARGO_PKG_VERSION")));
@@ -6454,6 +6456,10 @@ async fn run_ai_sync(
 
         for transcript_path in transcript_paths {
             check_deadline()?;
+            // Turned off while this pass was running: read no further file.
+            if !state.source_enabled(id)? {
+                break;
+            }
             // Resume from the saved cursor only if it still points at the same file — a
             // new session file (Claude Code starts one per session) means byte offset 0
             // against the file discover() just found, not a stale offset into a file we
@@ -6588,6 +6594,16 @@ async fn run_ai_sync(
                     eprintln!("  warning: {}", warning.message);
                 }
             }
+
+            // Never take anything from a time the tool was turned off, including a
+            // switch made while this file was being read. The usage reader reads the
+            // whole file, so this also keeps a later pass from going back to it.
+            let switches = state.source_switches()?;
+            let off = |at: chrono::DateTime<Utc>| switches.off_at(id, at.timestamp_millis());
+            let mut batch = batch;
+            batch.events.retain(|event| !off(event.occurred_at));
+            let mut usage_records = usage_records;
+            usage_records.retain(|record| !off(record.occurred_at));
 
             let candidate_keys: Vec<String> = batch
                 .events

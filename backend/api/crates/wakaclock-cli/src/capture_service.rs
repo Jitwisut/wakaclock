@@ -14,6 +14,7 @@ use wakaclock_core::{
             is_activity_revision_conflict, opaque, parse_shared_activity_bounded, ActivityBatch,
             ActivityCursor, ActivityKind, ActivityStore, BrokerActivityEventV2,
         },
+        state::{AiAttributionState, SourceSwitches},
         AdapterRegistry, AiActivityParser, ClaudeCodeParser, CodexParser, DiscoveryContext,
         DiscoveryState,
     },
@@ -303,6 +304,30 @@ fn save(path: &Path, state: &Value) -> Result<(), Box<dyn std::error::Error>> {
     fs::rename(temporary_path, path)?;
     Ok(())
 }
+const SWITCHES_UNAVAILABLE: &str = "ai_source_settings_unavailable";
+
+/// Remove what a log source reported from a time its tool was turned off. As with a
+/// user pause, an operation that crosses such a time keeps its real end marker but
+/// has no fully measured interval.
+fn drop_switched_off(
+    switches: &SourceSwitches,
+    adapter: &str,
+    events: &mut Vec<BrokerActivityEventV2>,
+) {
+    events.retain(|e| !switches.off_at(adapter, e.occurred_at.timestamp_millis()));
+    for event in events {
+        if event.started_at.is_some_and(|start| {
+            switches.off_during(
+                adapter,
+                start.timestamp_millis(),
+                event.occurred_at.timestamp_millis(),
+            )
+        }) {
+            event.started_at = None;
+        }
+    }
+}
+
 pub(crate) const ALREADY_RUNNING: &str = "capture collector already running";
 #[derive(Debug)]
 struct CollectorAlreadyRunning;
@@ -801,6 +826,25 @@ async fn run_inner(
             paths.sort_by(|a, b| a.path.cmp(&b.path));
             paths.dedup_by(|a, b| a.path == b.path);
         }
+        // The per-tool off switch covers the logs this collector finds on its own.
+        // Metadata-contract sources come from hooks the user installed.
+        let discovered = paths.len();
+        let switches = AiAttributionState::read_source_switches().ok();
+        paths.retain(|p| {
+            p.metadata_contract || switches.as_ref().is_some_and(|s| !s.is_off(&p.adapter))
+        });
+        // Turned-off tools alone leaving nothing to read is not a broken collector.
+        let all_switched_off = switches.is_some() && discovered > 0 && paths.is_empty();
+        if switches.is_none() {
+            // Unknown choices: read no log now and keep every cursor for later.
+            errors += 1;
+            parser_failure_codes.insert(SWITCHES_UNAVAILABLE.into());
+        }
+        let contract_stages: BTreeSet<(String, String)> = paths
+            .iter()
+            .filter(|p| p.metadata_contract)
+            .map(|p| (p.adapter.clone(), p.surface.clone()))
+            .collect();
         if transcript.is_none() {
             if let Some(day) = selected_day {
                 let start = day
@@ -950,6 +994,16 @@ async fn run_inner(
                     record_limit,
                 ) {
                     Ok((mut batch, blocked)) => {
+                        // Read the switches again: a tool turned off while this
+                        // round was running must not store what came after.
+                        if !input.metadata_contract {
+                            let Ok(switches) = AiAttributionState::read_source_switches() else {
+                                errors += 1;
+                                parser_failure_codes.insert(SWITCHES_UNAVAILABLE.into());
+                                break;
+                            };
+                            drop_switched_off(&switches, &input.adapter, &mut batch.events);
+                        }
                         if let Some(code) = blocked.as_ref() {
                             errors += 1;
                             parser_failure_codes.insert(code.clone());
@@ -1135,7 +1189,9 @@ async fn run_inner(
         }
         pipeline.push(tool_boundaries_stage(&tool_boundaries, now, &build_version));
         pipeline.push(stage("spool", &json!({"pending":producer_spool["pending"],"failure_count":producer_spool["failure_count"],"last_observed_at":producer_spool["last_scan_success_at"],"error_code":producer_spool["error_code"]}), producer_spool["status"].as_str().unwrap_or("unconfirmed")));
-        pipeline.push(stage("parser", &json!({"pending":pending,"failure_count":errors,"last_observed_at":if errors==0&&scanned>0{json!(now)}else{Value::Null}}), if errors>0{"capture_failure"}else if scanned>0{"observed"}else{"unconfirmed"}));
+        let nothing_found = scanned == 0 && !all_switched_off;
+        let settings_error = switches.is_none().then_some(SWITCHES_UNAVAILABLE);
+        pipeline.push(stage("parser", &json!({"pending":pending,"failure_count":errors,"last_observed_at":if errors==0&&!nothing_found{json!(now)}else{Value::Null},"error_code":settings_error}), if errors>0{"capture_failure"}else if !nothing_found{"observed"}else{"unconfirmed"}));
         pipeline.push(stage(
             "inbox",
             &json!({"pending":broker_handoff["pending"],"last_observed_at":now}),
@@ -1165,6 +1221,18 @@ async fn run_inner(
                 store
                     .pipeline_health(&scope, &build_version)?
                     .iter()
+                    // An old log failure of a turned-off tool is not a current one.
+                    .filter(|stage| {
+                        !(stage.stage == "parser"
+                            && stage.failure_count > 0
+                            && switches
+                                .as_ref()
+                                .is_some_and(|s| s.is_off(&stage.adapter_id))
+                            && !contract_stages.contains(&(
+                                stage.adapter_id.clone(),
+                                stage.execution_surface.clone(),
+                            )))
+                    })
                     .map(|stage| serde_json::to_value(stage).expect("stage metadata serializes")),
             );
         }
@@ -1184,7 +1252,7 @@ async fn run_inner(
                     .is_some_and(|n| n > 0)))
             || errors > 0
             || pending > 0
-            || scanned == 0
+            || nothing_found
             || tool_boundaries_incomplete(&tool_boundaries)
             || producer_spool["pending"].as_u64().is_some_and(|n| n > 0)
             || producer_spool["status"] == "unavailable"
@@ -1201,10 +1269,13 @@ async fn run_inner(
             || broker_handoff["dead_lettered"]
                 .as_u64()
                 .is_some_and(|n| n > 0);
-        let state = json!({"schema_version":2,"checked_at":now,"run_mode":run_mode,"last_round_at":if repair{last_round}else{Some(now)},"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if scanned==0{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&scanned>0{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":incomplete,"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
+        // A round that could not read the switches did not cover the logs, so gap
+        // detection keeps counting from the last round that did.
+        let complete_round = !repair && switches.is_some();
+        let state = json!({"schema_version":2,"checked_at":now,"run_mode":run_mode,"last_round_at":if complete_round{Some(now)}else{last_round},"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"git_sha":env!("WAKACLOCK_GIT_SHA"),"binary_sha256":binary_hash,"scope":scope,"enabled":true,"status":if errors>0{"parser_failure"}else if nothing_found{"unavailable"}else{"fresh"},"last_scan_success_at":if errors==0&&!nothing_found{json!(now)}else{status()["last_scan_success_at"].clone()},"parser_errors":errors,"parser_failure_codes":parser_failure_codes,"pending":pending,"unread_sources":unread_sources,"scanned_sources":scanned,"parsed_records":parsed,"queued":queued,"receiver_capable":capability,"producer_spool":producer_spool,"tool_boundaries":tool_boundaries,"context":context,"pipeline":pipeline,"broker_handoff":broker_handoff,"last_event_at":last_event,"tick_elapsed_ms":began.elapsed().as_millis(),"incomplete":incomplete,"dry_run":dry_run,"candidates":if dry_run{Some(candidates)}else{None}});
         if !dry_run {
             save(&dir.join("capture-state.json"), &state)?;
-            if !repair {
+            if complete_round {
                 last_round = Some(now);
             }
         }
