@@ -33,8 +33,7 @@ ${PRODUCT_STATUS.en.signup} Customers do not deploy or maintain its infrastructu
 - [About](${absoluteUrl('/about')}): Who builds it and the product purpose.
 - [Contact](${absoluteUrl('/contact')}): Early Access and support contact details.
 - [Terms](${absoluteUrl('/terms')}): Terms for the hosted product and Early Access.
-- [Join Early Access](${absoluteUrl('/join')}): The offer in one page — what ships today, what it will cost, what is still in development, and the signup form.
-- [Early Access signup](${absoluteUrl('/early-access')}): The plain signup form; joining records interest only and takes no payment.
+- [Join Early Access](${absoluteUrl('/join')}): The signup form and the offer in one page; joining records interest only and takes no payment — what ships today, what it will cost, and what is still in development.
 
 The WakaTime comparison was checked against the official pricing and plugins pages in August 2026 and is scheduled for a monthly review.
 
@@ -119,7 +118,6 @@ The Thai pages mirror the English ones one-for-one. AtoAxis เป็นเค�
 - [วิธีคำนวณค่าใช้จ่าย AI](${absoluteUrl('/th/docs/ai-cost-methodology')}): ประเภท token ราคา effective-dated หน่วย micro-USD และกรณีไม่ทราบราคา.
 - [การเชื่อมต่อ VS Code](${absoluteUrl('/th/integrations/vscode')}): สิ่งที่ extension ติดตาม การตั้งค่าและคำสั่ง และข้อจำกัด.
 - [ความเป็นส่วนตัวและการเก็บข้อมูล](${absoluteUrl('/th/privacy')}): ทุกฟิลด์ที่ heartbeat เก็บ สิ่งที่ไม่เก็บ การเก็บรักษาและการลบ.
-- [เข้าร่วม Early Access](${absoluteUrl('/th/early-access')}): ลงทะเบียนความสนใจสำหรับผลิตภัณฑ์ภาษาไทย.
 - [หน้าแนะนำ Early Access](${absoluteUrl('/th/join')}): สรุปสิ่งที่ใช้ได้จริงวันนี้ ราคาที่วางไว้ ข้อจำกัด และแบบฟอร์มลงทะเบียน.
 `;
 

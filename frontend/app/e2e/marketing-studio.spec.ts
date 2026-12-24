@@ -76,7 +76,7 @@ test('landscape menu scrolls internally and select shows keyboard focus', async 
     .toBeLessThanOrEqual(390);
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
-  await page.goto('/early-access');
+  await page.goto('/join');
   await page.getByLabel('Email address').focus();
   await page.keyboard.press('Tab');
   await expect(page.getByLabel('What are you interested in?')).toBeFocused();
@@ -129,7 +129,7 @@ test('hero calls to action survive hydration and the chapter rail jumps into the
   const hero = page.locator('.tx-hero');
   await expect(hero.getByRole('link', { name: /Join early access/ })).toHaveAttribute(
     'href',
-    '/early-access'
+    '/join'
   );
   await expect(hero.getByRole('link', { name: 'Compare with WakaTime' })).toHaveAttribute(
     'href',

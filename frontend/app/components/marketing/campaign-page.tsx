@@ -1,7 +1,6 @@
 import Link from 'next/link';
 
 import { JsonLd } from '@/components/seo/json-ld';
-import { Button } from '@/components/ui/button';
 import { breadcrumbSchema, type FaqEntry, faqSchema, graph, webPageSchema } from '@/lib/seo/schema';
 import {
   createMarketingMetadata,
@@ -15,24 +14,16 @@ import {
 import { AnswerGuide } from './answer-guide';
 import { EarlyAccessForm } from './early-access-form';
 import { FaqSection } from './faq-section';
-import { productTourSchema } from './product-tour';
 import { QuickStartSection } from './quick-start-section';
-import {
-  MKT_ACCENT,
-  MKT_ACCENT_FG,
-  MKT_BORDER,
-  MKT_DISPLAY_FONT,
-  MKT_FG,
-  MKT_FG_MUTED,
-} from './tokens';
+import { MKT_ACCENT, MKT_BORDER, MKT_DISPLAY_FONT, MKT_FG, MKT_FG_MUTED } from './tokens';
 
 /**
  * `/join` — the campaign landing page.
  *
- * Deliberately a different page from `/early-access`, which is the plain form. This one
- * carries the offer: one screenful that says what the product does, what it costs, what
- * it cannot do yet, and how long setup takes, so a link from an ad or a post lands
- * somewhere that answers all four without a second click.
+ * The one page every "join" button on the site leads to (`SIGNUP_PATH`); the old plain form
+ * at `/early-access` redirects here. The form opens the page, beside the offer, so a visitor
+ * from an ad can sign up without scrolling; what it does, what it costs, what it cannot do
+ * yet and how long setup takes follow underneath.
  *
  * Everything claimed here is already claimed elsewhere on the site and backed by shipped
  * code. There is no invented urgency: Early Access is a list, not a checkout, and the
@@ -46,7 +37,8 @@ const COPY = {
     description:
       'Join AtoAxis Early Access: WakaTime-compatible developer time tracking with your complete coding history and AI attribution. No card required.',
     lead: `${SITE_NAME} turns editor heartbeats into time, project, language and AI-attribution analytics, and never ages your history out to a recent window. Point an existing WakaTime plugin at it and keep the setup you already have.`,
-    primaryCta: 'Get my Early Access key',
+    pitch:
+      'Coding time by project and language, with AI work counted separately. Your WakaTime plugin already works. Leave an email and we will send your key.',
     secondaryCta: 'See the 5-minute setup',
     honesty: `${PRODUCT_STATUS.en.label} is a waiting list, not a checkout. ${PRODUCT_STATUS.en.signup} The hosted product has no free tier at launch.`,
     valueHeading: 'What you get on day one',
@@ -57,7 +49,7 @@ const COPY = {
       },
       {
         title: 'AI work counted separately',
-        body: 'Bundled hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI attribute AI lines apart from your keystrokes.',
+        body: 'Lines an AI wrote are kept apart from the ones you typed. Work with no proof either way is shown as unknown, never counted as yours.',
       },
       {
         title: 'Time you can defend',
@@ -65,7 +57,7 @@ const COPY = {
       },
       {
         title: 'Your existing plugin still works',
-        body: `${SITE_NAME} implements the WakaTime API, so most editors need one changed line, not a new extension.`,
+        body: `${SITE_NAME} implements the WakaTime API, so you change two lines in its settings file and install nothing.`,
       },
     ],
     priceHeading: 'What it will cost',
@@ -90,7 +82,7 @@ const COPY = {
       {
         question: 'What is not ready yet?',
         answer:
-          'Full team and organisation dashboards are still in development, though opt-in leaderboards and a presence prototype exist where the server runs PostgreSQL. Only the VS Code plugin is first-party, and Cursor and Copilot need adapters before their activity is attributed.',
+          'Full team and organisation dashboards are still in development, though opt-in leaderboards and a presence prototype exist where the server runs PostgreSQL. Our own VS Code extension, which sets up AI agent hooks, is coming soon. Cursor and Copilot need adapters before their activity is attributed.',
       },
     ],
   },
@@ -101,7 +93,8 @@ const COPY = {
     description:
       'เข้าร่วม Early Access ของ AtoAxis ติดตามเวลาเขียนโค้ดที่รองรับ WakaTime เก็บประวัติครบทุกวัน และแยกงานจาก AI ไม่ต้องใช้บัตรเครดิต',
     lead: `${SITE_NAME} เปลี่ยน heartbeat จาก editor เป็นข้อมูลเวลา โปรเจกต์ ภาษา และ AI attribution โดยไม่ตัดประวัติเหลือเฉพาะช่วงล่าสุด ถ้าคุณมี WakaTime plugin อยู่แล้ว ก็ชี้มาที่นี่ได้เลยโดยไม่ต้องเปลี่ยนวิธีทำงาน`,
-    primaryCta: 'ขอ key สำหรับ Early Access',
+    pitch:
+      'ดูเวลาเขียนโค้ดแยกตามโปรเจกต์และภาษา และนับงานของ AI แยกให้ ใช้ WakaTime plugin เดิมได้เลย ทิ้งอีเมลไว้ แล้วเราจะส่ง key ให้',
     secondaryCta: 'ดูวิธีติดตั้งใน 5 นาที',
     honesty: `${PRODUCT_STATUS.th.label} คือรายชื่อรอ ไม่ใช่หน้าชำระเงิน ${PRODUCT_STATUS.th.signup} ผลิตภัณฑ์ hosted จะไม่มี free tier ตอนเปิดตัว`,
     valueHeading: 'สิ่งที่ได้ตั้งแต่วันแรก',
@@ -112,7 +105,7 @@ const COPY = {
       },
       {
         title: 'นับงานฝั่ง AI แยกออกมา',
-        body: 'มี hook สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ที่แยก AI lines ออกจาก keystroke ของคุณ',
+        body: 'บรรทัดที่ AI เขียนแยกจากบรรทัดที่คุณพิมพ์ งานที่ไม่มีหลักฐานจะแสดงว่าไม่ทราบ ไม่ถูกนับเป็นของคุณ',
       },
       {
         title: 'ตัวเลขเวลาที่อธิบายได้',
@@ -120,7 +113,7 @@ const COPY = {
       },
       {
         title: 'plugin เดิมยังใช้ได้',
-        body: `${SITE_NAME} รองรับ WakaTime API ทำให้ editor ส่วนใหญ่แก้แค่บรรทัดเดียว ไม่ต้องติดตั้ง extension ใหม่`,
+        body: `${SITE_NAME} รองรับ WakaTime API จึงแก้แค่สองบรรทัดในไฟล์ตั้งค่าเดิม ไม่ต้องติดตั้งอะไรใหม่`,
       },
     ],
     priceHeading: 'ราคาที่วางไว้',
@@ -145,7 +138,7 @@ const COPY = {
       {
         question: 'อะไรที่ยังไม่พร้อม?',
         answer:
-          'dashboard สำหรับทีมและองค์กรเต็มรูปแบบยังอยู่ระหว่างพัฒนา แต่มี leaderboard แบบ opt-in และ presence prototype เมื่อ server รัน PostgreSQL plugin ที่เราดูแลเองมีเฉพาะ VS Code ส่วน Cursor และ Copilot ต้องมี adapter ก่อนจึงจะ attribute งานได้',
+          'dashboard สำหรับทีมและองค์กรเต็มรูปแบบยังอยู่ระหว่างพัฒนา แต่มี leaderboard แบบ opt-in และ presence prototype เมื่อ server รัน PostgreSQL VS Code extension ของเราเองที่ติดตั้ง hook ของ AI agent ให้จะเปิดเร็ว ๆ นี้ ส่วน Cursor และ Copilot ต้องมี adapter ก่อนจึงจะ attribute งานได้',
       },
     ],
   },
@@ -172,71 +165,65 @@ export function CampaignPage({ locale = 'en' }: { locale?: SiteLocale }) {
 
   return (
     <>
-      <section className="mkt-campaign-intro mx-auto max-w-6xl px-4 pt-16 pb-12 md:px-6 md:pt-24">
-        <p
-          className="mkt-pixel-shadow-sm mb-6 inline-flex items-center gap-2 border-2 px-3 py-1.5 text-xs font-bold"
-          style={{
-            background: 'var(--mkt-highlight-soft)',
-            borderColor: MKT_BORDER,
-            color: MKT_FG,
-          }}
-        >
-          <span
-            aria-hidden
-            className="mkt-blink inline-block size-2"
-            style={{ background: MKT_ACCENT }}
-          />
-          {copy.badge}
-        </p>
-
-        <h1
-          className="text-4xl leading-[1.15] font-bold tracking-tight text-balance md:text-6xl"
-          style={{ fontFamily: MKT_DISPLAY_FONT }}
-        >
-          {copy.title.split('\n').map((line, index) => (
-            <span
-              className="block"
-              key={line}
-              style={index === 1 ? { color: MKT_ACCENT } : undefined}
-            >
-              {line}
-            </span>
-          ))}
-        </h1>
-
-        <p
-          className="mkt-campaign-lead mx-auto mt-6 max-w-2xl text-lg text-pretty"
-          style={{ color: MKT_FG_MUTED }}
-        >
-          {copy.lead}
-        </p>
-
-        <div className="mt-8 flex flex-wrap justify-center gap-3">
-          <Button
-            asChild
-            className="font-bold"
-            size="lg"
-            style={{ background: MKT_ACCENT, color: MKT_ACCENT_FG }}
+      <section className="mkt-campaign-intro mkt-campaign-split mx-auto max-w-6xl px-4 md:px-6">
+        <div className="mkt-campaign-pitch">
+          <p
+            className="mkt-campaign-badge inline-flex items-center gap-2 border-2 px-3 py-1.5 text-xs font-bold"
+            style={{
+              background: 'var(--mkt-highlight-soft)',
+              borderColor: MKT_BORDER,
+              color: MKT_FG,
+            }}
           >
-            <Link href="#early-access">{copy.primaryCta}</Link>
-          </Button>
-          <Button asChild size="lg" variant="outline">
-            <Link href="#quick-start">{copy.secondaryCta}</Link>
-          </Button>
-        </div>
+            <span
+              aria-hidden
+              className="mkt-blink inline-block size-2"
+              style={{ background: MKT_ACCENT }}
+            />
+            {copy.badge}
+          </p>
 
-        <p className="mx-auto mt-6 max-w-xl text-xs" style={{ color: MKT_FG_MUTED }}>
-          {copy.honesty}
-        </p>
+          <h1
+            className="leading-[1.15] font-bold tracking-tight text-balance"
+            style={{ fontFamily: MKT_DISPLAY_FONT }}
+          >
+            {copy.title.split('\n').map((line, index) => (
+              <span
+                className="block"
+                key={line}
+                style={index === 1 ? { color: MKT_ACCENT } : undefined}
+              >
+                {line}
+              </span>
+            ))}
+          </h1>
+
+          <p className="mkt-campaign-lead text-base text-pretty" style={{ color: MKT_FG_MUTED }}>
+            {copy.pitch}
+          </p>
+          <p className="mkt-campaign-honesty text-xs" style={{ color: MKT_FG_MUTED }}>
+            {copy.honesty}{' '}
+            <Link className="underline underline-offset-4" href="#quick-start">
+              {copy.secondaryCta}
+            </Link>
+          </p>
+        </div>
+        <EarlyAccessForm locale={locale} sourcePage={`${locale}/join`} variant="hero" />
       </section>
 
       <section className="axis-campaign-values mkt-reveal">
         <h2
-          className="mb-10 text-center text-3xl font-semibold tracking-tight md:text-4xl"
+          className="mb-4 text-center text-3xl font-semibold tracking-tight md:text-4xl"
           style={{ fontFamily: MKT_DISPLAY_FONT }}
         >
           {copy.valueHeading}
         </h2>
+        <p
+          className="mx-auto mb-10 max-w-2xl text-center text-base text-pretty"
+          style={{ color: MKT_FG_MUTED }}
+        >
+          {copy.lead}
+        </p>
         <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {copy.values.map((value, index) => (
             /* Numbered rather than iconified: the count tells the reader how much is left
@@ -291,7 +278,6 @@ export function CampaignPage({ locale = 'en' }: { locale?: SiteLocale }) {
       <AnswerGuide locale={locale} path="/join" />
 
       <QuickStartSection locale={locale} />
-      <EarlyAccessForm locale={locale} sourcePage={`${locale}/join`} />
       <FaqSection entries={copy.faq} heading={copy.faqHeading} id="join-faq" locale={locale} />
       {/* Rendered last, not first: see the note in marketing-home-page.tsx. */}
       <JsonLd
@@ -303,8 +289,7 @@ export function CampaignPage({ locale = 'en' }: { locale?: SiteLocale }) {
             description: copy.lead,
           }),
           breadcrumbSchema(breadcrumbs),
-          faqSchema(copy.faq as readonly FaqEntry[]),
-          productTourSchema(locale)
+          faqSchema(copy.faq as readonly FaqEntry[])
         )}
       />
     </>

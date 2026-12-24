@@ -184,7 +184,7 @@ const PLAN: readonly Place[] = [
     at: fromMapView(0.5, 300),
     radius: 18,
     height: 22,
-    sections: ['.axis-briefing', '.axis-evidence', '#answer-guide'],
+    sections: ['.axis-briefing'],
     labelFrom: '#what-is-atoaxis h2',
     weather: 'meteors',
     dusk: 0.6,

@@ -10,10 +10,12 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { trackEvent } from '@/lib/analytics';
+
 import { NAV_LINKS } from '../../nav-links.data';
-import { endDay, play, resetDay, subscribePlay } from '../editor/play';
+import { endDay, HEARTS, play, resetDay, subscribePlay } from '../editor/play';
 import { StoryOverlay } from '../editor/story-overlay';
-import { timeMotion } from '../time-store';
+import { timeMotion, useTimeUi } from '../time-store';
 
 import { PLACE_ATTRIBUTE, PLACES, TOUR, tourIndex, tourStop } from './world-places';
 
@@ -459,6 +461,25 @@ export function WorldMode({ rootId }: { rootId: string }) {
       window.removeEventListener('keydown', onKey);
     };
   }, [goTo, lockTo]);
+
+  // The hero's play button starts the tour at its first stop.
+  const playRequests = useTimeUi((state) => state.playRequests);
+  useEffect(() => {
+    if (playRequests > 0) lockTo(1);
+  }, [lockTo, playRequests]);
+
+  // Counted once each per visit: leaving the map is a start, the end card is a finish.
+  const counted = useRef({ complete: false, start: false });
+  useEffect(() => {
+    if (stop > 0 && !counted.current.start) {
+      counted.current.start = true;
+      void trackEvent('play_start');
+    }
+    if (ended && !counted.current.complete) {
+      counted.current.complete = true;
+      void trackEvent('play_complete', { hearts: play.hearts.size, hearts_total: HEARTS.length });
+    }
+  }, [ended, stop]);
 
   const chrome = CHROME[locale];
   const stops = useMemo(

@@ -1,5 +1,6 @@
 import { Suspense } from 'react';
 
+import { AUTH_COPY, authLocale } from '@/components/auth/auth-copy';
 import { AuthScreen } from '@/components/auth/auth-screen';
 import { createMarketingMetadata } from '@/lib/seo/site';
 
@@ -20,7 +21,7 @@ const BASE_METADATA = createMarketingMetadata({
   title: 'Sign in to your AtoAxis account',
 });
 
-export const metadata: Metadata = {
+const METADATA: Metadata = {
   ...BASE_METADATA,
   title: { absolute: 'Sign in to your AtoAxis account' },
   // Login has no Thai route, unlike every page `createMarketingMetadata` was designed for —
@@ -28,6 +29,16 @@ export const metadata: Metadata = {
   alternates: { canonical: '/login' },
   robots: { index: false, follow: false, nocache: true },
 };
+
+interface AccountPageProps {
+  searchParams: Promise<{ lang?: string }>;
+}
+
+export async function generateMetadata({ searchParams }: AccountPageProps): Promise<Metadata> {
+  const { lang } = await searchParams;
+  if (authLocale(lang) === 'en') return METADATA;
+  return { ...METADATA, title: { absolute: `${AUTH_COPY.th.login.metadataTitle} | AtoAxis` } };
+}
 
 export default function LoginPage() {
   // useSearchParams needs a Suspense boundary; the fallback is the page background rather

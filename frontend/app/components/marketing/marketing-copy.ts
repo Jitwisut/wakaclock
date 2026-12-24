@@ -4,10 +4,10 @@ import type { FaqEntry } from '@/lib/seo/schema';
 import {
   PRICING,
   PRODUCT_ANSWER,
-  PRODUCT_STATUS,
-  PUBLIC_EVIDENCE_URL,
+  SIGNUP_PATH,
   SITE_NAME,
   type SiteLocale,
+  WAKATIME,
 } from '@/lib/seo/site';
 
 export type Localized<T> = Readonly<Record<SiteLocale, T>>;
@@ -34,12 +34,12 @@ export interface MarketingLinkCopy {
 export interface MarketingPageCopy {
   readonly badge?: string;
   readonly breadcrumbs: readonly { readonly name: string; readonly path: string }[];
-  readonly component?:
-    | { readonly afterSectionId: null; readonly kind: 'pricing' }
-    | { readonly afterSectionId: string; readonly kind: 'comparison' };
+  /** The table comes first on a comparison page: it is what the reader came for. */
+  readonly component?: { readonly kind: 'comparison' | 'pricing' };
   readonly description: string;
+  /** Shows the inbox as a button under the page title, before any prose. */
+  readonly emailFirst?: string;
   readonly faq?: { readonly entries: readonly FaqEntry[]; readonly heading: string };
-  readonly form?: 'contact' | 'early-access' | 'teams';
   /**
    * Emit HowTo structured data for this page. Steps are derived from the rendered
    * sections rather than written here, for the same reason the FAQ schema is built from
@@ -77,7 +77,6 @@ export const MARKETING_PAGE_KEYS = [
   '/about',
   '/contact',
   '/terms',
-  '/early-access',
 ] as const;
 export type MarketingPageKey = (typeof MARKETING_PAGE_KEYS)[number];
 
@@ -121,18 +120,6 @@ export const EN_HOME = {
    */
   heroLead: `${SITE_NAME} tracks your coding time by project, language and editor, with AI contributions shown alongside your work. Keep your complete history, connect your existing WakaTime plugin, and see where attribution is known or still missing.`,
   /**
-   * The homepage's summary block. Every line restates a claim already made and verified
-   * elsewhere on this page — nothing here introduces a capability the product does not
-   * ship, and nothing from IN_DEVELOPMENT belongs in it.
-   */
-  keyTakeaways: [
-    `${SITE_NAME} records your coding time from editor heartbeats — metadata only, never your source code.`,
-    'It implements the WakaTime API, so an editor that already has a WakaTime plugin can point at it, and a WakaTime export can be imported.',
-    'Every account keeps its complete coding history instead of a limited recent window.',
-    'AI, human and Unattributed line changes are separated, with the coverage behind each total reported rather than guessed.',
-    `Early Access: planned pricing is $${PRICING.monthlyUsd}/month or $${PRICING.annualUsd}/year, and checkout is not open yet.`,
-  ],
-  /**
    * Split into paragraphs rather than held as one block of prose. The section as a whole
    * is meant to stand on its own — a reader or an answer engine arriving here cold gets
    * the definition, the compatibility story and the privacy boundary without reading
@@ -149,141 +136,15 @@ export const EN_HOME = {
     PRODUCT_ANSWER,
     'AtoAxis heartbeat payloads contain activity metadata and counts, not source code, prompts or AI responses. Connected AI providers have their own data policies.',
   ],
-  howItWorks: [
-    'Your editor sends a heartbeat when you type, switch to or save a file. Each signal carries metadata such as file path, project, branch, language, editor and operating system — never the contents of the file.',
-    'The server groups consecutive heartbeats into duration blocks, and a long gap closes a block rather than padding it, so idle time is not counted as coding time.',
-    'Line changes are split three ways: AI, human and Unattributed. Work we cannot prove either way stays Unattributed instead of being credited to you, and the coverage behind every total is reported as a percentage rather than guessed.',
-  ],
-  useCases: [
-    'See coding hours today, this week or across a custom range',
-    'Break time down by project, language, editor and branch',
-    'Filter to one project or language and drill a timeline, heatmap and file list from a link',
-    'Compare AI-attributed lines with human keystrokes and characters',
-    'Set a daily or weekly coding-time goal and track it against the same timeline',
-    'Group several checkouts with project rules and merges',
-    'Import a WakaTime export into the same dashboard',
-  ],
-  // Deliberately framed as the other side of the case above rather than a disclaimer
-  // buried at the bottom: a reader deciding against the product early costs less than one
-  // who discovers the gap after switching.
-  limitationsIntro: `That is the case for ${SITE_NAME}. On the other hand, here is what we have not built yet — stated plainly, because we would rather you rule us out now than find the gap after you switch:`,
-  limitations: [
-    'Only the VS Code plugin is first-party; other editors use the WakaTime protocol',
-    'AI hooks cover Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI; Cursor/Copilot need adapters',
-    'Tokens and costs require provider usage plus a known price; unavailable coverage is not shown as zero',
-    'Nothing outside a connected editor or the AI transcript agent is captured; there is no desktop or browser client',
-    'Analytics are single-account; goals, leaderboards and a presence prototype are available where the server runs PostgreSQL, but full team and organisation dashboards remain in development',
-    'The planned hosted product has no free tier',
-  ],
-  /**
-   * A verdict, not a second sales pitch. It names who the product is a poor fit for, in
-   * the same words the limitations list uses, because a recommendation that only points
-   * one way is not a recommendation.
-   */
-  /**
-   * Claim-to-source pairs, each linking the authority for one statement made above.
-   *
-   * The point is not link count. Every entry names the primary source for a capability
-   * this page claims, so a reader — or an answer engine deciding whether to cite this
-   * page — can check it without taking our word for it. The language count is exact:
-   * `backend/api/crates/wakaclock-ast/src/languages.rs` maps these nine names, and only
-   * these, to a tree-sitter grammar. Update the number there and here together.
-   */
-  /**
-   * A spec block: label and value, no prose around it.
-   *
-   * Every figure is countable in the repository rather than rounded for effect — the nine
-   * languages are the nine grammars in `wakaclock-ast/src/languages.rs`, and the five agents
-   * are the five bundled adapters under `extensions/ai-agents`. If either changes, this
-   * block is wrong until it is changed with them.
-   */
-  atAGlance: {
-    heading: `${SITE_NAME} at a glance`,
-    entries: [
-      { label: 'Product', value: 'Hosted developer time tracking service' },
-      { label: 'Status', value: `${PRODUCT_STATUS.en.label} — checkout is not open yet` },
-      {
-        label: 'Planned price',
-        value: `$${PRICING.monthlyUsd} per month, or $${PRICING.annualUsd} per year`,
-      },
-      { label: 'Protocol', value: 'WakaTime API, including WakaTime export import' },
-      { label: 'First-party editor client', value: 'VS Code' },
-      {
-        label: 'AI agents with bundled hooks',
-        value: '5 — Claude Code, Codex CLI, Gemini CLI, Kilo Code, Kimi Code CLI',
-      },
-      {
-        label: 'Languages verified by parsing',
-        value: '9 — Rust, Python, JavaScript, TypeScript, TSX, Go, C, C++, Objective-C',
-      },
-      { label: 'History retained', value: 'Complete, with no rolling window' },
-      { label: 'Stored per heartbeat', value: 'File metadata and counts — never file contents' },
-      { label: 'Site languages', value: 'English and Thai' },
-    ],
-  },
-  /** Jump links. Each `id` must match a Section id rendered on the homepage. */
+  /** Jump links. Each `id` must match an id rendered on the homepage. */
   tableOfContents: [
     { id: 'what-is-atoaxis', label: `What is ${SITE_NAME}?` },
-    { id: 'how-it-works', label: 'How it tracks your coding time' },
-    { id: 'use-cases', label: 'What you can do with it' },
+    { id: 'quick-start', label: 'How to start' },
     { id: 'worked-example', label: 'Worked dashboard example' },
-    { id: 'limitations', label: 'What it does not do yet' },
+    { id: 'compare', label: 'Compared with WakaTime' },
+    { id: 'pricing', label: 'Pricing' },
     { id: 'faq', label: 'Frequently asked questions' },
-    { id: 'accountability', label: 'Who publishes and reviews this page' },
-    { id: 'sources', label: 'How we verify these claims' },
-    { id: 'verdict', label: 'Is it right for you?' },
   ],
-  sources: {
-    heading: 'How do we verify these claims?',
-    intro: `Every capability described above is checked against the source it comes from rather than a competitor round-up: 9 languages are verified by parsing rather than guessed from a file extension, and 5 AI agents ship with a bundled hook or adapter rather than being claimed without one. The WakaTime comparison in particular was verified against wakatime.com in August 2026, and we re-check it monthly.`,
-    items: [
-      {
-        claim:
-          '84% of developers use or plan to use AI tools in their development process, yet more distrust the accuracy of AI output (46%) than trust it (33%).',
-        href: 'https://survey.stackoverflow.co/2025/ai',
-        label: 'Stack Overflow Developer Survey 2025: AI',
-      },
-      {
-        claim: `${SITE_NAME} implements the WakaTime API, so an editor with an existing WakaTime plugin can send to it.`,
-        href: 'https://wakatime.com/developers',
-        label: 'WakaTime API documentation',
-      },
-      {
-        claim: 'Bundled hooks attribute work done through Claude Code.',
-        href: 'https://docs.anthropic.com/en/docs/claude-code/hooks',
-        label: 'Claude Code hooks documentation',
-      },
-      {
-        claim: 'Bundled hooks attribute work done through Codex CLI.',
-        href: 'https://github.com/openai/codex',
-        label: 'OpenAI Codex CLI',
-      },
-      {
-        claim: 'Bundled hooks attribute work done through Gemini CLI.',
-        href: 'https://github.com/google-gemini/gemini-cli',
-        label: 'Google Gemini CLI',
-      },
-      {
-        claim:
-          'Language is confirmed by parsing the file, not guessed from its extension. Nine languages have a grammar — Rust, Python, JavaScript, TypeScript, TSX, Go, C, C++ and Objective-C — which is how an ambiguous extension like .h is resolved.',
-        href: 'https://tree-sitter.github.io/tree-sitter/',
-        label: 'Tree-sitter',
-      },
-      {
-        claim:
-          'Current product boundaries and availability are explained in the AtoAxis public guides.',
-        href: PUBLIC_EVIDENCE_URL,
-        label: 'AtoAxis public documentation',
-      },
-    ],
-  },
-  verdict: {
-    heading: `In conclusion: is ${SITE_NAME} right for you?`,
-    fits: `${SITE_NAME} fits you best if you already code in a WakaTime-compatible editor, you want your complete history rather than a rolling window, and you care how much of the work an AI agent actually did.`,
-    doesNotFit:
-      'It is a weaker fit today if you need a desktop or browser client, if your team needs shared organisation dashboards, or if you work mainly in Cursor or Copilot — those still need adapters.',
-    closing: `We plan to charge $${PRICING.monthlyUsd}/month or $${PRICING.annualUsd}/year, but our checkout is not open during Early Access, so joining the list now costs you nothing.`,
-  },
   faq: [
     {
       question: `What is ${SITE_NAME}?`,
@@ -301,22 +162,16 @@ export const EN_HOME = {
     {
       question: 'Which editors are supported?',
       answer:
-        'A first-party VS Code extension is available; other editors can connect through an existing WakaTime plugin.',
+        'Any editor that has a WakaTime plugin, including VS Code, JetBrains, Vim and Neovim: change two lines in its settings file. Our own VS Code extension is coming soon.',
     },
     {
       question: 'Does it track AI coding tools?',
       answer:
-        'The API accepts AI attribution and bundled hooks support Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI. Cursor and Copilot need adapters.',
+        'Yes. Hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI record which agent wrote a change. They are set up by our extension, which is coming soon. Cursor and Copilot need adapters first.',
     },
     {
       question: `How is ${SITE_NAME} different from WakaTime?`,
-      answer:
-        'Two things WakaTime does not do: every account keeps its complete coding history instead of a recent window, and line changes are split three ways — AI, human and Unattributed — with coverage reported as a percentage rather than guessed. AI work is also attributed to a named agent, provider and model, with estimated token cost per project.',
-    },
-    {
-      question: `Can ${SITE_NAME} track time spent by AI agents like Claude Code?`,
-      answer:
-        "Yes. Bundled hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI attribute their edits, and a local agent reads those tools' on-device transcripts so work done with no editor open is still counted. Changes that cannot be proven either way stay Unattributed rather than being assigned to you.",
+      answer: `Mainly price for a complete history: $${PRICING.annualUsd} a year planned here, against $${WAKATIME.premiumAnnualUsd} for WakaTime Premium. WakaTime Premium also reports AI against human work. What we add is a separate Unattributed class: changes without proof of who wrote them are shown as unknown instead of being counted as yours. WakaTime supports far more editors and has team features today.`,
     },
     {
       question: 'How is coding time calculated?',
@@ -327,6 +182,11 @@ export const EN_HOME = {
       question: 'Does it store source code?',
       answer:
         'No. Heartbeats contain file metadata and counts, not source contents, prompts or AI responses.',
+    },
+    {
+      question: 'What is not ready yet?',
+      answer:
+        'Our own VS Code extension, checkout, team seats, adapters for Cursor and Copilot, and a desktop or browser client. There is no free tier planned.',
     },
     {
       question: `How much does ${SITE_NAME} cost?`,
@@ -344,128 +204,20 @@ export const TH_HOME = {
   // Same length budget as the English description above.
   description: `${SITE_NAME} โปรแกรมจับเวลาเขียนโค้ด แยกตามโปรเจกต์และภาษา พร้อมสัดส่วนงานจาก AI รองรับ WakaTime เก็บประวัติครบ และแสดงความครอบคลุมของข้อมูลผู้เขียน`,
   heroLead: `${SITE_NAME} ช่วยติดตามเวลาเขียนโค้ด แยกตามโปรเจกต์ ภาษา และ editor พร้อมดูสัดส่วนงานจาก AI ในไทม์ไลน์เดียว เชื่อมต่อ WakaTime plugin เดิม เก็บประวัติครบถ้วน และเห็นชัดว่าข้อมูลส่วนใดยังระบุผู้เขียนไม่ได้`,
-  keyTakeaways: [
-    `${SITE_NAME} บันทึกเวลาเขียนโค้ดของคุณจาก editor heartbeat โดยเก็บเฉพาะ metadata ไม่เก็บ source code`,
-    'รองรับ WakaTime API จึงใช้ plugin WakaTime เดิมชี้มาที่นี่ได้ และนำเข้า WakaTime export ได้',
-    'ทุกบัญชีเก็บประวัติการเขียนโค้ดไว้ครบถ้วน ไม่ใช่แค่ช่วงเวลาล่าสุด',
-    'แยกบรรทัดที่มาจาก AI, มนุษย์ และ Unattributed ออกจากกัน พร้อมรายงาน coverage จริงแทนการเดา',
-    `Early Access: ราคาที่วางแผนไว้คือ $${PRICING.monthlyUsd}/เดือน หรือ $${PRICING.annualUsd}/ปี และยังไม่เปิดให้ชำระเงิน`,
-  ],
   whatIs: [
     `${SITE_NAME} คือบริการติดตามเวลาเขียนโค้ดและวิเคราะห์การใช้ AI สำหรับนักพัฒนา เราเปลี่ยน heartbeat จาก editor ของคุณ เป็นรายงานแยกตามโปรเจกต์ ภาษา branch และ editor`,
     'ระบบรองรับ WakaTime API และเก็บประวัติการเขียนโค้ดของคุณครบถ้วน integration ที่เชื่อมต่อจะรายงานการแก้ไขจาก AI มนุษย์ และส่วนที่ยังระบุไม่ได้ พร้อมบอกความครอบคลุมของข้อมูล ตอนนี้เราเปิด Early Access แบบเชิญ',
     'ถ้าคุณเคยใช้ WakaTime มาก่อน คุณชี้ plugin เดิมมาที่ AtoAxis ได้เลย ไม่ต้องติดตั้ง editor ใหม่ และนำเข้า WakaTime export เพื่อดูประวัติเดิมต่อใน dashboard เดียวกันได้',
     'Heartbeat ที่ส่งไปยัง AtoAxis มีเฉพาะ metadata และตัวเลข ไม่ส่ง source code, prompt หรือคำตอบของ AI ส่วนผู้ให้บริการ AI ที่คุณเชื่อมต่อมีนโยบายข้อมูลของตนเอง',
   ],
-  howItWorks: [
-    'editor ของคุณจะส่ง heartbeat เมื่อพิมพ์ เปลี่ยนไฟล์ หรือ save โดยแต่ละครั้งมีเฉพาะ metadata เช่น file path, project, branch, language, editor และระบบปฏิบัติการ ไม่มีเนื้อหาในไฟล์',
-    'ระบบจะรวม heartbeat ที่เกิดต่อเนื่องกันเป็น duration block และเมื่อเว้นช่วงนานพอ block นั้นจะถูกปิดแทนที่จะนับต่อ เวลาที่ไม่ได้ทำงานจึงไม่ถูกนับเป็นเวลาเขียนโค้ด',
-    'ส่วนบรรทัดที่เปลี่ยนจะถูกแยกเป็นสามทาง คือ AI, มนุษย์ และ Unattributed งานที่เราพิสูจน์ไม่ได้ว่ามาจากทางไหนจะคงสถานะ Unattributed แทนที่จะยกให้คุณ และทุกยอดรวมจะรายงาน coverage เป็นเปอร์เซ็นต์แทนการเดา',
-    'ตัวอย่างเช่น ถ้าคุณเขียนโค้ดต่อเนื่อง 50 นาที แล้วลุกไปประชุม 40 นาที โดยเปิด editor ค้างไว้ ช่วงประชุมจะไม่มี heartbeat ใหม่ block จึงถูกปิด และเวลาประชุมไม่ถูกนับ คุณจึงเห็นเวลาเขียนโค้ดจริง ไม่ใช่เวลาที่หน้าต่างเปิดอยู่',
-  ],
-  useCases: [
-    'ดูเวลาการเขียนโค้ดวันนี้ สัปดาห์นี้ หรือช่วงวันที่กำหนดเอง เพื่อรู้ว่าเวลาของคุณหมดไปกับอะไร',
-    'แยกเวลาตามโปรเจกต์ ภาษา editor และ branch เมื่อคุณต้องสรุปงานหรือประเมินเวลาให้ลูกค้า',
-    'กรองเฉพาะโปรเจกต์หรือภาษาเดียว แล้ว drill timeline, heatmap และรายชื่อไฟล์จากลิงก์เดียว',
-    'เปรียบเทียบ AI-attributed lines กับ human keystrokes และ characters เพื่อดูว่า AI ช่วยงานคุณมากแค่ไหน',
-    'ตั้งเป้าเวลาเขียนโค้ดรายวันหรือรายสัปดาห์ แล้ววัดเทียบกับ timeline เดียวกัน',
-    'รวมหลาย checkout เป็นโปรเจกต์เดียวด้วย project rules และ merge เมื่อคุณ clone repo เดียวกันไว้หลายที่ ยอดเวลาจึงไม่กระจายหลายโปรเจกต์',
-    'นำเข้า WakaTime export เพื่อดู history เดิมใน dashboard เดียวกัน',
-  ],
-  limitationsIntro: `นั่นคือข้อดีของ ${SITE_NAME} ในทางกลับกัน นี่คือสิ่งที่เรายังไม่ได้ทำ บอกไว้ตรง ๆ เพราะเราอยากให้คุณตัดสินใจไม่เลือกเราตั้งแต่ตอนนี้ ดีกว่ามาเจอทีหลังตอนย้ายมาแล้ว:`,
-  limitations: [
-    'มี first-party plugin สำหรับ VS Code เท่านั้น editor อื่นเชื่อมต่อผ่าน WakaTime protocol',
-    'AI hooks รองรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ส่วน Cursor/Copilot ต้องมี adapter',
-    'token และ cost แสดงเฉพาะเมื่อมี provider usage และราคาที่ตรวจสอบได้ ข้อมูลที่ไม่ครบจะแสดงว่าไม่พร้อมใช้งาน',
-    'ไม่มีการเก็บกิจกรรมนอก editor ที่เชื่อมต่อหรือนอก AI transcript agent และยังไม่มี desktop หรือ browser client',
-    'analytics อยู่ในขอบเขตบัญชีเดียว goals, leaderboards และ presence prototype ใช้ได้เมื่อ server รัน PostgreSQL แต่ team และ organisation dashboard เต็มรูปแบบยังอยู่ระหว่างพัฒนา',
-    'แผน hosted ที่วางไว้ยังไม่มี free tier',
-  ],
-  atAGlance: {
-    heading: `${SITE_NAME} โดยสรุป`,
-    entries: [
-      { label: 'ผลิตภัณฑ์', value: 'บริการติดตามเวลาเขียนโค้ดสำหรับนักพัฒนา (hosted)' },
-      { label: 'สถานะ', value: `${PRODUCT_STATUS.th.label} — ยังไม่เปิดให้ชำระเงิน` },
-      {
-        label: 'ราคาที่วางแผนไว้',
-        value: `$${PRICING.monthlyUsd} ต่อเดือน หรือ $${PRICING.annualUsd} ต่อปี`,
-      },
-      { label: 'โปรโตคอล', value: 'WakaTime API รวมถึงการนำเข้า WakaTime export' },
-      { label: 'editor ที่เราดูแลเอง', value: 'VS Code' },
-      {
-        label: 'AI agent ที่มี hooks ให้',
-        value: '5 ตัว — Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI',
-      },
-      {
-        label: 'ภาษาที่ยืนยันด้วยการ parse',
-        value: '9 ภาษา — Rust, Python, JavaScript, TypeScript, TSX, Go, C, C++, Objective-C',
-      },
-      { label: 'ประวัติที่เก็บ', value: 'ครบถ้วน ไม่ตัดเป็นช่วงเวลา' },
-      { label: 'ข้อมูลต่อ heartbeat', value: 'metadata และตัวเลขของไฟล์ ไม่มีเนื้อหาในไฟล์' },
-      { label: 'ภาษาของเว็บไซต์', value: 'อังกฤษและไทย' },
-    ],
-  },
   tableOfContents: [
     { id: 'what-is-atoaxis', label: `${SITE_NAME} คืออะไร?` },
-    { id: 'how-it-works', label: 'ติดตามเวลาเขียนโค้ดอย่างไร' },
-    { id: 'use-cases', label: 'ใช้ทำอะไรได้บ้าง' },
+    { id: 'quick-start', label: 'เริ่มใช้งานอย่างไร' },
     { id: 'worked-example', label: 'ตัวอย่างการอ่าน dashboard' },
-    { id: 'limitations', label: 'ยังทำอะไรไม่ได้บ้าง' },
+    { id: 'compare', label: 'เทียบกับ WakaTime' },
+    { id: 'pricing', label: 'ราคา' },
     { id: 'faq', label: 'คำถามที่พบบ่อย' },
-    { id: 'accountability', label: 'ผู้เผยแพร่และผู้ตรวจทานหน้านี้' },
-    { id: 'sources', label: 'เราตรวจสอบข้อมูลอย่างไร' },
-    { id: 'verdict', label: 'เหมาะกับคุณไหม' },
   ],
-  sources: {
-    heading: 'เราตรวจสอบข้อมูลเหล่านี้อย่างไร?',
-    intro: `ทุกความสามารถที่อธิบายไว้ข้างบนตรวจสอบจากแหล่งต้นทางจริง ไม่ได้คัดลอกจากบทความเปรียบเทียบของคนอื่น เรายืนยัน 9 ภาษาด้วยการ parse จริง ไม่ใช่เดาจากนามสกุลไฟล์ และ 5 AI agent มี hook หรือ adapter ที่อธิบายไว้ในคู่มือ integration โดยเฉพาะการเทียบกับ WakaTime เราตรวจจาก wakatime.com เมื่อสิงหาคม 2026 และตรวจซ้ำทุกเดือน`,
-    items: [
-      {
-        claim:
-          'นักพัฒนา 84% ใช้หรือวางแผนจะใช้เครื่องมือ AI ในการพัฒนา แต่ 46% ไม่เชื่อถือความถูกต้องของผลลัพธ์จาก AI และมีเพียง 33% ที่เชื่อถือ',
-        href: 'https://survey.stackoverflow.co/2025/ai',
-        label: 'Stack Overflow Developer Survey 2025: AI',
-      },
-      {
-        claim: `${SITE_NAME} รองรับ WakaTime API ทำให้ editor ที่มี plugin WakaTime อยู่แล้วส่งข้อมูลมาที่นี่ได้`,
-        href: 'https://wakatime.com/developers',
-        label: 'เอกสาร WakaTime API',
-      },
-      {
-        claim: 'hooks ที่ให้มาระบุที่มาของงานที่ทำผ่าน Claude Code ได้',
-        href: 'https://docs.anthropic.com/en/docs/claude-code/hooks',
-        label: 'เอกสาร Claude Code hooks',
-      },
-      {
-        claim: 'hooks ที่ให้มาระบุที่มาของงานที่ทำผ่าน Codex CLI ได้',
-        href: 'https://github.com/openai/codex',
-        label: 'OpenAI Codex CLI',
-      },
-      {
-        claim: 'hooks ที่ให้มาระบุที่มาของงานที่ทำผ่าน Gemini CLI ได้',
-        href: 'https://github.com/google-gemini/gemini-cli',
-        label: 'Google Gemini CLI',
-      },
-      {
-        claim:
-          'ระบุภาษาด้วยการ parse ไฟล์จริง ไม่ใช่เดาจากนามสกุล มีไวยากรณ์รองรับ 9 ภาษา ได้แก่ Rust, Python, JavaScript, TypeScript, TSX, Go, C, C++ และ Objective-C จึงแยกนามสกุลกำกวมอย่าง .h ได้',
-        href: 'https://tree-sitter.github.io/tree-sitter/',
-        label: 'Tree-sitter',
-      },
-      {
-        claim: 'ขอบเขตและสถานะของผลิตภัณฑ์อธิบายไว้ในคู่มือสาธารณะของ AtoAxis',
-        href: PUBLIC_EVIDENCE_URL,
-        label: 'เอกสารสาธารณะของ AtoAxis',
-      },
-    ],
-  },
-  verdict: {
-    heading: `สรุปแล้ว ${SITE_NAME} เหมาะกับคุณไหม?`,
-    fits: `${SITE_NAME} เหมาะที่สุดถ้าคุณเขียนโค้ดใน editor ที่รองรับ WakaTime อยู่แล้ว ต้องการประวัติครบถ้วนแทนช่วงเวลาล่าสุด และอยากรู้ว่างานที่ AI ทำจริง ๆ มีสัดส่วนเท่าไร โดยเฉพาะถ้าคุณทำหลายโปรเจกต์พร้อมกัน และใช้ Claude Code, Codex CLI หรือ Gemini CLI เป็นประจำ`,
-    doesNotFit:
-      'แต่ยังไม่เหมาะถ้าคุณต้องการ desktop หรือ browser client ถ้าทีมต้องการ organisation dashboard ร่วมกัน หรือถ้าคุณทำงานกับ Cursor หรือ Copilot เป็นหลัก เพราะสองตัวนี้ยังต้องมี adapter',
-    closing: `เราวางแผนคิดราคา $${PRICING.monthlyUsd}/เดือน หรือ $${PRICING.annualUsd}/ปี แต่ยังไม่เปิดให้ชำระเงินในช่วง Early Access การเข้าร่วมรายชื่อตอนนี้จึงไม่มีค่าใช้จ่ายกับคุณ ถ้ายังไม่แน่ใจ ลองอ่านหน้าเปรียบเทียบกับ WakaTime ก่อนตัดสินใจ`,
-  },
   faq: [
     {
       question: `${SITE_NAME} คืออะไร?`,
@@ -482,22 +234,17 @@ export const TH_HOME = {
     },
     {
       question: 'รองรับ editor ใดบ้าง?',
-      answer: 'มี VS Code extension ของเราเอง ส่วน editor อื่นเชื่อมต่อผ่าน WakaTime plugin เดิม',
+      answer:
+        'ทุก editor ที่มี WakaTime plugin เช่น VS Code, JetBrains, Vim และ Neovim แค่แก้สองบรรทัดในไฟล์ตั้งค่าของ plugin เดิม ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้',
     },
     {
       question: 'ติดตาม AI coding ได้หรือไม่?',
       answer:
-        'API รองรับ AI attribution และมี hook ของ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ส่วน Cursor/Copilot ต้องมี adapter',
+        'ได้ มี hook ของ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ที่บันทึกว่า agent ตัวไหนเป็นผู้แก้โค้ด (เรียกว่า attribution) โดยติดตั้งผ่าน extension ของเราที่จะเปิดเร็ว ๆ นี้ ส่วน Cursor และ Copilot ต้องมี adapter ก่อน',
     },
     {
       question: `${SITE_NAME} ต่างจาก WakaTime อย่างไร?`,
-      answer:
-        'สองอย่างที่ WakaTime ไม่มี: ทุกบัญชีเก็บประวัติการเขียนโค้ดครบถ้วนแทนที่จะเห็นแค่ช่วงล่าสุด และการเปลี่ยนแปลงบรรทัดถูกแยกเป็นสามกลุ่ม — AI, human และ Unattributed — พร้อมรายงาน coverage เป็นเปอร์เซ็นต์แทนการเดา อีกทั้งระบุงาน AI ตามชื่อ agent, provider และ model และประเมินต้นทุน token ต่อโปรเจกต์',
-    },
-    {
-      question: `${SITE_NAME} ติดตามเวลาที่ AI agent อย่าง Claude Code เขียนโค้ดได้ไหม?`,
-      answer:
-        'ได้ มี hook สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ที่ระบุที่มาของการแก้ไข และมี agent ประจำเครื่องอ่าน transcript ในเครื่องของเครื่องมือเหล่านั้น งานที่ทำตอนไม่ได้เปิด editor จึงยังถูกนับ ส่วนการเปลี่ยนแปลงที่พิสูจน์ไม่ได้จะคงเป็น Unattributed ไม่ถูกนับเป็นของคุณ',
+      answer: `หลัก ๆ คือราคาของประวัติครบ ที่นี่วางไว้ $${PRICING.annualUsd} ต่อปี ส่วน WakaTime Premium อยู่ที่ $${WAKATIME.premiumAnnualUsd} ต่อปี WakaTime Premium มีรายงาน AI เทียบคนเหมือนกัน สิ่งที่เราเพิ่มคือกลุ่ม "ยังไม่ทราบว่าใครเขียน" (Unattributed) งานที่ไม่มีหลักฐานจะแสดงว่าไม่ทราบ ไม่ถูกนับเป็นของคุณ ส่วน WakaTime รองรับ editor มากกว่ามาก และมีฟีเจอร์สำหรับทีมแล้ว`,
     },
     {
       question: 'คำนวณ coding time อย่างไร?',
@@ -508,6 +255,11 @@ export const TH_HOME = {
       question: 'เก็บ source code หรือไม่?',
       answer:
         'ไม่เก็บ heartbeat มีเพียง file metadata และ counts ไม่มี source contents, prompt หรือ AI response',
+    },
+    {
+      question: 'มีอะไรที่ยังไม่พร้อมบ้าง?',
+      answer:
+        'VS Code extension ของเราเอง ระบบชำระเงิน ที่นั่งสำหรับทีม adapter ของ Cursor และ Copilot และ client บน desktop หรือ browser ทั้งนี้ยังไม่มีแผนทำ free tier',
     },
     {
       question: `${SITE_NAME} ราคาเท่าไร?`,
@@ -580,7 +332,7 @@ const teams = local(
           description: 'Current metrics and how they are calculated',
         },
         {
-          href: '/early-access',
+          href: SIGNUP_PATH,
           label: `Join ${SITE_NAME} Teams early access`,
           description: 'Register interest while the prototype is developed',
         },
@@ -621,7 +373,6 @@ const teams = local(
           'There is no committed date. The presence prototype is usable now wherever it is enabled; organisation and assigned-seat support must land before it is a team product.',
       },
     ]),
-    form: 'teams',
   },
   {
     metadataTitle: 'Coding Presence สำหรับทีมในช่วง Early Access',
@@ -686,7 +437,7 @@ const teams = local(
           description: 'ดู metrics และวิธีคำนวณ',
         },
         {
-          href: '/early-access',
+          href: SIGNUP_PATH,
           label: `เข้าร่วม ${SITE_NAME} Teams early access`,
           description: 'ลงทะเบียนความสนใจระหว่างพัฒนา prototype',
         },
@@ -725,7 +476,6 @@ const teams = local(
           'ยังไม่มีวันที่ยืนยัน presence prototype ใช้ได้แล้วบน server ที่เปิดใช้ แต่ต้องมี organisation และ assigned seat ก่อนจึงจะเป็นผลิตภัณฑ์สำหรับทีม',
       },
     ]),
-    form: 'teams',
   }
 );
 
@@ -757,6 +507,17 @@ const developerAnalytics = local(
         bullets(['Keystrokes, characters added/deleted, active days and raw heartbeat counts']),
         sub('AI attribution'),
         bullets(['AI lines by agent, AI heartbeat share and daily AI versus human series']),
+      ]),
+      section('What you can do with it', 'use-cases', [
+        bullets([
+          'See coding hours today, this week or across a custom range',
+          'Break time down by project, language, editor and branch',
+          'Filter to one project or language and drill a timeline, heatmap and file list from a link',
+          'Compare AI-attributed lines with human keystrokes and characters',
+          'Set a daily or weekly coding-time goal and track it against the same timeline',
+          'Group several checkouts with project rules and merges',
+          'Import a WakaTime export into the same dashboard',
+        ]),
       ]),
       section('Ranges and what counts as a day', 'ranges', [
         p(
@@ -920,6 +681,17 @@ const developerAnalytics = local(
         sub('AI attribution'),
         bullets(['AI lines ต่อ agent, สัดส่วน AI heartbeat และ daily AI เทียบ human']),
       ]),
+      section('ใช้ทำอะไรได้บ้าง', 'use-cases', [
+        bullets([
+          'ดูเวลาการเขียนโค้ดวันนี้ สัปดาห์นี้ หรือช่วงวันที่กำหนดเอง เพื่อรู้ว่าเวลาของคุณหมดไปกับอะไร',
+          'แยกเวลาตามโปรเจกต์ ภาษา editor และ branch เมื่อคุณต้องสรุปงานหรือประเมินเวลาให้ลูกค้า',
+          'กรองเฉพาะโปรเจกต์หรือภาษาเดียว แล้ว drill timeline, heatmap และรายชื่อไฟล์จากลิงก์เดียว',
+          'เปรียบเทียบ AI-attributed lines กับ human keystrokes และ characters เพื่อดูว่า AI ช่วยงานคุณมากแค่ไหน',
+          'ตั้งเป้าเวลาเขียนโค้ดรายวันหรือรายสัปดาห์ แล้ววัดเทียบกับ timeline เดียวกัน',
+          'รวมหลาย checkout เป็นโปรเจกต์เดียวด้วย project rules และ merge เมื่อคุณ clone repo เดียวกันไว้หลายที่ ยอดเวลาจึงไม่กระจายหลายโปรเจกต์',
+          'นำเข้า WakaTime export เพื่อดู history เดิมใน dashboard เดียวกัน',
+        ]),
+      ]),
       section('ช่วงเวลาและนิยามของ "หนึ่งวัน"', 'ranges', [
         p(
           'ทุก metric ต้องระบุช่วงเวลาเสมอ มีช่วงสำเร็จรูปสี่แบบและกำหนดวันเริ่ม-สิ้นสุดเองได้ และ "หนึ่งวัน" คือวันตามปฏิทินใน timezone ที่ client ส่งมา ถ้าไม่ส่งจะใช้ UTC งานที่ทำข้ามเที่ยงคืนจึงไปอยู่ในวันที่คุณคาดหวัง'
@@ -1075,7 +847,7 @@ page(
       { name: 'WakaTime alternative', path: '/wakatime-alternative' },
     ],
     title: 'WakaTime alternative for developer time tracking',
-    lead: `${SITE_NAME} implements the WakaTime API, so an existing plugin can point to it with one config change. Every account keeps complete coding history, while AI token and cost metrics remain available only when provider usage and a known price are present.`,
+    lead: `${SITE_NAME} implements the WakaTime API, so an existing plugin can point to it with one config change. Complete history is planned at $${PRICING.annualUsd} a year here, against $${WAKATIME.premiumAnnualUsd} for WakaTime Premium. Work that cannot be traced to a person or an AI is shown separately instead of being counted as yours.`,
     sections: [
       section('What is an alternative?', 'what-is', [
         p(
@@ -1095,6 +867,16 @@ page(
           'You need token and cost reports that your provider already exposes',
         ]),
       ]),
+      section('What AtoAxis does not do yet', 'limitations', [
+        bullets([
+          'Our own VS Code extension is coming soon; until then every editor connects through its WakaTime plugin',
+          'AI hooks cover Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI; Cursor/Copilot need adapters',
+          'Tokens and costs require provider usage plus a known price; unavailable coverage is not shown as zero',
+          'Nothing outside a connected editor or the AI transcript agent is captured; there is no desktop or browser client',
+          'Analytics are single-account; goals, leaderboards and a presence prototype are available where the server runs PostgreSQL, but full team and organisation dashboards remain in development',
+          'The planned hosted product has no free tier',
+        ]),
+      ]),
       section('Switching is a config change', 'switching', [
         p(
           'Editors that use the WakaTime protocol can send to the hosted API without replacing their plugin.'
@@ -1103,12 +885,7 @@ page(
           '[settings]\napi_url = https://api.atoaxis.com/api/v1\napi_key = your_generated_api_key',
           '~/.wakatime.cfg'
         ),
-        p('Create an API key in your account. VS Code also has a first-party extension.'),
-      ]),
-      section('Honest comparison', 'comparison', [
-        p(
-          'The comparison table below is a dated snapshot. Check each provider’s current documentation before making a decision.'
-        ),
+        p('Create an API key in your account first. Our own VS Code extension is coming soon.'),
       ]),
       section('Who it is for', 'who-for', [
         p(
@@ -1117,15 +894,15 @@ page(
       ]),
       section('Getting started', 'getting-started', [
         p(
-          'Join Early Access, create an account and generate an API key, then repoint your existing WakaTime plugin. The first-party VS Code extension follows as a Marketplace Preview.'
+          'Join Early Access, create an account and generate an API key, then repoint your existing WakaTime plugin. Our own VS Code extension is coming soon.'
         ),
       ]),
     ],
-    component: { kind: 'comparison', afterSectionId: 'comparison' },
+    component: { kind: 'comparison' },
     related: [
       related([
         {
-          href: '/early-access',
+          href: SIGNUP_PATH,
           label: `Join ${SITE_NAME} early access`,
           description: 'Hosted launch updates and access',
         },
@@ -1137,7 +914,7 @@ page(
         {
           href: '/integrations/vscode',
           label: 'VS Code time tracking',
-          description: 'The first-party extension, coming as a Marketplace Preview',
+          description: 'What our own extension will do. Coming soon',
         },
         {
           href: '/pricing',
@@ -1153,8 +930,7 @@ page(
       },
       {
         question: 'Do I need to replace my plugin?',
-        answer:
-          'No. Point an existing WakaTime plugin at the hosted API, or use the VS Code extension.',
+        answer: 'No. Keep the WakaTime plugin you have and point it at the hosted API.',
       },
       {
         question: 'Can I keep my full WakaTime history?',
@@ -1186,7 +962,7 @@ page(
       { name: 'ทางเลือก WakaTime', path: '/wakatime-alternative' },
     ],
     title: 'ทางเลือก WakaTime ที่เก็บประวัติครบถ้วน',
-    lead: `${SITE_NAME} รองรับ WakaTime API จึงเปลี่ยน config เพียงจุดเดียวเพื่อส่งข้อมูลจาก plugin เดิมได้ ทุกบัญชีเก็บ coding history ครบ ส่วน token และ cost จะแสดงเมื่อมี provider usage และราคาที่พิสูจน์ได้เท่านั้น`,
+    lead: `${SITE_NAME} รองรับ WakaTime API จึงเปลี่ยน config เพียงจุดเดียวเพื่อส่งข้อมูลจาก plugin เดิมได้ ประวัติครบวางราคาไว้ที่ $${PRICING.annualUsd} ต่อปี เทียบกับ WakaTime Premium ที่ $${WAKATIME.premiumAnnualUsd} ต่อปี และงานที่ระบุไม่ได้ว่าคนหรือ AI เขียนจะแสดงแยกไว้ ไม่ถูกนับเป็นของคุณ`,
     sections: [
       section('ทางเลือกหมายถึงอะไร', 'what-is', [
         p(
@@ -1206,18 +982,23 @@ page(
           'ต้องการ token และ cost ที่ provider รายงานอยู่แล้ว',
         ]),
       ]),
+      section('AtoAxis ยังทำอะไรไม่ได้บ้าง', 'limitations', [
+        bullets([
+          'VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้ ระหว่างนี้ทุก editor เชื่อมต่อผ่าน WakaTime plugin',
+          'AI hooks รองรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ส่วน Cursor/Copilot ต้องมี adapter',
+          'token และ cost แสดงเฉพาะเมื่อมี provider usage และราคาที่ตรวจสอบได้ ข้อมูลที่ไม่ครบจะแสดงว่าไม่พร้อมใช้งาน',
+          'ไม่มีการเก็บกิจกรรมนอก editor ที่เชื่อมต่อหรือนอก AI transcript agent และยังไม่มี desktop หรือ browser client',
+          'analytics อยู่ในขอบเขตบัญชีเดียว goals, leaderboards และ presence prototype ใช้ได้เมื่อ server รัน PostgreSQL แต่ team และ organisation dashboard เต็มรูปแบบยังอยู่ระหว่างพัฒนา',
+          'แผน hosted ที่วางไว้ยังไม่มี free tier',
+        ]),
+      ]),
       section('เปลี่ยนด้วย config เดียว', 'switching', [
         p('editor ที่ใช้ WakaTime protocol ส่งเข้ามาที่ hosted API ได้โดยไม่ต้องเปลี่ยน plugin'),
         code(
           '[settings]\napi_url = https://api.atoaxis.com/api/v1\napi_key = your_generated_api_key',
           '~/.wakatime.cfg'
         ),
-        p('สร้าง API key ในบัญชี และใช้ first-party extension สำหรับ VS Code ได้เช่นกัน'),
-      ]),
-      section('การเปรียบเทียบอย่างตรงไปตรงมา', 'comparison', [
-        p(
-          'ตารางด้านล่างเป็น snapshot ที่มีวันที่ตรวจสอบ ควรดูเอกสารปัจจุบันของแต่ละ provider ก่อนตัดสินใจ'
-        ),
+        p('สร้าง API key ในบัญชีก่อน ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้'),
       ]),
       section('เหมาะกับใคร', 'who-for', [
         p(
@@ -1226,15 +1007,15 @@ page(
       ]),
       section('เริ่มต้นใช้งาน', 'getting-started', [
         p(
-          'ลงทะเบียน Early Access สร้างบัญชีและ API key แล้วเปลี่ยนปลายทางของ WakaTime plugin เดิม ส่วน VS Code extension ของ AtoAxis จะตามมาใน Marketplace แบบ Preview'
+          'ลงทะเบียน Early Access สร้างบัญชีและ API key แล้วเปลี่ยนปลายทางของ WakaTime plugin เดิม ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้'
         ),
       ]),
     ],
-    component: { kind: 'comparison', afterSectionId: 'comparison' },
+    component: { kind: 'comparison' },
     related: [
       related([
         {
-          href: '/early-access',
+          href: SIGNUP_PATH,
           label: `เข้าร่วม ${SITE_NAME} early access`,
           description: 'ข่าวการเปิดใช้งาน hosted service',
         },
@@ -1246,7 +1027,7 @@ page(
         {
           href: '/integrations/vscode',
           label: 'ติดตามเวลาบน VS Code',
-          description: 'Extension ของเราเอง กำลังจะเปิดใน Marketplace แบบ Preview',
+          description: 'Extension ของเราเองจะทำอะไรได้บ้าง เปิดเร็ว ๆ นี้',
         },
         {
           href: '/pricing',
@@ -1262,7 +1043,7 @@ page(
       },
       {
         question: 'ต้องเปลี่ยน plugin หรือไม่?',
-        answer: 'ไม่ต้อง เปลี่ยน api_url ของ WakaTime plugin เดิม หรือใช้ VS Code extension',
+        answer: 'ไม่ต้อง ใช้ WakaTime plugin เดิม แล้วเปลี่ยน api_url ให้ชี้มาที่ AtoAxis',
       },
       {
         question: 'เก็บประวัติ WakaTime ทั้งหมดไว้ได้หรือไม่?',
@@ -1636,31 +1417,21 @@ emptyPagePair(
   {
     metadataTitle: 'Developer Time Tracking Integrations',
     description:
-      'Connect VS Code, WakaTime-compatible editor plugins and supported AI coding agents to AtoAxis while keeping source code and prompts out of heartbeats.',
+      'Connect any editor with a WakaTime plugin to AtoAxis by changing two settings. See supported AI agents, what is sent, and what is coming soon.',
     breadcrumbs: [
       { name: 'Home', path: '/' },
       { name: 'Integrations', path: '/integrations' },
     ],
     title: 'Developer time tracking integrations',
-    lead: 'Connect the editor you already use. VS Code has a first-party extension; other editors can use their WakaTime-compatible plugin and point its api_url at the hosted API.',
+    lead: 'Connect the editor you already use. Keep its WakaTime plugin and change two lines in ~/.wakatime.cfg, api_url and api_key, so it reports to AtoAxis. This works in VS Code too. Our own VS Code extension is coming soon.',
     sections: [
-      section('First-party integrations', 'first-party', [
-        sub('VS Code'),
+      section('Start with your WakaTime plugin', 'protocol', [
         p(
-          'The AtoAxis extension buffers editor metadata, sends heartbeats through wakaclock-cli and shows today’s coding time in the status bar.'
+          'VS Code, JetBrains, Vim, Neovim and any other editor with a WakaTime plugin read the same settings file. Change two lines and new activity goes to AtoAxis.'
         ),
-        sub('AI hooks'),
-        p(
-          'The setup flow can configure Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI hooks without sending prompt or response content.'
-        ),
-        sub('Device authorization'),
-        p(
-          'A CLI or third-party integration can be authorized with a short code you approve in the dashboard, so it never has to be handed your API key. Approval grants only the scopes the integration asked for.'
-        ),
-      ]),
-      section('WakaTime protocol', 'protocol', [
-        p(
-          'Neovim, JetBrains, Vim and other editors with a WakaTime plugin can set api_url and api_key. Their plugin controls its own behavior and update cadence.'
+        code(
+          '[settings]\napi_url = https://api.atoaxis.com/api/v1\napi_key = your_atoaxis_api_key',
+          '~/.wakatime.cfg'
         ),
         sub('What that means in practice'),
         bullets([
@@ -1669,6 +1440,20 @@ emptyPagePair(
           'Time, project, language, editor and branch arrive the same way they would from our own client',
           'Fields a plugin never sends, such as AI attribution, simply stay empty rather than being guessed',
         ]),
+      ]),
+      section('Coming soon: our own clients', 'first-party', [
+        sub('VS Code extension'),
+        p(
+          'Buffers editor metadata, sends heartbeats through its bundled CLI and shows today’s coding time in the status bar.'
+        ),
+        sub('AI hooks'),
+        p(
+          'Its setup flow configures hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI without sending prompt or response content.'
+        ),
+        sub('Device authorization'),
+        p(
+          'A CLI or third-party integration can be authorized with a short code you approve in the dashboard, so it never has to be handed your API key. Approval grants only the scopes the integration asked for.'
+        ),
       ]),
       section('What reaches the server, whichever client you use', 'payload', [
         p(
@@ -1724,12 +1509,12 @@ emptyPagePair(
       {
         question: 'Which editor integration should I start with?',
         answer:
-          'Use the first-party AtoAxis extension for VS Code. For Neovim, JetBrains, Vim and other supported editors, keep the WakaTime-compatible plugin and point its api_url at AtoAxis.',
+          'The WakaTime plugin for the editor you use, VS Code included. Point its api_url at AtoAxis and set your AtoAxis api_key. Our own VS Code extension is coming soon.',
       },
       {
         question: 'Which AI coding agents have bundled hooks?',
         answer:
-          'The setup flow includes hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI.',
+          'Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI. The hooks are set up by our extension, which is coming soon.',
       },
       {
         question: 'Do integrations send source code or AI conversations?',
@@ -1751,18 +1536,34 @@ emptyPagePair(
   {
     metadataTitle: 'การเชื่อมต่อ Editor กับ AtoAxis',
     description:
-      'เชื่อม VS Code ผ่าน extension ของ AtoAxis หรือใช้ plugin ที่รองรับ WakaTime กับ editor อื่น ดูวิธีตั้งค่า API ตรวจ heartbeat แรก และขอบเขตของแต่ละ integration',
+      'เชื่อม editor ที่มี WakaTime plugin เข้ากับ AtoAxis ด้วยการแก้สองค่า ดู AI agent ที่รองรับ ข้อมูลที่ส่ง และสิ่งที่จะเปิดเร็ว ๆ นี้',
     breadcrumbs: [
       { name: 'หน้าหลัก', path: '/' },
       { name: 'Integrations', path: '/integrations' },
     ],
     title: 'การเชื่อมต่อ Editor กับ AtoAxis',
-    lead: 'เชื่อมต่อ editor ที่คุณใช้อยู่ได้เลย VS Code มี first-party extension ส่วน editor อื่นใช้ WakaTime-compatible plugin แล้วเปลี่ยน api_url ให้ชี้ไป hosted API',
+    lead: 'เชื่อมต่อ editor ที่คุณใช้อยู่ได้เลย ใช้ WakaTime plugin เดิม แล้วแก้สองบรรทัดใน ~/.wakatime.cfg คือ api_url และ api_key ให้ส่งมาที่ AtoAxis ใช้กับ VS Code ได้ด้วย ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้',
     sections: [
-      section('การเชื่อมต่อที่เราดูแลเอง', 'first-party', [
-        sub('VS Code'),
+      section('เริ่มจาก WakaTime plugin ที่มีอยู่', 'protocol', [
         p(
-          'AtoAxis extension buffer metadata จาก editor ส่ง heartbeat ผ่าน wakaclock-cli และแสดง coding time วันนี้ใน status bar'
+          'VS Code, JetBrains, Vim, Neovim และ editor อื่นที่มี WakaTime plugin อ่านไฟล์ตั้งค่าเดียวกัน แก้สองบรรทัดแล้วกิจกรรมใหม่จะเข้ามาที่ AtoAxis'
+        ),
+        code(
+          '[settings]\napi_url = https://api.atoaxis.com/api/v1\napi_key = your_atoaxis_api_key',
+          '~/.wakatime.cfg'
+        ),
+        sub('ในทางปฏิบัติหมายความว่าอย่างไร'),
+        bullets([
+          'ไม่ต้องติดตั้ง extension ใหม่ plugin ที่คุณไว้ใจอยู่แล้วยังทำงานต่อได้',
+          'plugin เป็นผู้ตัดสินว่าจะส่งอะไร ความสามารถของมันจึงเป็นเพดาน ไม่ใช่ของเรา',
+          'เวลา, project, language, editor และ branch มาถึงเหมือนกับที่ client ของเราส่ง',
+          'field ที่ plugin ไม่เคยส่ง เช่น AI attribution จะว่างไว้เฉย ๆ ไม่ถูกเดาขึ้นมา',
+        ]),
+      ]),
+      section('เร็ว ๆ นี้: client ที่เราดูแลเอง', 'first-party', [
+        sub('VS Code extension'),
+        p(
+          'พัก metadata จาก editor ไว้ ส่ง heartbeat ผ่าน CLI ที่มาในตัว และแสดงเวลาเขียนโค้ดวันนี้ใน status bar'
         ),
         sub('AI hooks'),
         p(
@@ -1772,18 +1573,6 @@ emptyPagePair(
         p(
           'CLI หรือ integration ของบุคคลที่สามขออนุญาตได้ด้วยรหัสสั้น ๆ ที่คุณกดอนุมัติใน dashboard จึงไม่ต้องมอบ API key ให้ การอนุมัติให้เฉพาะ scope ที่ integration ร้องขอเท่านั้น'
         ),
-      ]),
-      section('WakaTime protocol', 'protocol', [
-        p(
-          'Neovim, JetBrains, Vim และ editor อื่นที่มี WakaTime plugin ตั้ง api_url และ api_key ได้ behavior และรอบอัปเดตยังขึ้นกับ plugin นั้น'
-        ),
-        sub('ในทางปฏิบัติหมายความว่าอย่างไร'),
-        bullets([
-          'ไม่ต้องติดตั้ง extension ใหม่ plugin ที่คุณไว้ใจอยู่แล้วยังทำงานต่อได้',
-          'plugin เป็นผู้ตัดสินว่าจะส่งอะไร ความสามารถของมันจึงเป็นเพดาน ไม่ใช่ของเรา',
-          'เวลา, project, language, editor และ branch มาถึงเหมือนกับที่ client ของเราส่ง',
-          'field ที่ plugin ไม่เคยส่ง เช่น AI attribution จะว่างไว้เฉย ๆ ไม่ถูกเดาขึ้นมา',
-        ]),
       ]),
       section('ข้อมูลที่ไปถึง server ไม่ว่าจะใช้ client ตัวไหน', 'payload', [
         p(
@@ -1837,12 +1626,12 @@ emptyPagePair(
       {
         question: 'ควรเริ่มจาก editor integration ตัวไหน?',
         answer:
-          'ถ้าใช้ VS Code ให้เริ่มจาก AtoAxis extension ส่วน Neovim, JetBrains, Vim และ editor อื่นที่รองรับ ให้ใช้ WakaTime-compatible plugin เดิมแล้วตั้ง api_url มาที่ AtoAxis',
+          'WakaTime plugin ของ editor ที่คุณใช้ รวมถึง VS Code ตั้ง api_url มาที่ AtoAxis และใส่ api_key ของ AtoAxis ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้',
       },
       {
         question: 'มี hook สำหรับ AI coding agent ตัวใดบ้าง?',
         answer:
-          'ขั้นตอน setup มี hook สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI',
+          'Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI โดย hook ติดตั้งผ่าน extension ของเรา ซึ่งจะเปิดเร็ว ๆ นี้',
       },
       {
         question: 'Integration ส่ง source code หรือบทสนทนา AI หรือไม่?',
@@ -1893,17 +1682,19 @@ const genericFaq = (
 const generic = (
   path: MarketingPageKey,
   en: {
+    badge?: string;
     description: string;
+    emailFirst?: string;
     faqEntries: readonly FaqEntry[];
-    form?: MarketingPageCopy['form'];
     headings: string[];
     lead: string;
     title: string;
   },
   th: {
+    badge?: string;
     description: string;
+    emailFirst?: string;
     faqEntries: readonly FaqEntry[];
-    form?: MarketingPageCopy['form'];
     headings: string[];
     lead: string;
     title: string;
@@ -1927,12 +1718,13 @@ const generic = (
         genericBlocks(path, index, locale)
       )
     ),
-    form: value.form,
+    badge: value.badge,
+    emailFirst: value.emailFirst,
     howTo:
       path === '/docs/getting-started' || path === '/docs/migrate-from-wakatime'
         ? { name: value.title, description: value.description }
         : undefined,
-    component: path === '/pricing' ? { kind: 'pricing', afterSectionId: null } : undefined,
+    component: path === '/pricing' ? { kind: 'pricing' } : undefined,
     schema: path === '/about' ? 'organization' : undefined,
     related: genericRelated(path, locale),
     faq: genericFaq(locale, value.faqEntries),
@@ -1968,7 +1760,7 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
               'How coding time is calculated: heartbeat intervals, idle timeout and duration examples',
               'AI attribution and coverage: evidence for AI, human and Unattributed changes',
               'AI cost methodology: token classes, effective prices and unknown estimates',
-              'VS Code integration: what the extension sends, its settings and its limits',
+              'VS Code extension (coming soon): what it sends, its settings and its limits',
               'AI coding tracker: how Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI activity is attributed',
               'Privacy: the exact heartbeat fields, and the fields that do not exist',
             ]
@@ -1978,7 +1770,7 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
               'วิธีคำนวณเวลาการเขียนโค้ด: heartbeat, idle timeout และตัวอย่าง duration',
               'AI attribution และ coverage: หลักฐานของ AI, human และ Unattributed',
               'วิธีคำนวณค่าใช้จ่าย AI: ประเภท token ราคา effective และยอดที่ไม่ทราบ',
-              'VS Code integration: extension ส่งอะไร มี settings อะไร และมีข้อจำกัดอะไร',
+              'VS Code extension (เร็ว ๆ นี้): ส่งอะไร มี settings อะไร และมีข้อจำกัดอะไร',
               'AI coding tracker: วิธี attribute งานจาก Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI',
               'Privacy: field ใน heartbeat ทั้งหมด และ field ที่ไม่มีอยู่จริง',
             ]
@@ -1995,13 +1787,13 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
           : 'ใช้คู่มือเริ่มต้นใช้งานเมื่อต้องการเชื่อมบริการเป็นครั้งแรก คู่มืออธิบายบัญชี API key และ client ที่ต้องมีก่อนแก้ settings ของ editor จากนั้นจะพาตรวจเส้นทางข้อมูลตั้งแต่ editor จนเห็น heartbeat แรกใน dashboard ทำให้ตรวจผลแต่ละขั้นตอนได้ก่อนทำขั้นตอนต่อไป'
       ),
       code(
-        'wakaclock-cli config set-key YOUR_API_KEY\nwakaclock-cli status',
-        en ? 'First verification commands' : 'คำสั่งตรวจสอบเบื้องต้น'
+        '[settings]\napi_url = https://api.atoaxis.com/api/v1\napi_key = your_atoaxis_api_key',
+        '~/.wakatime.cfg'
       ),
       p(
         en
-          ? 'Keep the key out of repositories and shared terminal logs. If the first record does not appear, check the server URL and CLI path before installing another client. Changing one variable at a time makes the failing boundary easier to identify.'
-          : 'อย่าเก็บ key ไว้ใน repository หรือ terminal log ที่แชร์ร่วมกัน หากข้อมูลแรกยังไม่ปรากฏ ให้ตรวจ server URL และ CLI path ก่อนติดตั้ง client เพิ่ม การเปลี่ยนทีละจุดช่วยให้หาขอบเขตที่มีปัญหาได้ง่ายขึ้น'
+          ? 'Keep the key out of repositories and shared terminal logs. If the first record does not appear, check api_url and api_key, then restart the editor before installing another client. Changing one variable at a time makes the failing boundary easier to identify.'
+          : 'อย่าเก็บ key ไว้ใน repository หรือ terminal log ที่แชร์ร่วมกัน หากข้อมูลแรกยังไม่ปรากฏ ให้ตรวจ api_url และ api_key แล้วเปิด editor ใหม่ ก่อนติดตั้ง client เพิ่ม การเปลี่ยนทีละจุดช่วยให้หาขอบเขตที่มีปัญหาได้ง่ายขึ้น'
       ),
     ],
   ],
@@ -2011,8 +1803,8 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
     (en) => [
       p(
         en
-          ? 'Read the integrations overview to choose a client path, then open the VS Code page for first-party settings and commands. Editors with an existing WakaTime plugin use the same heartbeat protocol, but the plugin decides which optional fields it sends. Read the privacy page for a field-by-field account of metadata that may reach the service and content that never belongs in a heartbeat.'
-          : 'อ่านภาพรวม integrations เพื่อเลือกวิธีเชื่อม client จากนั้นเปิดหน้า VS Code สำหรับ settings และคำสั่งของ extension ที่เราดูแลเอง Editor ที่มี WakaTime plugin ใช้ heartbeat protocol เดียวกัน แต่ plugin เป็นผู้กำหนด optional fields ที่ส่ง อ่านหน้า privacy เพื่อดู metadata ที่อาจถึงบริการและข้อมูลที่ไม่ควรอยู่ใน heartbeat'
+          ? 'Read the integrations overview to choose a client path, then open the VS Code page to see what our own extension, coming soon, will add. Editors with an existing WakaTime plugin use the same heartbeat protocol, but the plugin decides which optional fields it sends. Read the privacy page for a field-by-field account of metadata that may reach the service and content that never belongs in a heartbeat.'
+          : 'อ่านภาพรวม integrations เพื่อเลือกวิธีเชื่อม client จากนั้นเปิดหน้า VS Code เพื่อดูว่า extension ของเราเองที่จะเปิดเร็ว ๆ นี้ทำอะไรได้ Editor ที่มี WakaTime plugin ใช้ heartbeat protocol เดียวกัน แต่ plugin เป็นผู้กำหนด optional fields ที่ส่ง อ่านหน้า privacy เพื่อดู metadata ที่อาจถึงบริการและข้อมูลที่ไม่ควรอยู่ใน heartbeat'
       ),
       bullets(
         en
@@ -2038,14 +1830,10 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
           ? 'The extension is coming to the Marketplace as a Preview, and Early Access members get it first. Until then, any editor with a WakaTime plugin can report to AtoAxis by changing ~/.wakatime.cfg.'
           : 'Extension นี้กำลังจะเปิดใน Marketplace แบบ Preview สมาชิก Early Access จะได้ใช้ก่อน ระหว่างนี้ editor ที่มี WakaTime plugin ส่งข้อมูลเข้า AtoAxis ได้เลยโดยแก้ ~/.wakatime.cfg'
       ),
-      code(
-        'Extensions: install "AtoAxis — Coding Time Tracker & AI Attribution"\nCommand Palette: AtoAxis: Set API Key',
-        'VS Code'
-      ),
       p(
         en
-          ? 'The key goes into VS Code secret storage, not settings.json, so it is never synced or committed with the rest of your editor configuration.'
-          : 'key จะถูกเก็บใน secret storage ของ VS Code ไม่ใช่ settings.json จึงไม่ถูก sync หรือ commit ไปพร้อมกับ config อื่นของ editor'
+          ? 'Once it is out, your key goes into VS Code secret storage, not settings.json, so it is never synced or committed with the rest of your editor configuration.'
+          : 'เมื่อเปิดให้ใช้แล้ว key จะถูกเก็บใน secret storage ของ VS Code ไม่ใช่ settings.json จึงไม่ถูก sync หรือ commit ไปพร้อมกับ config อื่นของ editor'
       ),
     ],
   ],
@@ -2055,22 +1843,20 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
     (en) => [
       p(
         en
-          ? 'Three pieces have to be in place before the first heartbeat: an editor AtoAxis can hear from, the CLI that actually delivers heartbeats, and a key that identifies your account. During Early Access, keys are issued to people on the list rather than at signup.'
-          : 'ก่อนส่ง heartbeat แรกต้องมีสามอย่างพร้อม คือ editor ที่ AtoAxis รับข้อมูลได้, CLI ที่ทำหน้าที่ส่ง heartbeat จริง และ key ที่ระบุบัญชีของคุณ ช่วง Early Access เราออก key ให้เฉพาะผู้ที่อยู่ในรายชื่อ ไม่ได้ออกให้ทันทีตอนสมัคร'
+          ? 'Three pieces have to be in place before the first heartbeat: an editor with a WakaTime plugin, a key that identifies your account, and an internet connection. During Early Access, keys are issued to people on the list rather than at signup.'
+          : 'ก่อนส่ง heartbeat แรกต้องมีสามอย่างพร้อม คือ editor ที่มี WakaTime plugin, key ที่ระบุบัญชีของคุณ และอินเทอร์เน็ต ช่วง Early Access เราออก key ให้เฉพาะผู้ที่อยู่ในรายชื่อ ไม่ได้ออกให้ทันทีตอนสมัคร'
       ),
       bullets(
         en
           ? [
-              'VS Code 1.90 or newer for the first-party extension, or any editor that already has a WakaTime plugin',
-              'A CLI to deliver heartbeats: the VS Code extension ships one for your operating system, and WakaTime plugins use the wakatime-cli they already install',
+              'Any editor with a WakaTime plugin: VS Code, JetBrains, Vim, Neovim and others. The plugin brings its own wakatime-cli, so there is nothing else to install',
               'An AtoAxis account plus an API key generated from the dashboard',
-              'Outbound HTTPS. Heartbeats that cannot be delivered are queued locally in ~/.wakaclock/queue.db and resent later, so a flight or a dropped VPN does not lose the day',
+              'Outbound HTTPS to api.atoaxis.com. The plugin controls what happens to activity while you are offline',
             ]
           : [
-              'VS Code 1.90 ขึ้นไปสำหรับ extension ของเราเอง หรือ editor ใดก็ได้ที่มี WakaTime plugin อยู่แล้ว',
-              'CLI สำหรับส่ง heartbeat: VS Code extension มีมาในตัวสำหรับระบบปฏิบัติการของคุณ ส่วน WakaTime plugin ใช้ wakatime-cli ที่ติดตั้งไว้อยู่แล้ว',
+              'editor ใดก็ได้ที่มี WakaTime plugin เช่น VS Code, JetBrains, Vim และ Neovim ตัว plugin มี wakatime-cli มาให้แล้ว ไม่ต้องติดตั้งอะไรเพิ่ม',
               'บัญชี AtoAxis และ API key ที่สร้างจาก dashboard',
-              'การเชื่อมต่อ HTTPS ขาออก heartbeat ที่ส่งไม่สำเร็จจะถูกคิวไว้ที่ ~/.wakaclock/queue.db แล้วส่งใหม่ภายหลัง ข้อมูลของวันนั้นจึงไม่หาย',
+              'การเชื่อมต่อ HTTPS ขาออกไปที่ api.atoaxis.com ส่วนกิจกรรมตอน offline จัดการโดย plugin ที่คุณใช้',
             ]
       ),
     ],
@@ -2099,35 +1885,17 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
               'การ regenerate จะแทนที่ key เดิมทันที เครื่องที่ยังใช้ key เก่าจะถูกปฏิเสธ',
             ]
       ),
-      code('wakaclock-cli config set-key YOUR_API_KEY', en ? 'Terminal' : 'Terminal'),
-      p(
-        en
-          ? 'That writes the key into ~/.wakaclock/config.toml, which is also where the CLI keeps user_id and server_url. The VS Code extension stores its own copy in VS Code secret storage instead of settings.json, so the key is never committed with your editor config.'
-          : 'คำสั่งนี้เขียน key ลง ~/.wakaclock/config.toml ซึ่งเป็นที่เดียวกับที่ CLI เก็บ user_id และ server_url ส่วน VS Code extension เก็บ key ของตัวเองไว้ใน secret storage ของ VS Code ไม่ใช่ settings.json จึงไม่ถูก commit ไปพร้อมกับ config ของ editor'
-      ),
     ],
   ],
 
   [
     '/docs/getting-started#2',
     (en) => [
-      sub(en ? 'VS Code, the first-party extension' : 'VS Code กับ extension ของเราเอง'),
+      sub(en ? 'Your WakaTime plugin' : 'WakaTime plugin ที่มีอยู่'),
       p(
         en
-          ? 'The extension is coming to the Marketplace as a Preview, and Early Access members get it first. Until then, any editor with a WakaTime plugin can report to AtoAxis by changing ~/.wakatime.cfg.'
-          : 'Extension นี้กำลังจะเปิดใน Marketplace แบบ Preview สมาชิก Early Access จะได้ใช้ก่อน ระหว่างนี้ editor ที่มี WakaTime plugin ส่งข้อมูลเข้า AtoAxis ได้เลยโดยแก้ ~/.wakatime.cfg'
-      ),
-      code(
-        'Extensions: install "AtoAxis — Coding Time Tracker & AI Attribution"\nCommand Palette: AtoAxis: Set API Key',
-        'VS Code'
-      ),
-      p(
-        en
-          ? 'Nothing else is required: typing updates an in-memory buffer, saving flushes it as a write, and switching files flushes the file you left.'
-          : 'ไม่ต้องตั้งค่าอย่างอื่นแล้ว การพิมพ์จะอัปเดต buffer ในหน่วยความจำ การ save จะ flush เป็น write และการสลับไฟล์จะ flush ไฟล์ที่เพิ่งออกมา'
-      ),
-      sub(
-        en ? 'Any other editor, over the WakaTime protocol' : 'Editor อื่นผ่าน WakaTime protocol'
+          ? 'Every WakaTime plugin, VS Code included, reads one settings file in your home folder: ~/.wakatime.cfg on macOS and Linux, %USERPROFILE%\\.wakatime.cfg on Windows. Set two values and save it. Do not have a plugin yet? Install the WakaTime plugin for your editor first.'
+          : 'WakaTime plugin ทุกตัวรวมถึงของ VS Code อ่านไฟล์ตั้งค่าเดียวกันใน home folder คือ ~/.wakatime.cfg บน macOS และ Linux หรือ %USERPROFILE%\\.wakatime.cfg บน Windows แก้สองค่านี้แล้ว save ถ้ายังไม่มี plugin ให้ติดตั้ง WakaTime plugin ของ editor คุณก่อน'
       ),
       code(
         '[settings]\napi_url = https://api.atoaxis.com/api/v1\napi_key = your_generated_api_key',
@@ -2135,8 +1903,14 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
       ),
       p(
         en
-          ? 'An editor that already has a WakaTime plugin needs only this file changed. There is no AtoAxis extension to install for it: AtoAxis implements the WakaTime heartbeat API, so the plugin keeps working exactly as before.'
-          : 'Editor ที่มี WakaTime plugin อยู่แล้วแก้แค่ไฟล์นี้ไฟล์เดียว ไม่ต้องติดตั้ง extension ของ AtoAxis เพิ่ม เพราะ AtoAxis รองรับ WakaTime heartbeat API ทำให้ plugin เดิมทำงานได้เหมือนเดิม'
+          ? 'Nothing else changes: AtoAxis implements the WakaTime heartbeat API, so the plugin keeps working as before.'
+          : 'อย่างอื่นไม่ต้องเปลี่ยน เพราะ AtoAxis รองรับ WakaTime heartbeat API plugin เดิมจึงทำงานได้เหมือนเดิม'
+      ),
+      sub(en ? 'Coming soon: our VS Code extension' : 'เร็ว ๆ นี้: VS Code extension ของเราเอง'),
+      p(
+        en
+          ? 'It is not in the Marketplace yet. It will come first to Early Access members as a Preview.'
+          : 'ตอนนี้ยังไม่มีใน Marketplace จะเปิดแบบ Preview ให้สมาชิก Early Access ใช้ก่อน'
       ),
     ],
   ],
@@ -2146,24 +1920,20 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
     (en) => [
       p(
         en
-          ? 'Two commands answer "is it actually working?". The first asks the server, the second asks for the total it has counted today. Neither reads your local files.'
-          : 'สองคำสั่งนี้ตอบคำถามว่า "ใช้งานได้จริงหรือยัง" คำสั่งแรกถาม server ส่วนคำสั่งที่สองถามยอดรวมของวันนี้ที่ server นับไว้ ทั้งคู่ไม่อ่านไฟล์ในเครื่อง'
-      ),
-      code(
-        'wakaclock-cli status   # server reachable, API key present\nwakaclock-cli today    # today’s total, as the server counts it',
-        'Terminal'
+          ? 'Edit and save a file in any project, then open Overview in the dashboard. Today’s total appears once the first heartbeat has landed.'
+          : 'แก้ไขและ save ไฟล์ในโปรเจกต์ใดก็ได้ แล้วเปิดหน้า Overview ใน dashboard ยอดของวันนี้จะขึ้นเมื่อ heartbeat แรกเข้าระบบ'
       ),
       bullets(
         en
           ? [
-              'The VS Code status bar shows the same total and refreshes every 15 seconds',
-              'AtoAxis: Send Heartbeat Now flushes buffered activity immediately instead of waiting for the 120-second same-file cadence',
-              'The dashboard Overview page shows the total once the first heartbeat has landed',
+              'Check that the project and language match the file you edited',
+              'Import WakaTime history in the dashboard also has a Check heartbeat and project button, with the time of the latest heartbeat',
+              'Some plugins read their settings only at startup. If nothing arrives, restart the editor once',
             ]
           : [
-              'status bar ของ VS Code แสดงยอดเดียวกันและรีเฟรชทุก 15 วินาที',
-              'คำสั่ง AtoAxis: Send Heartbeat Now จะ flush activity ที่ค้างอยู่ทันที ไม่ต้องรอรอบ 120 วินาทีของไฟล์เดิม',
-              'หน้า Overview ใน dashboard จะแสดงยอดรวมทันทีที่ heartbeat แรกเข้าระบบ',
+              'ดูว่าชื่อโปรเจกต์และภาษาตรงกับไฟล์ที่คุณเพิ่งแก้',
+              'หน้า Import WakaTime history ใน dashboard มีปุ่ม Check heartbeat and project ที่บอกเวลาของ heartbeat ล่าสุดด้วย',
+              'plugin บางตัวอ่านค่าตั้งค่าตอนเปิดโปรแกรมเท่านั้น ถ้าข้อมูลยังไม่เข้า ให้ปิดเปิด editor ใหม่หนึ่งครั้ง',
             ]
       ),
     ],
@@ -2180,18 +1950,18 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
       bullets(
         en
           ? [
-              'No total in the status bar: read its state. Connect means no API key is set yet, so run AtoAxis: Set API Key; a CLI-unavailable status means your platform has no bundled build yet',
+              'Nothing arrives: check that api_url and api_key are both under [settings] in ~/.wakatime.cfg, then restart the editor',
               'Reading code is not counted: only edits, saves and file switches produce heartbeats, and gaps at or beyond the idle timeout are excluded on purpose',
-              'The total stopped rising: run wakaclock-cli status. Undelivered heartbeats sit in ~/.wakaclock/queue.db and are resent once the server is reachable again',
+              'The total stopped rising: read the log of your WakaTime plugin. If you generated a new key, the old one stops working at once, so update every machine',
               'One project counted twice: two checkouts of the same repository are two project names until you merge them under Settings, with project rules or a manual merge',
-              'AI work missing: run AtoAxis: Show AI Tracking Status, then AtoAxis: Set Up AI Tracking to register hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code or Kimi Code CLI. Cursor and Copilot have no adapter yet',
+              'AI work missing: a WakaTime plugin may not report which agent wrote a change. Our hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI arrive with our extension, coming soon. Cursor and Copilot have no adapter yet',
             ]
           : [
-              'status bar ไม่ขึ้นยอดเวลา ให้ดูสถานะที่แสดง ถ้าเป็น Connect แปลว่ายังไม่ได้ใส่ API key ให้รัน AtoAxis: Set API Key ถ้าขึ้นว่าใช้ CLI ไม่ได้ แปลว่ายังไม่มี build สำหรับแพลตฟอร์มของคุณ',
+              'ข้อมูลไม่เข้าเลย ให้ดูว่า api_url และ api_key อยู่ใต้ [settings] ใน ~/.wakatime.cfg ทั้งคู่ แล้วปิดเปิด editor ใหม่',
               'อ่านโค้ดเฉย ๆ ไม่ถูกนับ เพราะ heartbeat เกิดจากการแก้ไข การ save และการสลับไฟล์เท่านั้น ช่วงที่ไม่มีกิจกรรมถึงเกณฑ์ idle จะไม่ถูกนับโดยตั้งใจ',
-              'ยอดหยุดเพิ่ม ให้รัน wakaclock-cli status heartbeat ที่ยังส่งไม่สำเร็จจะค้างอยู่ใน ~/.wakaclock/queue.db และถูกส่งใหม่เมื่อกลับมาต่อ server ได้',
+              'ยอดหยุดเพิ่ม ให้ดู log ของ WakaTime plugin ถ้าคุณเพิ่งสร้าง key ใหม่ key เก่าจะใช้ไม่ได้ทันที ต้องอัปเดตทุกเครื่อง',
               'โปรเจกต์เดียวถูกนับสองชื่อ เกิดจาก checkout สองที่ของ repository เดียวกัน ให้รวมเข้าด้วยกันที่หน้า Settings ผ่าน project rules หรือการ merge เอง',
-              'ไม่เห็นงานฝั่ง AI ให้รัน AtoAxis: Show AI Tracking Status แล้วรัน AtoAxis: Set Up AI Tracking เพื่อติดตั้ง hook ของ Claude Code, Codex CLI, Gemini CLI, Kilo Code หรือ Kimi Code CLI ส่วน Cursor และ Copilot ยังไม่มี adapter',
+              'ไม่เห็นงานฝั่ง AI เพราะ WakaTime plugin อาจไม่ได้บอกว่า agent ตัวไหนเป็นผู้แก้ hook ของเราสำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI จะมาพร้อม extension ที่จะเปิดเร็ว ๆ นี้ ส่วน Cursor และ Copilot ยังไม่มี adapter',
             ]
       ),
     ],
@@ -2268,13 +2038,13 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
               'No AtoAxis extension is needed for this editor. AtoAxis implements the WakaTime heartbeat API, so the plugin keeps working as before',
               'A plugin sends to one server, so from now on new activity goes to AtoAxis instead of WakaTime',
               'Some plugins cache their settings until the editor restarts. If nothing arrives, restart the editor once',
-              'VS Code users can also switch to the first-party AtoAxis extension, which adds AI hook setup',
+              'Our own VS Code extension, which will add AI hook setup, is coming soon',
             ]
           : [
               'editor นี้ไม่ต้องติดตั้ง extension ของ AtoAxis เพราะ AtoAxis รองรับ WakaTime heartbeat API plugin จึงทำงานได้เหมือนเดิม',
               'plugin ส่งข้อมูลไปได้ทีละ server ดังนั้นกิจกรรมใหม่จะไปที่ AtoAxis แทน WakaTime ตั้งแต่ตอนนี้',
               'plugin บางตัวจำค่าตั้งค่าไว้จนกว่าจะปิดเปิด editor ใหม่ ถ้าข้อมูลยังไม่เข้า ให้ restart editor หนึ่งครั้ง',
-              'ถ้าใช้ VS Code คุณเปลี่ยนไปใช้ extension ของ AtoAxis ได้ด้วย ซึ่งช่วยตั้งค่า AI hook ให้',
+              'VS Code extension ของเราเอง ซึ่งจะช่วยตั้งค่า AI hook ให้ จะเปิดเร็ว ๆ นี้',
             ]
       ),
     ],
@@ -2537,15 +2307,15 @@ const DOC_BLOCKS = new Map<string, (en: boolean) => MarketingBlock[]>([
         en
           ? [
               'Working: heartbeat ingestion, duration blocks, project, language, editor and branch analytics',
-              'Working: AI attribution with hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI',
-              'Working: a first-party VS Code extension, and WakaTime-protocol compatibility for other editors',
+              'Working: WakaTime-protocol compatibility, so any editor with a WakaTime plugin can report here, VS Code included',
+              'Coming soon: our own VS Code extension, with hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI',
               'Working where the server runs PostgreSQL: goals, leaderboards, and a presence prototype with recorded co-working sessions',
               'Not yet: billing and checkout, assigned team and organisation seats, adapters for Cursor and Copilot',
             ]
           : [
               'ใช้งานได้แล้ว: การรับ heartbeat, duration block และ analytics ของ project, language, editor และ branch',
-              'ใช้งานได้แล้ว: AI attribution พร้อม hook สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI',
-              'ใช้งานได้แล้ว: extension สำหรับ VS Code ที่เราดูแลเอง และความเข้ากันได้กับ WakaTime protocol สำหรับ editor อื่น',
+              'ใช้งานได้แล้ว: รองรับ WakaTime protocol editor ที่มี WakaTime plugin จึงส่งข้อมูลมาได้ทุกตัว รวมถึง VS Code',
+              'เร็ว ๆ นี้: VS Code extension ของเราเอง พร้อม hook สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI',
               'ใช้งานได้เมื่อ server รัน PostgreSQL: goals, leaderboards และ presence prototype ที่มี co-working session บันทึกไว้',
               'ยังไม่มี: ระบบเรียกเก็บเงินและ checkout, team และ organisation seat ที่กำหนดให้ และ adapter สำหรับ Cursor และ Copilot',
             ]
@@ -3008,7 +2778,7 @@ const genericRelated = (path: MarketingPageKey, locale: SiteLocale) => {
     ],
     '/about': [
       {
-        href: '/early-access',
+        href: SIGNUP_PATH,
         label: en ? 'Join early access' : 'เข้าร่วม Early Access',
         description: en ? 'Follow launch progress' : 'ติดตามความคืบหน้าการเปิดตัว',
       },
@@ -3022,7 +2792,7 @@ const genericRelated = (path: MarketingPageKey, locale: SiteLocale) => {
     ],
     '/pricing': [
       {
-        href: '/early-access',
+        href: SIGNUP_PATH,
         label: en ? 'Join early access' : 'เข้าร่วม Early Access',
         description: en ? 'Launch updates' : 'ข่าวการเปิดตัว',
       },
@@ -3034,10 +2804,11 @@ const genericRelated = (path: MarketingPageKey, locale: SiteLocale) => {
 generic(
   '/integrations/vscode',
   {
+    badge: 'Coming soon: use your WakaTime plugin until then',
     title: 'VS Code time tracker extension',
     description:
       'A coding time tracker for VS Code, coming to the Marketplace as a Preview. Use your WakaTime plugin today or join Early Access to get the extension first.',
-    lead: `The ${SITE_NAME} extension tracks coding time in VS Code from metadata only: file, project, branch, language and editor, plus save, debug and build activity and keystroke counts. It never sends file contents. It buffers that activity and sends heartbeats through wakaclock-cli, and it needs VS Code 1.90 or newer and an API key from the dashboard.`,
+    lead: `The ${SITE_NAME} extension is coming soon. It tracks coding time in VS Code from metadata only: file, project, branch, language and editor, plus save, debug and build activity and keystroke counts. It never sends file contents. It buffers that activity and sends heartbeats through wakaclock-cli, and it needs VS Code 1.90 or newer and an API key from the dashboard.`,
     headings: [
       'What it tracks',
       'Requirements',
@@ -3080,10 +2851,11 @@ generic(
     ],
   },
   {
+    badge: 'เร็ว ๆ นี้ ระหว่างนี้ใช้ WakaTime plugin เดิมได้',
     title: 'โปรแกรมจับเวลาเขียนโค้ดสำหรับ VS Code',
     description:
       'ส่วนขยาย AtoAxis สำหรับ VS Code ช่วยวัดเวลาเขียนโปรแกรม จะเปิดใน Marketplace แบบ Preview ระหว่างนี้ใช้ WakaTime plugin ได้ หรือสมัคร Early Access เพื่อใช้ก่อน',
-    lead: `extension ของ ${SITE_NAME} จับเวลาเขียนโค้ดใน VS Code จาก metadata เท่านั้น ได้แก่ ไฟล์ โปรเจกต์ branch ภาษา และ editor รวมถึงกิจกรรม save, debug, build และจำนวน keystroke โดยไม่ส่งเนื้อหาไฟล์ ตัว extension จะ buffer กิจกรรมแล้วส่ง heartbeat ผ่าน wakaclock-cli และต้องใช้ VS Code 1.90 ขึ้นไปกับ API key จาก dashboard`,
+    lead: `extension ของ ${SITE_NAME} จะเปิดเร็ว ๆ นี้ ตัว extension จับเวลาเขียนโค้ดใน VS Code จาก metadata เท่านั้น ได้แก่ ไฟล์ โปรเจกต์ branch ภาษา และ editor รวมถึงกิจกรรม save, debug, build และจำนวน keystroke โดยไม่ส่งเนื้อหาไฟล์ ตัว extension จะ buffer กิจกรรมแล้วส่ง heartbeat ผ่าน wakaclock-cli และต้องใช้ VS Code 1.90 ขึ้นไปกับ API key จาก dashboard`,
     headings: [
       'ข้อมูลที่ติดตาม',
       'สิ่งที่ต้องมี',
@@ -3240,7 +3012,7 @@ generic(
       {
         question: 'How does data travel from my editor to the server?',
         answer:
-          'The editor hands buffered activity to the local wakaclock-cli, which sends it over HTTPS authenticated with your API key. Heartbeat data is not sent to third-party analytics or advertising services.',
+          'The editor plugin hands activity to its local CLI, which sends it over HTTPS authenticated with your API key. Heartbeat data is not sent to third-party analytics or advertising services.',
       },
       {
         question: 'How long is my data retained?',
@@ -3296,7 +3068,7 @@ generic(
       {
         question: 'ข้อมูลเดินทางจาก editor ไปยัง server อย่างไร?',
         answer:
-          'editor ส่งกิจกรรมที่ buffer ไว้ให้ wakaclock-cli ในเครื่อง แล้ว CLI ส่งผ่าน HTTPS โดยยืนยันตัวตนด้วย API key ข้อมูล heartbeat ไม่ถูกส่งไปยัง analytics หรือโฆษณาของบุคคลที่สาม',
+          'plugin ของ editor ส่งกิจกรรมให้ CLI ในเครื่อง แล้ว CLI ส่งผ่าน HTTPS โดยยืนยันตัวตนด้วย API key ข้อมูล heartbeat ไม่ถูกส่งไปยัง analytics หรือโฆษณาของบุคคลที่สาม',
       },
       {
         question: 'เก็บข้อมูลไว้นานแค่ไหน?',
@@ -3336,7 +3108,7 @@ generic(
       {
         question: 'Where are editor settings documented?',
         answer:
-          'Use the VS Code integration guide for first-party commands and settings, or the integrations overview for WakaTime-compatible editors.',
+          'The getting-started guide has the two settings every WakaTime plugin needs. The VS Code page covers our own extension, coming soon.',
       },
       {
         question: 'Where can I check exactly what a heartbeat contains?',
@@ -3384,7 +3156,7 @@ generic(
       {
         question: 'การตั้งค่า editor อยู่ในเอกสารใด?',
         answer:
-          'ใช้คู่มือ VS Code integration สำหรับ command และ settings ของ extension หรือดูหน้ารวม integrations สำหรับ editor ที่รองรับ WakaTime protocol',
+          'คู่มือเริ่มต้นใช้งานมีสองค่าที่ WakaTime plugin ทุกตัวต้องแก้ ส่วนหน้า VS Code อธิบาย extension ของเราเองที่จะเปิดเร็ว ๆ นี้',
       },
       {
         question: 'ตรวจสอบได้ที่ไหนว่า heartbeat มีข้อมูลอะไร?',
@@ -3419,8 +3191,8 @@ generic(
   {
     title: 'Getting started with AtoAxis time tracking',
     description:
-      'Create an AtoAxis API key, connect VS Code or a WakaTime-compatible plugin, and confirm your first heartbeat appears in the dashboard.',
-    lead: `To start tracking coding time with ${SITE_NAME}, generate an API key in the dashboard, connect VS Code or any editor that already has a WakaTime plugin, and confirm the first heartbeat arrived with wakaclock-cli status or the dashboard Overview page. During Early Access, keys are issued to people on the list rather than at signup.`,
+      'Create an AtoAxis API key, point your WakaTime plugin at AtoAxis with two settings, and confirm your first heartbeat appears in the dashboard.',
+    lead: `To start tracking coding time with ${SITE_NAME}, generate an API key in the dashboard, set api_url and api_key in the settings file of the WakaTime plugin you already use, and confirm the first heartbeat on the dashboard Overview page. During Early Access, keys are issued to people on the list rather than at signup.`,
     headings: [
       'Requirements',
       'Create an API key',
@@ -3431,8 +3203,7 @@ generic(
     faqEntries: [
       {
         question: 'What do I need before the first heartbeat?',
-        answer:
-          'An editor AtoAxis can hear from, wakaclock-cli on your machine, an API key and outbound HTTPS. Undelivered heartbeats queue locally and resend later.',
+        answer: 'An editor with a WakaTime plugin, an AtoAxis API key and outbound HTTPS.',
       },
       {
         question: 'How do I get an API key?',
@@ -3442,7 +3213,7 @@ generic(
       {
         question: 'How do I connect VS Code?',
         answer:
-          'Install "AtoAxis — Coding Time Tracker & AI Attribution", then run AtoAxis: Set API Key from the Command Palette.',
+          'Use the WakaTime plugin for VS Code and change api_url and api_key in ~/.wakatime.cfg. Our own VS Code extension is coming soon.',
       },
       {
         question: 'How do I connect an editor that already has a WakaTime plugin?',
@@ -3452,20 +3223,20 @@ generic(
       {
         question: 'How do I verify tracking worked?',
         answer:
-          'Run wakaclock-cli status and wakaclock-cli today, check the VS Code status bar, or open the dashboard Overview page once the first heartbeat has landed.',
+          'Edit and save a file, then open the dashboard Overview page. Today’s total appears once the first heartbeat has landed.',
       },
       {
         question: 'My total is not increasing — what should I check first?',
         answer:
-          'In VS Code, read the status bar state first; for other editors, run wakaclock-cli status. Reading code without editing, saving or switching files produces no heartbeat by design.',
+          'Check api_url and api_key in ~/.wakatime.cfg, restart the editor, then read the log of your WakaTime plugin. Reading code without editing, saving or switching files produces no heartbeat by design.',
       },
     ],
   },
   {
     title: 'เริ่มต้นใช้งาน AtoAxis: ติดตามเวลาเขียนโค้ด',
     description:
-      'สร้าง API key ของ AtoAxis เชื่อม VS Code หรือ plugin ที่รองรับ WakaTime แล้วตรวจว่า heartbeat แรกขึ้นใน dashboard ก่อนเริ่มใช้งานจริง',
-    lead: `เริ่มติดตามเวลาเขียนโค้ดกับ ${SITE_NAME} ได้ในสามขั้นตอน คือสร้าง API key ใน dashboard เชื่อม VS Code หรือ editor ที่มี WakaTime plugin อยู่แล้ว และตรวจว่า heartbeat แรกเข้าแล้วด้วยคำสั่ง wakaclock-cli status หรือหน้า Overview ใน dashboard ช่วง Early Access ระบบออก key ให้ผู้ที่อยู่ในรายชื่อ ไม่ได้ออกทันทีตอนลงทะเบียน`,
+      'สร้าง API key ของ AtoAxis แก้สองค่าใน WakaTime plugin เดิมให้ส่งมาที่ AtoAxis แล้วตรวจว่า heartbeat แรกขึ้นใน dashboard ก่อนเริ่มใช้งานจริง',
+    lead: `เริ่มติดตามเวลาเขียนโค้ดกับ ${SITE_NAME} ได้ในสามขั้นตอน คือสร้าง API key ใน dashboard แก้ api_url และ api_key ในไฟล์ตั้งค่าของ WakaTime plugin ที่ใช้อยู่ และดูว่า heartbeat แรกขึ้นในหน้า Overview ของ dashboard ช่วง Early Access ระบบออก key ให้ผู้ที่อยู่ในรายชื่อ ไม่ได้ออกทันทีตอนลงทะเบียน`,
     headings: [
       'สิ่งที่ต้องเตรียม',
       'สร้าง API key',
@@ -3476,8 +3247,7 @@ generic(
     faqEntries: [
       {
         question: 'ต้องมีอะไรก่อนส่ง heartbeat แรก?',
-        answer:
-          'editor ที่ AtoAxis รับข้อมูลได้, wakaclock-cli ในเครื่อง, API key และการเชื่อมต่อ HTTPS ขาออก heartbeat ที่ส่งไม่สำเร็จจะถูกคิวไว้แล้วส่งใหม่ภายหลัง',
+        answer: 'editor ที่มี WakaTime plugin, API key ของ AtoAxis และการเชื่อมต่อ HTTPS ขาออก',
       },
       {
         question: 'สร้าง API key ได้อย่างไร?',
@@ -3487,7 +3257,7 @@ generic(
       {
         question: 'เชื่อม VS Code อย่างไร?',
         answer:
-          'ติดตั้ง "AtoAxis — Coding Time Tracker & AI Attribution" แล้วรัน AtoAxis: Set API Key จาก Command Palette',
+          'ใช้ WakaTime plugin ของ VS Code แล้วแก้ api_url และ api_key ใน ~/.wakatime.cfg ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้',
       },
       {
         question: 'เชื่อม editor ที่มี WakaTime plugin อยู่แล้วอย่างไร?',
@@ -3497,12 +3267,12 @@ generic(
       {
         question: 'ตรวจสอบได้อย่างไรว่า tracking ทำงาน?',
         answer:
-          'รัน wakaclock-cli status และ wakaclock-cli today ดู status bar ของ VS Code หรือเปิดหน้า Overview ใน dashboard หลังมี heartbeat แรกแล้ว',
+          'แก้ไขและ save ไฟล์ แล้วเปิดหน้า Overview ใน dashboard ยอดของวันนี้จะขึ้นเมื่อ heartbeat แรกเข้าระบบ',
       },
       {
         question: 'ยอดไม่เพิ่มขึ้น ควรตรวจอะไรก่อน?',
         answer:
-          'ถ้าใช้ VS Code ให้ดูสถานะบน status bar ก่อน ถ้าใช้ editor อื่นให้รัน wakaclock-cli status การอ่านโค้ดเฉย ๆ โดยไม่แก้ไข save หรือสลับไฟล์จะไม่เกิด heartbeat ตามการออกแบบ',
+          'ดู api_url และ api_key ใน ~/.wakatime.cfg ปิดเปิด editor ใหม่ แล้วดู log ของ WakaTime plugin การอ่านโค้ดเฉย ๆ โดยไม่แก้ไข save หรือสลับไฟล์จะไม่เกิด heartbeat ตามการออกแบบ',
       },
     ],
   }
@@ -3624,12 +3394,12 @@ generic(
       {
         question: 'What is actually working today?',
         answer:
-          'Heartbeat ingestion, duration analytics by project/language/editor/branch, AI attribution hooks, and a first-party VS Code extension.',
+          'Heartbeats from any editor with a WakaTime plugin, and coding-time analytics by project, language, editor and branch.',
       },
       {
         question: 'What is not ready yet?',
         answer:
-          'Billing and checkout, assigned team and organisation seats, and adapters for Cursor and Copilot.',
+          'Our own VS Code extension (coming soon), billing and checkout, assigned team and organisation seats, and adapters for Cursor and Copilot.',
       },
     ],
   },
@@ -3651,12 +3421,12 @@ generic(
       {
         question: 'ตอนนี้ใช้งานได้จริงส่วนไหนบ้าง?',
         answer:
-          'การรับ heartbeat, analytics แบบ duration ตาม project/language/editor/branch, AI attribution hooks และ extension สำหรับ VS Code ที่เราดูแลเอง',
+          'การรับ heartbeat จากทุก editor ที่มี WakaTime plugin และรายงานเวลาเขียนโค้ดแยกตามโปรเจกต์ ภาษา editor และ branch',
       },
       {
         question: 'ส่วนไหนยังไม่พร้อม?',
         answer:
-          'ระบบเรียกเก็บเงินและ checkout, team และ organisation seat ที่กำหนดให้ และ adapter สำหรับ Cursor และ Copilot',
+          'VS Code extension ของเราเอง (เร็ว ๆ นี้) ระบบเรียกเก็บเงินและ checkout, team และ organisation seat ที่กำหนดให้ และ adapter สำหรับ Cursor และ Copilot',
       },
     ],
   }
@@ -3669,10 +3439,10 @@ generic(
       'Ask AtoAxis about Early Access, editor compatibility, WakaTime migration, AI attribution or privacy. A real person on the team reads every message.',
     lead: `Use this page to ask the ${SITE_NAME} team about Early Access, editor compatibility, moving from WakaTime, AI attribution or privacy. A real person on the team building the product reads every message, not an automated support queue. Name the editor you use and whether it already has a WakaTime plugin to get the exact setting to change.`,
     headings: ['Topics we can help with'],
-    form: 'contact',
+    emailFirst: 'Email us',
     faqEntries: [
       {
-        question: 'Who reads the contact form?',
+        question: 'Who reads this inbox?',
         answer: 'A real person on the team building the product, not an automated support queue.',
       },
       {
@@ -3688,7 +3458,7 @@ generic(
       {
         question: 'Do you offer account-specific support here?',
         answer:
-          'This form answers product questions. Early Access does not yet have a separate account support channel.',
+          'This inbox answers product questions. Early Access does not yet have a separate account support channel.',
       },
     ],
   },
@@ -3698,10 +3468,10 @@ generic(
       'สอบถาม AtoAxis เรื่อง Early Access การใช้กับ editor ของคุณ การย้ายจาก WakaTime, AI attribution หรือ privacy คนในทีมพัฒนาอ่านทุกข้อความด้วยตัวเอง',
     lead: `ใช้หน้านี้สอบถามทีม ${SITE_NAME} เรื่อง Early Access การใช้กับ editor ของคุณ การย้ายจาก WakaTime, AI attribution หรือ privacy คนในทีมที่พัฒนาผลิตภัณฑ์อ่านทุกข้อความเอง ไม่ใช่คิวระบบอัตโนมัติ หากบอกชื่อ editor ที่ใช้และมี WakaTime plugin อยู่แล้วหรือไม่ คุณจะได้คำตอบพร้อมค่าที่ต้องแก้`,
     headings: ['หัวข้อที่สอบถามได้'],
-    form: 'contact',
+    emailFirst: 'ส่งอีเมลถึงเรา',
     faqEntries: [
       {
-        question: 'ใครเป็นคนอ่านฟอร์มติดต่อนี้?',
+        question: 'ใครเป็นคนอ่านอีเมลนี้?',
         answer: 'คนในทีมที่พัฒนาผลิตภัณฑ์อ่านเองจริง ไม่ใช่คิวระบบอัตโนมัติ',
       },
       {
@@ -3717,7 +3487,7 @@ generic(
       {
         question: 'มีช่องทาง support สำหรับบัญชีโดยเฉพาะหรือไม่?',
         answer:
-          'ฟอร์มนี้ตอบคำถามเกี่ยวกับผลิตภัณฑ์ ช่วง Early Access ยังไม่มีช่องทาง support แยกสำหรับบัญชี',
+          'อีเมลนี้ตอบคำถามเกี่ยวกับผลิตภัณฑ์ ช่วง Early Access ยังไม่มีช่องทาง support แยกสำหรับบัญชี',
       },
     ],
   }
@@ -3778,55 +3548,6 @@ generic(
     ],
   }
 );
-generic(
-  '/early-access',
-  {
-    title: 'Join AtoAxis Early Access for time tracking',
-    description:
-      'Join the AtoAxis Early Access list for WakaTime-compatible developer time tracking. Joining records interest only; no account or payment is created.',
-    lead: `Join the ${SITE_NAME} Early Access list to register interest in hosted, WakaTime-compatible developer time tracking. Joining creates no charge and collects no payment details. API keys are issued to people on the list as Early Access opens, and the planned price is $${PRICING.monthlyUsd} per month or $${PRICING.annualUsd} per year for one complete plan.`,
-    headings: [],
-    form: 'early-access',
-    faqEntries: [
-      {
-        question: 'Does joining charge me anything?',
-        answer: 'No. Joining the list creates no charge and collects no payment details.',
-      },
-      {
-        question: 'When do I get an API key?',
-        answer:
-          'Keys are issued to people on the list as Early Access opens, not automatically at signup.',
-      },
-      {
-        question: 'What is the planned price once checkout opens?',
-        answer: `$${PRICING.monthlyUsd} per month or $${PRICING.annualUsd} per year for one complete plan.`,
-      },
-    ],
-  },
-  {
-    title: 'เข้าร่วม AtoAxis Early Access ติดตามเวลาเขียนโค้ด',
-    description:
-      'ลงชื่อเข้าร่วม Early Access ของ AtoAxis เครื่องมือติดตามเวลาเขียนโค้ดที่รองรับ WakaTime API การลงชื่อคือการแสดงความสนใจ ไม่สร้างบัญชีและไม่เรียกเก็บเงิน',
-    lead: `ลงชื่อในรายชื่อ Early Access ของ ${SITE_NAME} เพื่อแสดงความสนใจในบริการ hosted สำหรับติดตามเวลาเขียนโค้ดที่รองรับ WakaTime API การลงชื่อไม่มีค่าใช้จ่ายและไม่เก็บข้อมูลการชำระเงิน ระบบจะออก API key ให้ผู้ที่อยู่ในรายชื่อเมื่อ Early Access เปิด ราคาที่วางไว้คือ $${PRICING.monthlyUsd} ต่อเดือน หรือ $${PRICING.annualUsd} ต่อปี สำหรับแผนเดียวที่ครบทุกฟีเจอร์`,
-    headings: [],
-    form: 'early-access',
-    faqEntries: [
-      {
-        question: 'เข้าร่วมแล้วมีค่าใช้จ่ายหรือไม่?',
-        answer: 'ไม่มี การเข้าร่วมรายการไม่มีค่าใช้จ่ายและไม่มีการเก็บข้อมูลการชำระเงิน',
-      },
-      {
-        question: 'จะได้ API key เมื่อไร?',
-        answer: 'key จะออกให้ผู้ที่อยู่ในรายชื่อเมื่อ Early Access เปิด ไม่ได้ออกทันทีตอนลงทะเบียน',
-      },
-      {
-        question: 'ราคาที่วางไว้เมื่อเปิด checkout คือเท่าไร?',
-        answer: `$${PRICING.monthlyUsd} ต่อเดือน หรือ $${PRICING.annualUsd} ต่อปี สำหรับแผนเดียวที่ครบทุกฟีเจอร์`,
-      },
-    ],
-  }
-);
-
 dualPage(
   '/ai-cost-tracking',
   {

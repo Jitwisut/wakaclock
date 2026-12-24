@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 
+import { markSignupAccepted } from '@/lib/analytics';
 import { sourcePageWithCampaign } from '@/lib/early-access/campaign-source';
 import { localizedPath, type SiteLocale } from '@/lib/seo/site';
 
@@ -37,9 +38,12 @@ const COPY = {
 export function EarlyAccessForm({
   locale = 'en',
   sourcePage = 'early-access',
+  variant = 'section',
 }: {
   locale?: SiteLocale;
   sourcePage?: string;
+  /** `hero` sits beside a page's title, in the first screen; `section` is a band of its own. */
+  variant?: 'hero' | 'section';
 }) {
   const copy = COPY[locale];
   const [pending, setPending] = useState(false);
@@ -85,6 +89,7 @@ export function EarlyAccessForm({
         throw new Error('Signup was not accepted');
       }
 
+      markSignupAccepted();
       window.location.assign(localizedPath(locale, '/early-access/success'));
     } catch {
       inFlight.current = false;
@@ -96,7 +101,11 @@ export function EarlyAccessForm({
   return (
     <section
       aria-labelledby="early-access-heading"
-      className="mkt-signup-section mkt-reveal mx-auto max-w-5xl px-4 py-20 md:px-6"
+      className={
+        variant === 'hero'
+          ? 'mkt-signup-hero'
+          : 'mkt-signup-section mkt-reveal mx-auto max-w-5xl px-4 py-20 md:px-6'
+      }
       id="early-access"
     >
       <div className="axis-signup-layout" style={{ borderColor: MKT_BORDER }}>
@@ -116,7 +125,12 @@ export function EarlyAccessForm({
           </p>
         ) : null}
 
-        <form className="mt-8 space-y-5" method="POST" name="early-access" onSubmit={handleSubmit}>
+        <form
+          className={variant === 'hero' ? 'mt-4 space-y-4' : 'mt-8 space-y-5'}
+          method="POST"
+          name="early-access"
+          onSubmit={handleSubmit}
+        >
           <input name="locale" type="hidden" value={locale} />
           <input name="source_page" type="hidden" value={sourcePage} />
 

@@ -10,13 +10,14 @@ import { localizedPath } from '@/lib/seo/site';
 
 describe('localized marketing contract', () => {
   it('keeps the homepage sections and FAQ inventory identical', () => {
-    expect(TH_HOME.useCases).toHaveLength(EN_HOME.useCases.length);
-    expect(TH_HOME.limitations).toHaveLength(EN_HOME.limitations.length);
+    expect(TH_HOME.tableOfContents.map(({ id }) => id)).toEqual(
+      EN_HOME.tableOfContents.map(({ id }) => id)
+    );
     expect(TH_HOME.faq).toHaveLength(EN_HOME.faq.length);
   });
 
   it('has one typed page contract for every English and Thai route', () => {
-    expect(MARKETING_PAGE_KEYS).toHaveLength(19);
+    expect(MARKETING_PAGE_KEYS).toHaveLength(18);
 
     for (const path of MARKETING_PAGE_KEYS) {
       const { en, th } = PAGE_COPY[path];
@@ -46,7 +47,7 @@ describe('localized marketing contract', () => {
       expect(en.related?.flatMap((group) => group.links).length ?? 0).toBe(
         th.related?.flatMap((group) => group.links).length ?? 0
       );
-      expect(en.form).toBe(th.form);
+      expect(Boolean(en.emailFirst)).toBe(Boolean(th.emailFirst));
       expect(JSON.stringify(en)).not.toContain('not tracked at all');
       expect(JSON.stringify(th)).not.toContain('not tracked at all');
     }
@@ -67,15 +68,9 @@ describe('localized marketing contract', () => {
   });
 
   it('keeps interactive components aligned between locales', () => {
-    expect(PAGE_COPY['/pricing'].en.component).toEqual({ kind: 'pricing', afterSectionId: null });
-    expect(PAGE_COPY['/pricing'].th.component).toEqual({ kind: 'pricing', afterSectionId: null });
-    expect(PAGE_COPY['/wakatime-alternative'].en.component).toEqual({
-      kind: 'comparison',
-      afterSectionId: 'comparison',
-    });
-    expect(PAGE_COPY['/wakatime-alternative'].th.component).toEqual({
-      kind: 'comparison',
-      afterSectionId: 'comparison',
-    });
+    for (const locale of ['en', 'th'] as const) {
+      expect(PAGE_COPY['/pricing'][locale].component).toEqual({ kind: 'pricing' });
+      expect(PAGE_COPY['/wakatime-alternative'][locale].component).toEqual({ kind: 'comparison' });
+    }
   });
 });

@@ -81,6 +81,8 @@ export interface TimeUi {
   hover: null | TimeHover;
   /** The midnight ending has struck: the clock reads 00:00. */
   midnight: boolean;
+  /** Times the visitor has pressed play; above zero, the scene may load on any device. */
+  playRequests: number;
   sceneStatus: 'fallback' | 'idle' | 'loading' | 'ready';
 }
 
@@ -89,6 +91,7 @@ const INITIAL: TimeUi = {
   focus: 'all',
   hover: null,
   midnight: false,
+  playRequests: 0,
   sceneStatus: 'idle',
 };
 let ui: TimeUi = INITIAL;
@@ -100,6 +103,11 @@ export function setTimeUi(patch: Partial<TimeUi>) {
   if (keys.every((key) => next[key] === ui[key])) return;
   ui = next;
   for (const listener of listeners) listener();
+}
+
+/** The visitor pressed play: load the scene if needed, then start the tour. */
+export function requestPlay() {
+  setTimeUi({ playRequests: ui.playRequests + 1 });
 }
 
 export function getTimeUi(): TimeUi {

@@ -10,6 +10,7 @@ import {
   localizedPath,
   PRICING,
   PUBLIC_EVIDENCE_URL,
+  SIGNUP_PATH,
   SITE_MODIFIED,
   type SiteLocale,
 } from '@/lib/seo/site';
@@ -25,7 +26,6 @@ import {
   TH_MORE_GUIDES,
   tradeoffFor,
 } from './answer-guide-more';
-import { ProductTour } from './product-tour';
 
 const WAKATIME_DEVELOPER_URL = 'https://wakatime.com/developers';
 
@@ -95,22 +95,6 @@ const THAI_DEFAULT_TABLE: GuideTable = {
 };
 
 const EN_GUIDES: Record<string, Guide> = {
-  '/': {
-    heading: 'What should you know about AtoAxis?',
-    answer:
-      'AtoAxis tracks coding activity from editor heartbeats, with project analytics and explicit AI attribution.',
-    facts: [
-      ['Product', 'Hosted developer time tracking and coding analytics.'],
-      ['Availability', 'Early Access; checkout is not enabled.'],
-      ['History', 'Complete coding history is included on every account.'],
-      ['Privacy', 'Heartbeat payloads contain activity metadata, not source code or AI prompts.'],
-    ],
-    question: 'How can you use coding activity data?',
-    example:
-      'For example, a developer can compare time spent across two projects during the same week. Project and language breakdowns describe recorded editor activity. Review them alongside completed work and time spent planning, reviewing or helping colleagues. Those activities can matter even when they produce no editor heartbeat.',
-    recommendation:
-      'Start with one editor and check that its project and language data match your work. Use the setup guide to connect your client, then review attribution coverage before interpreting AI totals. Coding duration is a record of observed activity; it is not a measure of code quality or individual value.',
-  },
   '/wakatime-alternative': {
     heading: 'How do you choose a WakaTime alternative?',
     answer:
@@ -208,7 +192,7 @@ const EN_GUIDES: Record<string, Guide> = {
       'Choose a billing period only after checkout opens and final terms are visible. Use the monthly option when flexibility matters more than the planned annual saving. Use the annual option only when you expect to keep the service for a full year. Join Early Access for launch updates; you are not entering a paid subscription now.',
     sources: [
       {
-        href: '/early-access',
+        href: SIGNUP_PATH,
         label: 'AtoAxis Early Access status',
         note: 'current availability and signup terms',
       },
@@ -235,23 +219,26 @@ const EN_GUIDES: Record<string, Guide> = {
   '/integrations': {
     heading: 'Which developer tools connect to AtoAxis?',
     answer:
-      'AtoAxis connects through its first-party VS Code extension, WakaTime-compatible editor plugins and bundled hooks for supported AI coding agents.',
+      'Any editor with a WakaTime plugin connects today by changing two settings. Our own VS Code extension, with hooks for five AI coding agents, is coming soon.',
     facts: [
-      ['First-party editor', 'VS Code connects through the AtoAxis extension and wakaclock-cli.'],
-      ['Compatible editors', 'Existing WakaTime plugins can point at the hosted heartbeat API.'],
-      ['Bundled AI hooks', 'Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI.'],
+      [
+        'Works today',
+        'Existing WakaTime plugins point at the hosted heartbeat API, VS Code included.',
+      ],
+      ['Coming soon', 'Our own VS Code extension, with its CLI built in.'],
+      ['AI hooks', 'Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI.'],
       ['Data boundary', 'Clients send activity metadata and counts, not source-code contents.'],
     ],
     question: 'How do you choose the correct integration path?',
     example:
-      'If you use VS Code, start with the first-party extension because it exposes AtoAxis settings and sends activity through the CLI. If you use JetBrains, Neovim or Vim with an existing WakaTime plugin, keep that plugin and change its API URL and key. If you need AI attribution, install the matching agent hook and verify coverage before comparing totals.',
+      'Keep the WakaTime plugin you already use, in VS Code, JetBrains, Neovim or Vim, and change its API URL and key. If you need to know which AI agent wrote a change, wait for our extension, which sets up the hooks, and check coverage before comparing totals.',
     recommendation:
       'Connect one tool first and confirm that a known project appears in the dashboard. Add other editors only after the first heartbeat is correct. A compatible plugin controls the fields it sends, so unsupported metadata stays empty. Cursor and Copilot still need provider-specific adapters and should not be treated as attributed sources today.',
     sources: [
       {
         href: '/integrations/vscode',
         label: 'AtoAxis VS Code integration guide',
-        note: 'extension settings, commands and limitations',
+        note: 'what our own extension will do',
       },
       {
         href: WAKATIME_DEVELOPER_URL,
@@ -268,13 +255,13 @@ const EN_GUIDES: Record<string, Guide> = {
       caption: 'AtoAxis connection paths',
       columns: ['Tool', 'Connection path', 'Important limit'],
       rows: [
-        ['VS Code', 'First-party extension and CLI', 'File activity only'],
         [
-          'WakaTime-compatible editor',
+          'Any editor with a WakaTime plugin',
           'Existing plugin and API URL',
           'Plugin decides which fields arrive',
         ],
-        ['Supported AI agent', 'Bundled hook', 'Coverage depends on captured events'],
+        ['VS Code', 'Our own extension', 'Coming soon'],
+        ['Supported AI agent', 'Hook set up by our extension', 'Coming soon'],
       ],
     },
   },
@@ -284,7 +271,7 @@ const EN_GUIDES: Record<string, Guide> = {
       'The documentation explains how to connect an editor, verify the first heartbeat, understand integrations and review exactly which activity metadata reaches the service.',
     facts: [
       ['Getting started', 'Create a key, connect an editor and verify recorded activity.'],
-      ['Integrations', 'Choose the VS Code extension or a WakaTime-compatible plugin.'],
+      ['Integrations', 'Point an existing WakaTime plugin here; see what is coming soon.'],
       ['AI attribution', 'Understand supported hooks, coverage and unattributed changes.'],
       ['Privacy', 'Review heartbeat fields and the content that clients never send.'],
     ],
@@ -292,7 +279,7 @@ const EN_GUIDES: Record<string, Guide> = {
     example:
       'Start with the getting-started guide and connect one editor. Generate an API key only when Early Access provides access, then send a heartbeat and check the dashboard before adding more clients. Next, read the integration page for your editor and the privacy page for the payload boundary. Use the AI tracker guide only if you need agent attribution.',
     recommendation:
-      'Follow the setup pages in order and keep your API key out of source control. If a heartbeat does not appear, verify the server URL, key and CLI path before changing multiple settings. Use the dated public guides when you need behavior evidence. Use the WakaTime documentation when you need details about the compatibility protocol.',
+      'Follow the setup pages in order and keep your API key out of source control. If a heartbeat does not appear, verify api_url and api_key before changing anything else. Use the dated public guides when you need behavior evidence. Use the WakaTime documentation when you need details about the compatibility protocol.',
     sources: [
       {
         href: '/docs/getting-started',
@@ -330,7 +317,7 @@ const EN_GUIDES: Record<string, Guide> = {
         'Status',
         'Early Access: heartbeat ingestion and analytics run; billing and team seats do not.',
       ],
-      ['Working today', 'Heartbeat ingestion, project and language analytics, and AI attribution.'],
+      ['Working today', 'Heartbeats from any WakaTime plugin, project and language analytics.'],
       [
         'Verification',
         'Product claims can be checked against the public documentation and support channel.',
@@ -363,7 +350,7 @@ const EN_GUIDES: Record<string, Guide> = {
       columns: ['Area', 'Status', 'Where to verify'],
       rows: [
         ['Heartbeat ingestion and analytics', 'Working', 'Getting-started and privacy guides'],
-        ['AI attribution hooks', 'Working, 5 agents', 'Integrations page'],
+        ['Our VS Code extension and AI hooks', 'Coming soon', 'Integrations page'],
         ['Billing, team and organisation seats', 'In development', 'This page, "Current status"'],
       ],
     },
@@ -400,7 +387,7 @@ const EN_GUIDES: Record<string, Guide> = {
       {
         href: PUBLIC_EVIDENCE_URL,
         label: 'AtoAxis public documentation',
-        note: 'the public evidence behind every claim this page and the contact form describe',
+        note: 'the public evidence behind every claim this page describes',
       },
     ],
   },
@@ -489,73 +476,26 @@ const EN_GUIDES: Record<string, Guide> = {
       ],
     },
   },
-  '/early-access': {
-    heading: 'What actually happens when you join AtoAxis Early Access?',
-    answer:
-      'Joining the list registers your interest and adds you to launch updates. It is not a purchase: no payment method is collected and no subscription starts.',
-    facts: [
-      ['What joining does', 'Adds you to the Early Access list and launch-update emails.'],
-      ['What it does not do', 'Collect payment details or start a trial or subscription.'],
-      ['Key issuance', 'Keys are issued to people on the list, not automatically at signup.'],
-      [
-        'Planned pricing',
-        `$${PRICING.monthlyUsd}/month or $${PRICING.annualUsd}/year once checkout opens.`,
-      ],
-    ],
-    question: 'How is joining Early Access different from a normal product signup?',
-    example:
-      'For example, signing up for a live product usually creates an account you can log into immediately. Joining this list does neither: there is no dashboard access until a key is issued, and no charge occurs at any point in the process described on this page.',
-    recommendation:
-      'Join if you want to be notified when keys are issued and pricing is finalized. Read the pricing page for the current planned figures and the terms page for what "planned" and "in development" mean before assuming a specific launch date.',
-    sources: [
-      {
-        href: '/pricing',
-        label: 'AtoAxis pricing page',
-        note: 'the planned monthly and annual figures',
-      },
-      {
-        href: '/terms',
-        label: 'AtoAxis terms',
-        note: 'what joining the list does and does not commit you to',
-      },
-      {
-        href: '/join',
-        label: 'AtoAxis Early Access campaign page',
-        note: 'the same offer with the full feature list',
-      },
-      {
-        href: 'https://wakatime.com/pricing',
-        label: 'WakaTime pricing',
-        note: 'a primary source for visitors comparing Early Access against an existing service',
-      },
-    ],
-  },
   '/docs/getting-started': {
     heading: 'What do you need before your first AtoAxis heartbeat?',
     answer:
-      'Three things: an editor AtoAxis can hear from, a CLI to deliver heartbeats, and an API key that identifies your account.',
+      'Two things: an editor with a WakaTime plugin, and an API key that identifies your account.',
     facts: [
-      [
-        'Editor',
-        'VS Code 1.90+ with the first-party extension, or any WakaTime-compatible editor.',
-      ],
-      ['CLI', 'Bundled with the VS Code extension; WakaTime plugins use their own wakatime-cli.'],
+      ['Editor', 'Any editor with a WakaTime plugin, VS Code included.'],
+      ['Settings', 'api_url and api_key in ~/.wakatime.cfg.'],
       ['API key', 'Generated from the dashboard once Early Access issues your account access.'],
-      [
-        'Offline handling',
-        'Undelivered heartbeats queue in ~/.wakaclock/queue.db and resend later.',
-      ],
+      ['Coming soon', 'Our own VS Code extension.'],
     ],
     question: 'How do you confirm the first heartbeat actually arrived, rather than assume it did?',
     example:
-      'For example, run wakaclock-cli status to confirm the server is reachable and the key is accepted, then run wakaclock-cli today to read the total the server has counted. Neither command reads your local files; both ask the server for what it has actually recorded.',
+      'For example, edit and save a file, then open Overview in the dashboard. The project and language you just touched should appear there. That number comes from what the server has recorded, not from your local files.',
     recommendation:
-      'Change one setting at a time when troubleshooting: verify the server URL, then the CLI path, then the key, rather than editing all three before checking whether the first one fixed it. Read the VS Code integration guide next if you use that editor, or the integrations overview for any other WakaTime-compatible client.',
+      'Change one setting at a time when troubleshooting: verify api_url, then api_key, then restart the editor. Read the plugin’s own log if nothing arrives. The integrations overview lists what works today and what is coming soon.',
     sources: [
       {
         href: '/integrations/vscode',
         label: 'AtoAxis VS Code integration guide',
-        note: 'first-party extension settings and commands',
+        note: 'what our own extension, coming soon, will do',
       },
       {
         href: WAKATIME_DEVELOPER_URL,
@@ -565,24 +505,24 @@ const EN_GUIDES: Record<string, Guide> = {
       {
         href: PUBLIC_EVIDENCE_URL,
         label: 'AtoAxis setup documentation',
-        note: 'the documented behavior of the commands in this guide',
+        note: 'the documented behavior of the service',
       },
     ],
     table: {
-      caption: 'First-heartbeat verification commands',
-      columns: ['Command', 'What it checks', 'Reads local files?'],
+      caption: 'What to check, in order',
+      columns: ['Check', 'What you should see', 'If not'],
       rows: [
-        ['wakaclock-cli status', 'Server reachable, API key accepted', 'No'],
-        ['wakaclock-cli today', "Today's server-counted total", 'No'],
+        ['Dashboard Overview', 'Today’s total rises after a save', 'Check api_url and api_key'],
+        ['Project and language', 'They match the file you edited', 'Read the plugin log'],
       ],
     },
   },
   '/integrations/vscode': {
-    heading: 'What does the AtoAxis VS Code extension actually send?',
+    heading: 'What will the AtoAxis VS Code extension send?',
     answer:
       'File, project, branch, language and editor metadata plus save, debug and build activity and keystroke counts — routed through the bundled CLI, never file contents.',
     facts: [
-      ['Requirement', 'VS Code 1.90 or newer; the CLI ships inside the extension.'],
+      ['Status', 'Coming soon. Needs VS Code 1.90 or newer; the CLI ships inside it.'],
       ['Key storage', 'Stored in VS Code secret storage via a command, never in settings.json.'],
       ['Data sent', 'File, project, branch, language and editor metadata, plus activity counts.'],
       [
@@ -624,56 +564,10 @@ const EN_GUIDES: Record<string, Guide> = {
   },
 };
 
-const THAI_HOME_GUIDE: Guide = {
-  heading: 'เครื่องมือติดตามเวลาเขียนโค้ดช่วยคุณตอบคำถามอะไรได้บ้าง?',
-  answer:
-    'บริการนี้เปลี่ยน heartbeat จาก editor ให้เป็นภาพรวมเวลา โปรเจกต์ ภาษา branch และที่มาของการเปลี่ยนแปลงโค้ด โดยไม่ส่งเนื้อหา source code ไปยังเซิร์ฟเวอร์',
-  facts: [
-    ['ข้อมูลตั้งต้น', 'heartbeat ที่มี metadata ของไฟล์ โปรเจกต์ ภาษา editor และเวลา'],
-    ['ผลลัพธ์', 'dashboard เวลาเขียนโค้ดพร้อมตัวกรองและประวัติครบถ้วน'],
-    ['AI attribution', 'แยก AI, human และ Unattributed พร้อมรายงาน coverage'],
-    ['สถานะบริการ', 'อยู่ในช่วง Early Access และยังไม่เปิด checkout'],
-  ],
-  question: 'ควรอ่านตัวเลขใน dashboard อย่างไร?',
-  example:
-    'ตัวอย่างสมมติที่ไม่ใช่ข้อมูลลูกค้า: หากระบบบันทึกกิจกรรมได้ 5 ชั่วโมงในหนึ่งวัน ตัวเลขนั้นหมายถึงช่วงที่ heartbeat ต่อเนื่องกันตามกติกาการคำนวณ ไม่ได้หมายความว่าคุณทำงานทั้งหมดเพียง 5 ชั่วโมง เวลาประชุม อ่านเอกสาร หรือคิดแก้ปัญหาอาจไม่มี heartbeat ควรดูโปรเจกต์ ภาษา และ coverage ประกอบก่อนสรุปผล',
-  recommendation:
-    'เริ่มจากเชื่อม editor เพียงตัวเดียว แล้วตรวจว่าโปรเจกต์และภาษาตรงกับงานของคุณหรือไม่ จากนั้นจึงเพิ่ม AI hook หรือ editor อื่น ใช้ข้อมูลเพื่อมองหารูปแบบการทำงานของตัวเอง ไม่ควรใช้เวลาที่บันทึกได้หรือจำนวนบรรทัดเป็นคะแนนคุณภาพหรือเครื่องมือจัดอันดับคนในทีม',
-  sources: [
-    {
-      href: '/docs/getting-started',
-      label: 'คู่มือเริ่มต้นใช้งาน',
-      note: 'ขั้นตอนเชื่อม editor และตรวจ heartbeat แรก',
-    },
-    {
-      href: WAKATIME_DEVELOPER_URL,
-      label: 'เอกสาร WakaTime API',
-      note: 'ที่มาของรูปแบบ heartbeat ที่รองรับ',
-    },
-    {
-      href: PUBLIC_EVIDENCE_URL,
-      label: 'เอกสารสาธารณะของ AtoAxis',
-      note: 'หลักฐานการทำงานและขอบเขตข้อมูลของระบบ',
-    },
-  ],
-  table: {
-    caption: 'วิธีตีความข้อมูลกิจกรรมการเขียนโค้ด',
-    columns: ['สัญญาณ', 'ช่วยให้เข้าใจ', 'ไม่สามารถยืนยัน'],
-    rows: [
-      ['Editor heartbeat', 'กิจกรรมที่ระบบบันทึกได้', 'เวลาทำงานทั้งหมด'],
-      [
-        'Attributed changes',
-        'ที่มาของการเปลี่ยนแปลงที่มีหลักฐาน',
-        'คุณภาพโค้ดหรือเวลาที่ประหยัดได้',
-      ],
-    ],
-  },
-};
-
 /**
  * Thai guides for `/wakatime-alternative` and `/ai-coding-tracker`.
  *
- * Before this, `hasAnswerGuide` returned `path === '/'` for every Thai path, so these two
+ * Before this, only the homepage had a guide in Thai, so these two
  * pages rendered no key takeaways, sources or comparison table at all even though their
  * English counterparts had all three — the gap behind their much lower AEO/GEO scores.
  * `/th/wakatime-alternative` already carries the highest brand-keyword density on the
@@ -681,7 +575,6 @@ const THAI_HOME_GUIDE: Guide = {
  * ("your existing system") rather than repeating "WakaTime".
  */
 const TH_GUIDES: Record<string, Guide> = {
-  '/': THAI_HOME_GUIDE,
   '/developer-analytics': {
     heading: 'ข้อมูล Developer analytics ช่วยตอบอะไรได้บ้าง?',
     answer:
@@ -783,7 +676,7 @@ const TH_GUIDES: Record<string, Guide> = {
       'รอเงื่อนไขสุดท้ายก่อนเลือกแผน หากต้องการความยืดหยุ่นให้พิจารณารายเดือน ส่วนรายปีเหมาะเมื่อคาดว่าจะใช้งานครบปี การเข้าร่วม Early Access เป็นการรับข่าว ไม่ใช่การสมัครแผนชำระเงิน',
     sources: [
       {
-        href: '/early-access',
+        href: SIGNUP_PATH,
         label: 'สถานะ Early Access',
         note: 'เงื่อนไขการลงชื่อและสถานะ checkout',
       },
@@ -801,23 +694,23 @@ const TH_GUIDES: Record<string, Guide> = {
   '/integrations': {
     heading: 'เครื่องมือใดเชื่อมกับ AtoAxis ได้?',
     answer:
-      'เชื่อมผ่าน extension ของ AtoAxis สำหรับ VS Code, plugin ที่รองรับ WakaTime API หรือ hook ของ AI agent ที่รองรับ โดยแต่ละวิธีส่งข้อมูลและมีข้อจำกัดต่างกัน',
+      'ทุก editor ที่มี WakaTime plugin เชื่อมได้ตอนนี้ด้วยการแก้สองค่า ส่วน VS Code extension ของเราเองที่มี hook ของ AI agent 5 ตัวจะเปิดเร็ว ๆ นี้',
     facts: [
-      ['VS Code', 'ใช้ extension ของ AtoAxis ร่วมกับ wakaclock-cli'],
-      ['Editor อื่น', 'ใช้ WakaTime-compatible plugin และตั้งค่า API URL กับ key'],
-      ['AI agent', 'ใช้ hook ที่รองรับเพื่อเก็บ attribution และตรวจ coverage'],
+      ['ใช้ได้ตอนนี้', 'WakaTime plugin เดิมของทุก editor รวมถึง VS Code แก้ API URL กับ key'],
+      ['เร็ว ๆ นี้', 'VS Code extension ของเราเอง มี CLI มาในตัว'],
+      ['AI agent', 'hook ที่บันทึกว่า agent ตัวไหนเป็นผู้แก้โค้ด มากับ extension'],
       ['ขอบเขตข้อมูล', 'ส่ง metadata และจำนวนกิจกรรม ไม่ส่งเนื้อหา source code'],
     ],
     question: 'ควรเลือกวิธีเชื่อมต่อแบบใด?',
     example:
-      'ถ้าใช้ VS Code ให้เริ่มจาก extension ที่ทีมดูแลเอง ถ้าใช้ JetBrains, Neovim หรือ Vim ที่มี WakaTime plugin อยู่แล้ว ให้เปลี่ยน API URL และ key ใน plugin เดิม หากต้องการแยกงานของ AI ให้ติดตั้ง hook ของ agent ที่รองรับ แล้วตรวจ coverage ก่อนเปรียบเทียบยอดกับกิจกรรมของคน',
+      'ใช้ WakaTime plugin เดิมของ VS Code, JetBrains, Neovim หรือ Vim แล้วเปลี่ยน API URL และ key หากต้องการรู้ว่า AI agent ตัวไหนเป็นผู้แก้โค้ด ให้รอ extension ของเรา ซึ่งจะติดตั้ง hook ให้ แล้วดูความครอบคลุมของข้อมูลก่อนเปรียบเทียบกับงานของคน',
     recommendation:
       'เริ่มทีละเครื่องมือและตรวจว่าโปรเจกต์ที่รู้จักปรากฏใน dashboard ก่อนเพิ่ม client อื่น Plugin แต่ละตัวเลือก field ที่ส่งเอง จึงอาจไม่มี metadata บางชนิด Cursor และ Copilot ยังต้องการ adapter เฉพาะ และไม่ควรนับเป็นแหล่ง attribution ที่รองรับแล้ว',
     sources: [
       {
         href: '/integrations/vscode',
         label: 'คู่มือ VS Code ของ AtoAxis',
-        note: 'การตั้งค่าและข้อจำกัดของ extension',
+        note: 'extension ของเราเองจะทำอะไรได้บ้าง',
       },
       {
         href: WAKATIME_DEVELOPER_URL,
@@ -834,9 +727,13 @@ const TH_GUIDES: Record<string, Guide> = {
       caption: 'เส้นทางการเชื่อมต่อกับ AtoAxis',
       columns: ['เครื่องมือ', 'วิธีเชื่อม', 'ข้อจำกัดสำคัญ'],
       rows: [
-        ['VS Code', 'Extension และ CLI ของ AtoAxis', 'บันทึกกิจกรรมไฟล์'],
-        ['Editor ที่รองรับ WakaTime', 'Plugin เดิมและ API URL', 'Field ขึ้นอยู่กับ plugin'],
-        ['AI agent ที่รองรับ', 'Hook ของ agent', 'Coverage ขึ้นอยู่กับ event ที่เก็บได้'],
+        [
+          'Editor ที่มี WakaTime plugin',
+          'Plugin เดิมและ API URL',
+          'ข้อมูลที่ได้ขึ้นอยู่กับ plugin',
+        ],
+        ['VS Code', 'Extension ของเราเอง', 'เร็ว ๆ นี้'],
+        ['AI agent ที่รองรับ', 'Hook ที่ extension ติดตั้งให้', 'เร็ว ๆ นี้'],
       ],
     },
   },
@@ -846,7 +743,7 @@ const TH_GUIDES: Record<string, Guide> = {
       'เอกสารอธิบายการเชื่อม editor การตรวจ heartbeat แรก วิธีอ่าน AI attribution และขอบเขตข้อมูลที่ส่งไปยังบริการ',
     facts: [
       ['เริ่มต้น', 'สร้าง API key เมื่อได้รับสิทธิ์ เชื่อม editor และตรวจ activity'],
-      ['การเชื่อมต่อ', 'เลือก extension ของ VS Code หรือ plugin ที่รองรับ WakaTime'],
+      ['การเชื่อมต่อ', 'ใช้ WakaTime plugin เดิม และดูว่าอะไรจะเปิดเร็ว ๆ นี้'],
       ['การวัด', 'อ่านวิธีคำนวณเวลาและ coverage ก่อนตีความยอดรวม'],
       ['ความเป็นส่วนตัว', 'ตรวจ field ของ heartbeat และข้อมูลที่ client ไม่ส่ง'],
     ],
@@ -854,7 +751,7 @@ const TH_GUIDES: Record<string, Guide> = {
     example:
       'เริ่มจากคู่มือเริ่มต้นใช้งานและเชื่อม editor เพียงตัวเดียว เมื่อได้รับสิทธิ์ Early Access ให้สร้าง API key แล้วตรวจ heartbeat ใน dashboard ก่อนเพิ่ม client จากนั้นอ่านคู่มือ integration สำหรับ editor ของคุณ และอ่านหน้า privacy เพื่อดูขอบเขตข้อมูล หากต้องการ AI attribution ค่อยอ่านคู่มือ coverage ต่อ',
     recommendation:
-      'ทำตามขั้นตอนทีละหน้าและเก็บ API key ออกจาก source control หาก heartbeat ไม่ปรากฏ ให้ตรวจ server URL, key และ CLI path ก่อนเปลี่ยนหลายค่าในครั้งเดียว ใช้เอกสาร WakaTime API เมื่อจำเป็นต้องตรวจรูปแบบ protocol ของ plugin ที่รองรับ',
+      'ทำตามขั้นตอนทีละหน้าและเก็บ API key ออกจาก source control หาก heartbeat ไม่ปรากฏ ให้ตรวจ api_url และ api_key ก่อนเปลี่ยนค่าอื่น ใช้เอกสาร WakaTime API เมื่อจำเป็นต้องตรวจรูปแบบ protocol ของ plugin ที่รองรับ',
     sources: [
       {
         href: '/docs/getting-started',
@@ -934,10 +831,6 @@ function sourcesFor(guide: Guide, path: string, locale: SiteLocale): GuideSource
   });
 }
 
-export function hasAnswerGuide(path: string, locale: SiteLocale): boolean {
-  return Boolean(guideFor(path, locale));
-}
-
 export function AnswerGuide({ locale = 'en', path }: { locale?: SiteLocale; path: string }) {
   const guide = guideFor(path, locale);
   if (!guide) return null;
@@ -956,9 +849,8 @@ export function AnswerGuide({ locale = 'en', path }: { locale?: SiteLocale; path
         {guide.heading}
       </h2>
       <p className="mt-4 text-lg">{guide.answer}</p>
-      <ProductTour locale={locale} />
       <h3 className="mt-8 text-lg font-semibold">
-        {locale === 'th' ? 'สรุปสาระสำคัญ (Key takeaways)' : 'Key takeaways'}
+        {locale === 'th' ? 'สรุปสาระสำคัญ' : 'Key takeaways'}
       </h3>
       <dl className="mt-4 divide-y divide-current/15">
         {guide.facts.map(([term, definition]) => (
@@ -1017,14 +909,16 @@ export function AnswerGuide({ locale = 'en', path }: { locale?: SiteLocale; path
           <p className="mt-3 leading-relaxed">{tradeoff}</p>
         </>
       ) : null}
-      <figure className="mt-8 border-l-2 pl-4">
-        <blockquote cite={localizedPath(locale, '/about')}>
-          <p className="text-lg leading-relaxed">“{FOUNDER_QUOTE[locale]}”</p>
-        </blockquote>
-        <figcaption className="mt-2 text-sm opacity-75">
-          — {FOUNDER.name}, {locale === 'th' ? FOUNDER.thJobTitle : FOUNDER.jobTitle}, AtoAxis
-        </figcaption>
-      </figure>
+      {path === '/about' ? (
+        <figure className="mt-8 border-l-2 pl-4">
+          <blockquote cite={localizedPath(locale, '/about')}>
+            <p className="text-lg leading-relaxed">“{FOUNDER_QUOTE[locale]}”</p>
+          </blockquote>
+          <figcaption className="mt-2 text-sm opacity-75">
+            — {FOUNDER.name}, {locale === 'th' ? FOUNDER.thJobTitle : FOUNDER.jobTitle}, AtoAxis
+          </figcaption>
+        </figure>
+      ) : null}
       <h3 className="mt-8 text-lg font-semibold">
         {locale === 'th' ? 'แหล่งอ้างอิงและการตรวจทาน' : 'Sources and review'}
       </h3>

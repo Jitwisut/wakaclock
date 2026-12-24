@@ -5,9 +5,11 @@ import * as React from 'react';
 import { useReducedMotion } from 'motion/react';
 import dynamic from 'next/dynamic';
 
+import { AUTH_COPY } from '@/components/auth/auth-copy';
 import type { AuthMode } from '@/components/auth/auth-form';
 import { TimeCoreDial } from '@/components/wakaclock/time-core/time-core-dial';
 import { supportsWebGL } from '@/components/wakaclock/time-core/webgl';
+import type { SiteLocale } from '@/lib/seo/site';
 import { buildTimeCore } from '@/lib/wakaclock/time-core';
 import type { DurationBlock } from '@/lib/wakaclock/types';
 
@@ -52,25 +54,24 @@ export const SAMPLE_DAY = buildTimeCore({
   total: SAMPLE_SESSIONS.length,
 });
 
-const FACTS = [
-  ['Never collected', 'File contents, prompts, AI responses'],
-  ['Always kept', 'Your complete history, in the base plan'],
-  ['Counted apart', 'AI lines, human keystrokes, unattributed'],
-] as const;
-
 const NO_ARC = () => {};
 
-export function CinemaAuthStage({ mode }: { mode: AuthMode }) {
+export function CinemaAuthStage({ locale = 'en', mode }: { locale?: SiteLocale; mode: AuthMode }) {
+  const copy = AUTH_COPY[locale];
   const [webgl, setWebgl] = React.useState(false);
   const reducedMotion = Boolean(useReducedMotion());
   const overlay = React.useRef<HTMLDivElement>(null);
 
-  React.useEffect(() => setWebgl(supportsWebGL()), []);
+  // Below lg this panel is not shown, so a phone must not download the scene for it.
+  React.useEffect(
+    () => setWebgl(window.matchMedia('(min-width: 1024px)').matches && supportsWebGL()),
+    []
+  );
 
   return (
     <aside
       aria-labelledby="auth-panel-heading"
-      className="relative isolate hidden min-h-screen flex-col justify-between overflow-hidden bg-(--stage) px-12 py-12 text-(--stage-foreground) lg:flex"
+      className="relative isolate hidden h-screen min-h-160 flex-col justify-between overflow-hidden bg-(--stage) px-12 py-12 text-(--stage-foreground) lg:flex"
       data-slot="cinema-auth-stage"
     >
       <div className="relative z-10 flex items-baseline justify-between gap-6">
@@ -81,14 +82,16 @@ export function CinemaAuthStage({ mode }: { mode: AuthMode }) {
           >
             AtoAxis
           </p>
-          <p className="cinema-label mt-1.5 text-(--stage-muted)!">Developer time tracking</p>
+          <p className="cinema-label mt-1.5 text-(--stage-muted)!">{copy.tagline}</p>
         </div>
-        <p className="cinema-label text-(--stage-muted)!">
-          {mode === 'register' ? 'Scene 00 · First day' : 'Scene 00 · Welcome back'}
-        </p>
+        <p className="cinema-label text-(--stage-muted)!">{copy[mode].scene}</p>
       </div>
 
-      <div aria-hidden className="absolute inset-0 top-24 bottom-48">
+      {/*
+        The dial takes the room left between the two text blocks. It used to be placed by
+        fixed offsets, and on a shorter window its "12" ran into the headline.
+      */}
+      <div aria-hidden className="relative my-6 min-h-0 flex-1">
         {webgl ? (
           <>
             <TimeCoreScene
@@ -111,13 +114,12 @@ export function CinemaAuthStage({ mode }: { mode: AuthMode }) {
 
       <div className="relative z-10">
         <p className="font-display max-w-md text-[length:clamp(2rem,3vw,3rem)] leading-[1.02] font-medium tracking-[-0.04em] text-balance">
-          Every hour, <span className="cinema-serif text-(--primary-400)">accounted for.</span>
+          {copy.promise[0]}{' '}
+          <span className="cinema-serif text-(--primary-400)">{copy.promise[1]}</span>
         </p>
-        <p className="cinema-label mt-3 text-(--stage-muted)!">
-          Illustrative sample day · not your data
-        </p>
+        <p className="cinema-label mt-3 text-(--stage-muted)!">{copy.sample}</p>
         <dl className="mt-8 grid grid-cols-3 gap-6 border-t border-(--stage-line) pt-6 text-sm">
-          {FACTS.map(([term, description]) => (
+          {copy.facts.map(([term, description]) => (
             <div key={term}>
               <dt className="cinema-label text-(--stage-muted)!">{term}</dt>
               <dd className="mt-2 leading-snug">{description}</dd>

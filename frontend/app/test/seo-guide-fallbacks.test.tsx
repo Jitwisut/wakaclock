@@ -8,26 +8,26 @@ import { productTourSchema } from '@/components/marketing/product-tour';
 import { founderSchema, webPageSchema } from '@/lib/seo/schema';
 import { absoluteUrl, FOUNDER } from '@/lib/seo/site';
 
-// Every marketing page has a guide and a trade-off today; these mocks keep the fallbacks
-// honest for a page added later without one.
-vi.mock('@/components/marketing/answer-guide', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/components/marketing/answer-guide')>()),
-  hasAnswerGuide: () => false,
-}));
+// Every marketing page has a trade-off today; this mock keeps the fallback honest for a
+// page added later without one.
 vi.mock('@/components/marketing/answer-guide-more', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/marketing/answer-guide-more')>()),
   tradeoffFor: () => undefined,
 }));
 
-it('renders a page without a guide and leaves the tour out of its graph', () => {
-  const { container } = render(<LocalizedMarketingPage locale="en" path="/pricing" />);
-  expect(container.querySelector('a[href="#answer-guide"]')).toBeNull();
-  const graph = container.querySelector('script[type="application/ld+json"]')?.textContent ?? '';
-  expect(graph).not.toContain('VideoObject');
+it('puts the tour, and its video data, on one page only', () => {
+  const graph = (path: '/developer-analytics' | '/pricing') => {
+    const { container, unmount } = render(<LocalizedMarketingPage locale="en" path={path} />);
+    const text = container.querySelector('script[type="application/ld+json"]')?.textContent ?? '';
+    unmount();
+    return text;
+  };
+  expect(graph('/pricing')).not.toContain('VideoObject');
+  expect(graph('/developer-analytics')).toContain('VideoObject');
 });
 
 it('omits the trade-off block when a page has none', () => {
-  const { container } = render(<AnswerGuide locale="en" path="/" />);
+  const { container } = render(<AnswerGuide locale="en" path="/pricing" />);
   expect(container.querySelector('#answer-guide')).not.toBeNull();
   expect(container.textContent).not.toContain('Trade-offs to weigh');
 });

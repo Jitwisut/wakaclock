@@ -11,14 +11,14 @@ const COPY = {
   en: {
     title: `${SITE_NAME} product tour`,
     caption:
-      'A 30-second tour recorded from this website: the time-ring overview, the Human + AI split, the AI coding tracker and planned pricing.',
+      'A 30-second tour recorded from this website on 10 October 2026, before the current homepage: the time-ring overview, the Human + AI split, the AI coding tracker and planned pricing.',
     description:
       'A 30-second recording of the AtoAxis website showing coding time by project, the WakaTime-compatible setup, separate Human and AI attribution with coverage, and planned Early Access pricing.',
   },
   th: {
     title: `วิดีโอแนะนำ ${SITE_NAME}`,
     caption:
-      'วิดีโอ 30 วินาทีที่บันทึกจากเว็บไซต์นี้ (คำบรรยายภาษาอังกฤษ): ภาพรวมวงแหวนเวลา การแยกงานคนกับ AI หน้า AI coding tracker และราคาที่วางแผนไว้',
+      'วิดีโอ 30 วินาทีที่บันทึกจากเว็บไซต์นี้เมื่อ 10 ตุลาคม 2026 ก่อนหน้าแรกแบบปัจจุบัน (คำบรรยายภาษาอังกฤษ): ภาพรวมวงแหวนเวลา การแยกงานคนกับ AI หน้า AI coding tracker และราคาที่วางแผนไว้',
     description:
       'วิดีโอ 30 วินาทีจากเว็บไซต์ AtoAxis แสดงเวลาเขียนโค้ดแยกตามโปรเจกต์ การตั้งค่าที่รองรับ WakaTime การแยก attribution ของคนกับ AI พร้อม coverage และราคาช่วง Early Access',
   },

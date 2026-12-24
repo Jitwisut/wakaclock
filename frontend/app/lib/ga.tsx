@@ -4,9 +4,8 @@ import { useEffect, useState } from 'react';
 
 import { usePathname } from 'next/navigation';
 
-import type { SiteLocale } from './seo/site';
-
-const CONSENT_STORAGE_KEY = 'atoaxis-analytics-consent';
+import { CONSENT_STORAGE_KEY, loadAnalytics, measurementId, trackEvent } from './analytics';
+import { SIGNUP_PATH, type SiteLocale } from './seo/site';
 
 const COPY = {
   en: {
@@ -25,10 +24,22 @@ const COPY = {
 
 type ConsentState = 'denied' | 'granted' | 'unknown';
 
+const withoutLocale = (path: string) => path.replace(/^\/th(?=\/|$)/, '') || '/';
+
+/** Whether a click on this link takes the visitor to the signup page from another page. */
+export function isSignupLink(href: string, current: string): boolean {
+  const url = new URL(href, window.location.origin);
+  return (
+    url.origin === window.location.origin &&
+    withoutLocale(url.pathname) === SIGNUP_PATH &&
+    withoutLocale(current) !== SIGNUP_PATH
+  );
+}
+
 export default function GoogleAnalyticsInit({ locale = 'en' }: { locale?: SiteLocale }) {
   const pathname = usePathname();
   const [consent, setConsent] = useState<ConsentState>('unknown');
-  const measurementId = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID;
+  const enabled = Boolean(measurementId());
 
   useEffect(() => {
     const stored = window.localStorage.getItem(CONSENT_STORAGE_KEY);
@@ -39,20 +50,29 @@ export default function GoogleAnalyticsInit({ locale = 'en' }: { locale?: SiteLo
   }, []);
 
   useEffect(() => {
-    if (!measurementId || consent !== 'granted') {
+    if (!enabled || consent !== 'granted') {
       return;
     }
 
-    void import('react-ga4').then(({ default: reactGa }) => {
-      if (!reactGa.isInitialized) {
-        reactGa.initialize(measurementId);
+    loadAnalytics()
+      .then((reactGa) => reactGa?.send({ hitType: 'pageview', page: pathname }))
+      .catch(() => undefined);
+  }, [consent, enabled, pathname]);
+
+  // One listener for every join button on the site, so a new button is counted on its own.
+  useEffect(() => {
+    if (!enabled || consent !== 'granted') return;
+    const onClick = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href]');
+      if (link && isSignupLink(link.href, pathname)) {
+        void trackEvent('signup_click', { from_page: pathname });
       }
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, [consent, enabled, pathname]);
 
-      return reactGa.send({ hitType: 'pageview', page: pathname });
-    });
-  }, [consent, measurementId, pathname]);
-
-  if (!measurementId || consent !== 'unknown') {
+  if (!enabled || consent !== 'unknown') {
     return null;
   }
 

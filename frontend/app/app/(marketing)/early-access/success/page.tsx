@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   ...createMarketingMetadata({
     title: 'Early Access Request Received',
     description: 'Your AtoAxis Early Access request was received.',
-    path: '/early-access',
+    path: '/early-access/success',
   }),
   robots: { index: false, follow: false },
 };

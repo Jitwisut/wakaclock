@@ -1,15 +1,15 @@
 import { Fragment } from 'react';
 
-import { localizedPath, type SiteLocale } from '@/lib/seo/site';
+import { localizedPath, SIGNUP_PATH, type SiteLocale } from '@/lib/seo/site';
 
 import { COMPATIBLE_EDITORS } from '../editor-wall.data';
 
 import { AttributionFocus } from './attribution-focus';
 import { CountUp } from './count-up';
+import { PlayButton } from './play-button';
 import { Scramble } from './scramble';
 import { SmoothScroll } from './smooth-scroll';
 import { TIME_COPY } from './time-copy';
-import { TimeIntro } from './time-intro';
 import { TimeStage } from './time-stage';
 import { TimeStill } from './time-still';
 
@@ -87,12 +87,11 @@ function EditorMarquee({ editors, label }: { editors: readonly string[]; label: 
  */
 export function TimeExperience({ locale }: { locale: SiteLocale }) {
   const copy = TIME_COPY[locale];
-  const earlyAccess = localizedPath(locale, '/early-access');
+  const earlyAccess = localizedPath(locale, SIGNUP_PATH);
 
   return (
     // The site-wide reveal animations stay out: this experience choreographs its own.
     <div className="tx-root" data-motion-owner="experience" id={TIME_ROOT_ID}>
-      <TimeIntro copy={copy.loader} rootId={TIME_ROOT_ID} />
       <SmoothScroll />
       <TimeStage copy={copy} rootId={TIME_ROOT_ID}>
         <TimeStill />
@@ -130,15 +129,11 @@ export function TimeExperience({ locale }: { locale: SiteLocale }) {
                 {copy.hero.primary}
                 <span aria-hidden="true">↗</span>
               </a>
-              <a
-                className="tx-btn tx-btn--ghost"
-                href={localizedPath(locale, '/wakatime-alternative')}
-              >
-                {copy.hero.secondary}
-              </a>
+              <PlayButton labels={copy.hero.play} />
             </div>
             <p className="tx-note" data-reveal>
-              {copy.hero.note}
+              {copy.hero.note}{' '}
+              <a href={localizedPath(locale, '/wakatime-alternative')}>{copy.hero.secondary}</a>
             </p>
             <ul aria-label={copy.hero.highlightsLabel} className="tx-chips" data-reveal>
               {copy.hero.highlights.map((item) => (
@@ -270,7 +265,6 @@ export function TimeExperience({ locale }: { locale: SiteLocale }) {
           aria-labelledby="tx-product-title"
           className="tx-chapter tx-chapter--track"
           data-chapter="4"
-          data-pin
           id="tx-c4"
         >
           <span aria-hidden="true" className="tx-anchor" id="features" />
@@ -283,40 +277,19 @@ export function TimeExperience({ locale }: { locale: SiteLocale }) {
               <p className="tx-lead" data-reveal>
                 {copy.product.body}
               </p>
-              <h2 className="tx-track-title" data-reveal>
-                {copy.product.featuresHeading}
-              </h2>
-              <p className="tx-track-intro" data-reveal>
-                {copy.product.featuresIntro}
-              </p>
             </div>
             <ol className="tx-track">
-              {[
-                ...copy.product.views.map((view) => ({
-                  tag: view.tab,
-                  title: view.title,
-                  body: view.body,
-                  notes: view.notes,
-                })),
-                ...copy.product.features.map((feature) => ({
-                  tag: '',
-                  title: feature.title,
-                  body: feature.description,
-                  notes: [] as readonly string[],
-                })),
-              ].map((card, index) => (
-                <li className="tx-track-card" key={card.title}>
+              {copy.product.views.map((view, index) => (
+                <li className="tx-track-card" key={view.title}>
                   <span aria-hidden="true" className="tx-track-index">
                     {String(index + 1).padStart(2, '0')}
                   </span>
-                  {card.tag ? (
-                    <span className="tx-card-tag">
-                      <Scramble text={card.tag} />
-                    </span>
-                  ) : null}
-                  <h3 className="tx-h3">{card.title}</h3>
-                  <p className="tx-body">{card.body}</p>
-                  <Facts items={card.notes} />
+                  <span className="tx-card-tag">
+                    <Scramble text={view.tab} />
+                  </span>
+                  <h3 className="tx-h3">{view.title}</h3>
+                  <p className="tx-body">{view.body}</p>
+                  <Facts items={view.notes} />
                 </li>
               ))}
             </ol>

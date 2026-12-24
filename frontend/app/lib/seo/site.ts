@@ -91,6 +91,14 @@ export function localizedPath(locale: SiteLocale, path: string): string {
   return normalized ? `/th${normalized}` : '/th';
 }
 
+/**
+ * Where every "join" button on the site goes: one page, with the form at the top.
+ *
+ * Kept in one place so the whole site can switch at once. If the owner opens the trial to
+ * everyone, point this at `/register` (and update the copy that says "waiting list").
+ */
+export const SIGNUP_PATH = '/join';
+
 export function absoluteUrl(path: string): string {
   return new URL(path, `${SITE_URL}/`).toString();
 }
@@ -123,6 +131,19 @@ export const PRICING = {
   annualUsd: 99,
   currency: 'USD',
   status: 'planned',
+} as const;
+
+/**
+ * WakaTime's public offer, in one place so every page quotes the same figures and date.
+ * WakaTime changes often: re-check https://wakatime.com/pricing before editing, and move
+ * `checked` and `nextReview` together.
+ */
+export const WAKATIME = {
+  basicMonthlyUsd: 9,
+  checked: { en: 'December 2026', th: 'ธันวาคม 2026' },
+  nextReview: { en: 'January 2027', th: 'มกราคม 2027' },
+  premiumAnnualUsd: 153.96,
+  premiumMonthlyUsd: 14,
 } as const;
 
 /** Shared availability wording used by page copy and machine-readable discovery files. */
@@ -194,7 +215,6 @@ export const EN_PUBLIC_ROUTES = [
   '/about',
   '/contact',
   '/terms',
-  '/early-access',
   '/join',
 ] as const;
 
@@ -215,63 +235,60 @@ export interface PublicRouteDefinition {
  * entry when you change that page's words, not when you touch its component.
  */
 const AUDIT_REVIEW_DATE = '2026-09-11';
-/** Round 3 of the SEOScore audit response — see docs/seoscore-audit-2026-09-12-round-3.md. */
-const AUDIT_REVIEW_DATE_ROUND_3 = '2026-09-12';
 const NEW_GUIDES_DATE = '2026-09-20';
-const ATTRIBUTION_UPDATE_DATE = '2026-09-21';
 const THAI_SEO_UPDATE_DATE = '2026-09-23';
 const MIGRATION_GUIDE_DATE = '2026-09-28';
 /** Search-keyword pass: home subtitle, AI tracker/cost, WakaTime and VS Code headings and FAQs. */
 const SEARCH_KEYWORDS_DATE = '2026-10-22';
 /** Answer-first opening paragraphs rewritten on the pages whose lead was a single line. */
 const ANSWER_LEADS_DATE = '2026-11-12';
+/** Signup path, setup order, WakaTime facts and a shorter homepage, after the site review. */
+const SITE_REVIEW_DATE = '2026-12-24';
 const ROUTE_CONTENT_DATES: Readonly<Record<string, string>> = {
-  '/': SEARCH_KEYWORDS_DATE,
+  '/': SITE_REVIEW_DATE,
   '/teams': AUDIT_REVIEW_DATE,
-  '/developer-analytics': AUDIT_REVIEW_DATE,
+  '/developer-analytics': SITE_REVIEW_DATE,
   '/ai-coding-tracker': SEARCH_KEYWORDS_DATE,
-  '/wakatime-alternative': SEARCH_KEYWORDS_DATE,
+  '/wakatime-alternative': SITE_REVIEW_DATE,
   '/pricing': AUDIT_REVIEW_DATE,
-  '/integrations': AUDIT_REVIEW_DATE,
-  '/docs': AUDIT_REVIEW_DATE,
+  '/integrations': SITE_REVIEW_DATE,
+  '/docs': SITE_REVIEW_DATE,
   '/ai-cost-tracking': SEARCH_KEYWORDS_DATE,
   '/docs/how-coding-time-is-calculated': NEW_GUIDES_DATE,
   '/docs/ai-attribution-and-coverage': NEW_GUIDES_DATE,
   '/docs/ai-cost-methodology': NEW_GUIDES_DATE,
-  '/about': ATTRIBUTION_UPDATE_DATE,
-  '/contact': ANSWER_LEADS_DATE,
+  '/about': SITE_REVIEW_DATE,
+  '/contact': SITE_REVIEW_DATE,
   '/terms': ANSWER_LEADS_DATE,
   '/privacy': ANSWER_LEADS_DATE,
-  '/early-access': ANSWER_LEADS_DATE,
-  '/docs/getting-started': ANSWER_LEADS_DATE,
-  '/docs/migrate-from-wakatime': MIGRATION_GUIDE_DATE,
-  '/integrations/vscode': ANSWER_LEADS_DATE,
-  '/join': AUDIT_REVIEW_DATE_ROUND_3,
+  '/docs/getting-started': SITE_REVIEW_DATE,
+  '/docs/migrate-from-wakatime': SITE_REVIEW_DATE,
+  '/integrations/vscode': SITE_REVIEW_DATE,
+  '/join': SITE_REVIEW_DATE,
 };
 /** Thai route-specific content dates, including guides authored in both languages. */
 const TH_ROUTE_CONTENT_DATES: Readonly<Record<string, string>> = {
-  '/': SEARCH_KEYWORDS_DATE,
-  '/about': ATTRIBUTION_UPDATE_DATE,
-  '/wakatime-alternative': SEARCH_KEYWORDS_DATE,
+  '/': SITE_REVIEW_DATE,
+  '/about': SITE_REVIEW_DATE,
+  '/wakatime-alternative': SITE_REVIEW_DATE,
   '/ai-coding-tracker': SEARCH_KEYWORDS_DATE,
   '/ai-cost-tracking': SEARCH_KEYWORDS_DATE,
-  '/integrations/vscode': ANSWER_LEADS_DATE,
-  '/developer-analytics': THAI_SEO_UPDATE_DATE,
+  '/integrations/vscode': SITE_REVIEW_DATE,
+  '/developer-analytics': SITE_REVIEW_DATE,
   '/teams': THAI_SEO_UPDATE_DATE,
   '/pricing': ANSWER_LEADS_DATE,
-  '/integrations': THAI_SEO_UPDATE_DATE,
-  '/docs': ANSWER_LEADS_DATE,
-  '/docs/getting-started': ANSWER_LEADS_DATE,
-  '/contact': ANSWER_LEADS_DATE,
+  '/integrations': SITE_REVIEW_DATE,
+  '/docs': SITE_REVIEW_DATE,
+  '/docs/getting-started': SITE_REVIEW_DATE,
+  '/contact': SITE_REVIEW_DATE,
   '/terms': ANSWER_LEADS_DATE,
-  '/early-access': ANSWER_LEADS_DATE,
   '/docs/how-coding-time-is-calculated': NEW_GUIDES_DATE,
   '/docs/ai-attribution-and-coverage': NEW_GUIDES_DATE,
   '/docs/ai-cost-methodology': NEW_GUIDES_DATE,
-  '/docs/migrate-from-wakatime': MIGRATION_GUIDE_DATE,
+  '/docs/migrate-from-wakatime': SITE_REVIEW_DATE,
   '/privacy': ANSWER_LEADS_DATE,
   // The FAQ on the Thai campaign page was punctuated as questions on this date.
-  '/join': ANSWER_LEADS_DATE,
+  '/join': SITE_REVIEW_DATE,
 };
 
 /**
@@ -308,7 +325,6 @@ const ROUTE_PUBLISHED_DATES: Readonly<Record<string, string>> = {
   '/about': AUDIT_EXPANSION_DATE,
   '/contact': AUDIT_EXPANSION_DATE,
   '/terms': AUDIT_EXPANSION_DATE,
-  '/early-access': AUDIT_EXPANSION_DATE,
   '/join': AUDIT_EXPANSION_DATE,
 };
 /** Thai pages launched together on one day; the guides added later shipped in both languages. */

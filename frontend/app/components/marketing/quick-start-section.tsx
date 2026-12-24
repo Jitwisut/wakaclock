@@ -8,53 +8,54 @@ import { localizedPath, type SiteLocale } from '@/lib/seo/site';
  *
  * Kept on the homepage rather than only in /docs because the most common reason a
  * developer does not adopt a tracker is not disagreeing with it — it is not knowing how
- * much setup it costs. Every command shown here is the real one, quoted from
- * `wakaclock-cli` and the VS Code extension, so the page and the docs cannot drift.
+ * much setup it costs. The first step is the one that works for everybody today: editing the
+ * settings file of a WakaTime plugin. Our own VS Code extension is mentioned only as coming
+ * soon, until it is really in the Marketplace.
  */
 const COPY = {
   en: {
-    heading: 'Three steps to your first heartbeat',
+    heading: 'Start in three steps',
     subtitle: 'Roughly five minutes. Nothing to deploy and nothing to configure on a server.',
     cta: 'Read the full setup guide',
-    note: 'API keys are issued to Early Access members. Join the list and we will email yours.',
+    note: 'We email API keys to people on the Early Access list. Our own VS Code extension is coming soon.',
     steps: [
       {
-        title: 'Generate an API key',
-        body: 'Open Settings in the dashboard and choose Generate key. One key covers every editor and AI hook on the account.',
-        command: 'wakaclock-cli config set-key YOUR_API_KEY',
-      },
-      {
-        title: 'Point your editor at it',
-        body: 'Already use a WakaTime plugin? Change one line in ~/.wakatime.cfg and it reports to AtoAxis today. The AtoAxis VS Code extension is coming to the Marketplace as a Preview, and Early Access members get it first.',
+        title: 'Point your WakaTime plugin at AtoAxis',
+        body: 'Open ~/.wakatime.cfg, the settings file every WakaTime plugin reads, VS Code included. Set the server address under [settings].',
         command: 'api_url = https://api.atoaxis.com/api/v1',
       },
       {
-        title: 'Watch it count',
-        body: 'Edit a file. The status bar shows today’s total within seconds, and the dashboard Overview shows the same number the server counted.',
-        command: 'wakaclock-cli today',
+        title: 'Add your API key',
+        body: 'In the dashboard, open Settings and choose Generate key. Put it on the next line of the same file. One key covers every editor you use.',
+        command: 'api_key = YOUR_API_KEY',
+      },
+      {
+        title: 'Edit a file and check',
+        body: 'Save any file, then open Overview in the dashboard. Today’s total appears once the first activity arrives.',
+        command: 'Dashboard → Overview',
       },
     ],
   },
   th: {
-    heading: 'สามขั้นตอนสู่ heartbeat แรกของคุณ',
+    heading: 'เริ่มใช้งานในสามขั้นตอน',
     subtitle: 'ใช้เวลาราวห้านาที ไม่ต้อง deploy อะไร และไม่ต้องตั้งค่าอะไรบน server',
     cta: 'อ่านคู่มือการติดตั้งฉบับเต็ม',
-    note: 'API key ออกให้สมาชิก Early Access เข้าร่วมรายชื่อแล้วเราจะส่ง key ให้ทางอีเมล',
+    note: 'เราส่ง API key ทางอีเมลให้คนที่ลงชื่อ Early Access ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้',
     steps: [
       {
-        title: 'สร้าง API key',
-        body: 'เปิดหน้า Settings ใน dashboard แล้วกด Generate key ใช้ key เดียวได้กับทุก editor และทุก AI hook ในบัญชีนั้น',
-        command: 'wakaclock-cli config set-key YOUR_API_KEY',
-      },
-      {
-        title: 'ชี้ editor มาที่ AtoAxis',
-        body: 'ใช้ WakaTime plugin อยู่แล้ว? แก้บรรทัดเดียวใน ~/.wakatime.cfg ก็ส่งข้อมูลเข้า AtoAxis ได้ทันที ส่วน VS Code extension ของ AtoAxis กำลังจะเปิดใน Marketplace แบบ Preview สมาชิก Early Access จะได้ใช้ก่อน',
+        title: 'ชี้ WakaTime plugin มาที่ AtoAxis',
+        body: 'เปิดไฟล์ ~/.wakatime.cfg ซึ่งเป็นไฟล์ตั้งค่าที่ WakaTime plugin ทุกตัวอ่าน รวมถึงของ VS Code แล้วใส่ที่อยู่ server ใต้ [settings]',
         command: 'api_url = https://api.atoaxis.com/api/v1',
       },
       {
-        title: 'ดูมันเริ่มนับ',
-        body: 'ลองแก้ไฟล์สักไฟล์ status bar จะขึ้นยอดของวันนี้ภายในไม่กี่วินาที และหน้า Overview จะแสดงตัวเลขเดียวกับที่ server นับไว้',
-        command: 'wakaclock-cli today',
+        title: 'ใส่ API key ของคุณ',
+        body: 'เปิดหน้า Settings ใน dashboard แล้วกด Generate key ใส่ key ในบรรทัดถัดไปของไฟล์เดิม key เดียวใช้ได้กับทุก editor',
+        command: 'api_key = YOUR_API_KEY',
+      },
+      {
+        title: 'แก้ไฟล์แล้วดูผล',
+        body: 'save ไฟล์ใดก็ได้ แล้วเปิดหน้า Overview ใน dashboard ยอดของวันนี้จะขึ้นเมื่อข้อมูลแรกเข้าระบบ',
+        command: 'Dashboard → Overview',
       },
     ],
   },

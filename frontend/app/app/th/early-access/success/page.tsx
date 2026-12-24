@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   ...createMarketingMetadata({
     description: 'ลงทะเบียน AtoAxis Early Access สำเร็จ เราจะติดต่อเมื่อมีข่าวการเปิดใช้งาน',
     locale: 'th',
-    path: '/early-access',
+    path: '/early-access/success',
     title: 'ลงทะเบียนสำเร็จ',
   }),
   robots: { index: false, follow: false },

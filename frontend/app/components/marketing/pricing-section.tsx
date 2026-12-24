@@ -6,7 +6,13 @@ import { CheckIcon } from 'lucide-react';
 import Link from 'next/link';
 
 import { Button } from '@/components/ui/button';
-import { localizedPath, PRICING, PRODUCT_STATUS, type SiteLocale } from '@/lib/seo/site';
+import {
+  localizedPath,
+  PRICING,
+  PRODUCT_STATUS,
+  SIGNUP_PATH,
+  type SiteLocale,
+} from '@/lib/seo/site';
 
 const MKT_FG_MUTED = 'var(--mkt-fg-muted)';
 const MKT_ACCENT = 'var(--mkt-accent)';
@@ -14,8 +20,7 @@ const MKT_ACCENT = 'var(--mkt-accent)';
 const COPY = {
   en: {
     heading: 'One plan. Everything included.',
-    description:
-      `Planned launch pricing: one hosted plan with the complete product. ${PRODUCT_STATUS.en.label}; checkout is not open yet.`,
+    description: `Planned launch pricing: one hosted plan with the complete product. ${PRODUCT_STATUS.en.label}; checkout is not open yet.`,
     billing: 'Billing period',
     monthly: 'Monthly billing',
     annual: 'Annual billing',
@@ -36,8 +41,7 @@ const COPY = {
   },
   th: {
     heading: 'แผนเดียว รวมทุกอย่าง',
-    description:
-      `ราคาเปิดตัวที่วางแผนไว้สำหรับ hosted plan เดียว ${PRODUCT_STATUS.th.label} และยังไม่เปิด checkout ทุกฟีเจอร์ด้านล่างรวมอยู่ในแผนเดียว คุณไม่ต้องเลือก tier และประวัติเก่าของคุณจะไม่ถูกซ่อนไว้หลังการอัปเกรด`,
+    description: `ราคาเปิดตัวที่วางแผนไว้สำหรับ hosted plan เดียว ${PRODUCT_STATUS.th.label} และยังไม่เปิด checkout ทุกฟีเจอร์ด้านล่างรวมอยู่ในแผนเดียว คุณไม่ต้องเลือก tier และประวัติเก่าของคุณจะไม่ถูกซ่อนไว้หลังการอัปเกรด`,
     billing: 'รอบการเรียกเก็บเงิน',
     monthly: 'รายเดือน',
     annual: 'รายปี',
@@ -148,7 +152,7 @@ export function PricingSection({ locale = 'en' }: { locale?: SiteLocale }) {
             size="lg"
             style={{ background: MKT_ACCENT, color: 'var(--mkt-accent-fg)' }}
           >
-            <Link href={localizedPath(locale, '/early-access')}>{copy.cta}</Link>
+            <Link href={localizedPath(locale, SIGNUP_PATH)}>{copy.cta}</Link>
           </Button>
           <p className="mt-3 text-center text-xs" style={{ color: MKT_FG_MUTED }}>
             {copy.note}

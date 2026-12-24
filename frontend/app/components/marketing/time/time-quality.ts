@@ -96,6 +96,13 @@ export function chooseTimeQuality(signals: DeviceSignals): null | TimeSceneQuali
   return lowPower ? QUALITY_TIERS.low : QUALITY_TIERS.full;
 }
 
+const COMPACT_QUERY = '(max-width: 767px), (pointer: coarse)';
+
+/** Phones and touch screens: the scene is downloaded only when the visitor asks for it. */
+export function isCompactDevice() {
+  return window.matchMedia(COMPACT_QUERY).matches;
+}
+
 /** Reads the signals from the browser. Kept separate so the decision above stays pure. */
 export function readDeviceSignals(): DeviceSignals {
   const nav = navigator as {
@@ -110,7 +117,7 @@ export function readDeviceSignals(): DeviceSignals {
     webgl = false;
   }
   return {
-    compact: window.matchMedia('(max-width: 767px), (pointer: coarse)').matches,
+    compact: isCompactDevice(),
     cores: nav.hardwareConcurrency,
     memory: nav.deviceMemory,
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,

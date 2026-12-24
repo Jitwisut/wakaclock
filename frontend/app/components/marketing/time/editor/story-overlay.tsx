@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { localizedPath, SIGNUP_PATH } from '@/lib/seo/site';
+
 import { dayTotals, formatCoded } from './charts';
 import { HEARTS, play, playVersion, subscribePlay } from './play';
-import { DAY_END, SPEAKERS, STORY } from './story';
+import { DAY_END, DAY_SHARE, SPEAKERS, STORY } from './story';
 
 /**
  * The story's page side (owner decisions 2026-11-15): the speech bubble over the figurine
@@ -35,6 +37,31 @@ function usePlay() {
   return play;
 }
 
+/**
+ * Shares the visitor's score: the phone's own share sheet where there is one, otherwise the
+ * text goes to the clipboard. Resolves to whether the text was copied.
+ */
+async function shareScore(locale: 'en' | 'th', hearts: number) {
+  const url = new URL(localizedPath(locale, '/'), window.location.origin).toString();
+  const text = DAY_SHARE.text[locale]
+    .replace('{hearts}', String(hearts))
+    .replace('{total}', String(HEARTS.length));
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ text, url });
+    } catch {
+      // The visitor closed the share sheet.
+    }
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(`${text} ${url}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** How long a tapped tower's readout stays up (ms). */
 const TIP_MS = 2600;
 
@@ -60,9 +87,11 @@ export function StoryOverlay({
   }, [state.tip]);
   const tip = state.tip && now - state.tip.at < TIP_MS ? state.tip : null;
   const totals = dayTotals();
-  const again = useRef<HTMLButtonElement>(null);
+  const join = useRef<HTMLAnchorElement>(null);
+  const [copied, setCopied] = useState(false);
   useEffect(() => {
-    if (state.ended) again.current?.focus({ preventScroll: true });
+    setCopied(false);
+    if (state.ended) join.current?.focus({ preventScroll: true });
   }, [state.ended]);
   return (
     <div className="tx-story">
@@ -112,9 +141,22 @@ export function StoryOverlay({
             </div>
           </dl>
           <p className="tx-story-note">{DAY_END.note[locale]}</p>
-          <button className="tx-story-again" onClick={onRestart} ref={again} type="button">
-            {DAY_END.again[locale]}
-          </button>
+          <div className="tx-story-actions">
+            <a className="tx-story-join" href={localizedPath(locale, SIGNUP_PATH)} ref={join}>
+              {DAY_SHARE.join[locale]}
+              <span aria-hidden="true">↗</span>
+            </a>
+            <button
+              className="tx-story-again"
+              onClick={() => void shareScore(locale, state.hearts.size).then(setCopied)}
+              type="button"
+            >
+              {copied ? DAY_SHARE.copied[locale] : DAY_SHARE.share[locale]}
+            </button>
+            <button className="tx-story-again" onClick={onRestart} type="button">
+              {DAY_END.again[locale]}
+            </button>
+          </div>
         </section>
       ) : null}
     </div>

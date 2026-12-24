@@ -100,20 +100,6 @@ export function useTimeScroll(rootId: string) {
       });
     });
 
-    // Pinned sections (the horizontal track) get their own 0 → 1 progress while pinned.
-    const pins = [...root.querySelectorAll<HTMLElement>('[data-pin]')].map((section) => {
-      const update = (self: ScrollTrigger) => {
-        section.style.setProperty('--tx-pin', self.progress.toFixed(4));
-      };
-      return ScrollTrigger.create({
-        trigger: section,
-        start: 'top top',
-        end: 'bottom bottom',
-        onUpdate: update,
-        onRefresh: update,
-      });
-    });
-
     // Dusk to daylight across the hand-off below the story; the CSS layers (veils, the
     // still drawing, the light wash) read the same number, so it works without WebGL too.
     const dawn = root.querySelector<HTMLElement>('#tx-dawn');
@@ -202,7 +188,7 @@ export function useTimeScroll(rootId: string) {
     root.dataset.scroll = 'ready';
 
     return () => {
-      for (const trigger of [...triggers, ...pins, ...dayTriggers]) trigger.kill();
+      for (const trigger of [...triggers, ...dayTriggers]) trigger.kill();
       reveal.disconnect();
       heights.disconnect();
       window.clearTimeout(refreshTimer);

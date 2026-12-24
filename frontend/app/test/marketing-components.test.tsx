@@ -2,7 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { FaqSection } from '@/components/marketing/faq-section';
+import { PAGE_COPY } from '@/components/marketing/marketing-copy';
 import { PricingSection } from '@/components/marketing/pricing-section';
+import { TermsNote } from '@/components/marketing/terms-note';
 import { PageIllustration } from '@/components/marketing/page-illustration';
 import { CodeBlock, Section } from '@/components/marketing/prose';
 
@@ -35,7 +37,7 @@ describe('localized marketing components', () => {
     );
     expect(screen.getByRole('link', { name: 'เข้าร่วม Early Access' })).toHaveAttribute(
       'href',
-      '/th/early-access'
+      '/th/join'
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'รายเดือน' }));
@@ -74,4 +76,12 @@ describe('localized marketing components', () => {
       consoleError.mockRestore();
     }
   });
+});
+
+it('explains the English terms a Thai page uses, and only those', () => {
+  const page = { ...PAGE_COPY['/contact'].th, faq: undefined, sections: [] };
+  const { container, rerender } = render(<TermsNote copy={{ ...page, lead: 'ดู coverage' }} />);
+  expect(screen.getAllByRole('term').map((term) => term.textContent)).toEqual(['coverage']);
+  rerender(<TermsNote copy={{ ...page, lead: 'ติดต่อเรา' }} />);
+  expect(container).toBeEmptyDOMElement();
 });

@@ -910,7 +910,7 @@
     text-align: right;
     max-width: 48ch;
   }
-  & :is(.axis-briefing, .axis-evidence) {
+  & .axis-briefing {
     max-width: 1200px;
     padding: 60px var(--axis-gutter);
     margin: auto;
@@ -1320,13 +1320,34 @@
     min-height: 50px;
     border: 0;
   }
+  /* /join opens with the offer and the form side by side: the email field is in the first
+     screen at every width. */
   & .mkt-campaign-intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+    gap: 32px clamp(32px, 6vw, 88px);
+    align-items: center;
     max-width: 1200px;
-    text-align: center;
-    padding: 80px var(--axis-gutter);
+    padding: 48px var(--axis-gutter) 64px;
+  }
+  & .mkt-campaign-pitch {
+    display: grid;
+    justify-items: start;
+    gap: 20px;
   }
   & .mkt-campaign-intro h1 {
-    font-size: clamp(44px, 6vw, 80px);
+    font-size: clamp(38px, 4.4vw, 60px);
+  }
+  & .mkt-signup-hero {
+    padding: 28px;
+    border: 1px solid var(--mkt-border);
+    background: var(--mkt-bg-elevated);
+  }
+  & .mkt-signup-hero .axis-signup-layout {
+    display: block;
+  }
+  & .mkt-signup-hero h2 {
+    font-size: 26px;
   }
   & .axis-campaign-values {
     max-width: 1240px;
@@ -1867,9 +1888,6 @@
       border-radius: 0;
       padding-block: 32px;
     }
-    & .axis-evidence {
-      padding-block: 32px;
-    }
     & .mkt-content-section {
       grid-template-columns: 1fr;
       gap: 20px;
@@ -1970,10 +1988,30 @@
       padding-block: 64px;
     }
     & .mkt-campaign-intro {
-      padding-block: 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 14px;
+      padding-block: 20px 48px;
+    }
+    /* The fine print moves under the form, so the email field stays in the first screen. */
+    & .mkt-campaign-pitch {
+      display: contents;
+    }
+    & .mkt-campaign-badge {
+      align-self: flex-start;
     }
     & .mkt-campaign-intro h1 {
-      font-size: 44px;
+      font-size: 32px;
+    }
+    & .mkt-campaign-honesty {
+      order: 1;
+    }
+    & .mkt-signup-hero {
+      padding: 20px;
+    }
+    & .mkt-signup-hero .axis-signup-layout form {
+      margin-top: 14px;
     }
     & .axis-campaign-values {
       padding-block: 48px;
@@ -2270,5 +2308,86 @@
         translate: 4px 0;
       }
     }
+  }
+}
+
+/* Dashboard screenshots on the homepage. */
+.mkt-shots {
+  margin: 48px 0 0;
+
+  & ul {
+    display: grid;
+    gap: 32px 24px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  & img {
+    border: 1px solid color-mix(in oklab, currentColor 18%, transparent);
+    border-radius: 10px;
+    height: auto;
+    width: 100%;
+  }
+
+  & h3 {
+    font-size: 1.05rem;
+    font-weight: 600;
+    margin-top: 14px;
+  }
+
+  & p,
+  & figcaption {
+    font-size: 0.9rem;
+    line-height: 1.6;
+    opacity: 0.78;
+  }
+
+  & figcaption {
+    margin-top: 24px;
+  }
+}
+
+/* The contact page answers "how do I reach you" before anything else. */
+.mkt-email-first {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  /* Above the title: these pages have no badge, so the badge row is free. */
+  grid-area: badge;
+  margin-bottom: 28px;
+}
+
+.mkt-email-address {
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* What the English terms on a Thai page mean. */
+.mkt-terms {
+  border-left: 2px solid color-mix(in oklab, currentColor 24%, transparent);
+  display: grid;
+  font-size: 0.92rem;
+  gap: 6px;
+  line-height: 1.6;
+  margin: 0 0 40px;
+  padding-left: 16px;
+
+  & dt,
+  & dd {
+    display: inline;
+  }
+
+  & dt {
+    font-weight: 600;
+    margin-right: 8px;
+  }
+
+  & dd {
+    margin: 0;
+    opacity: 0.82;
   }
 }

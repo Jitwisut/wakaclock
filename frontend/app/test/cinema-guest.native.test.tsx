@@ -35,6 +35,16 @@ describe('CinemaAuthStage', () => {
 
   it('turns the 3D dial where WebGL exists, with first-day copy on register', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as RenderingContext);
+    const phone = render(<CinemaAuthStage mode="register" />);
+    // The panel is hidden below lg, so the scene is not downloaded there.
+    expect(screen.queryByTestId('scene-stub')).toBeNull();
+    phone.unmount();
+
+    const { matchMedia } = window;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === '(min-width: 1024px)',
+    }));
     render(<CinemaAuthStage mode="register" />);
     expect(screen.getByTestId('scene-stub')).toBeInTheDocument();
     expect(screen.getByText('Scene 00 · First day')).toBeInTheDocument();

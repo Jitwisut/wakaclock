@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { localizedPath, SITE_NAME, type SiteLocale } from '@/lib/seo/site';
 
 import { PageShell, PageTitle } from './prose';
+import { SignupSuccessEvent } from './signup-success-event';
 
 export function EarlyAccessSuccess({ locale = 'en' }: { locale?: SiteLocale }) {
   const copy =
@@ -19,6 +20,7 @@ export function EarlyAccessSuccess({ locale = 'en' }: { locale?: SiteLocale }) {
         };
   return (
     <PageShell>
+      <SignupSuccessEvent />
       <div className="mkt-success-panel">
         <div aria-hidden="true" className="mkt-success-mark">
           ✓

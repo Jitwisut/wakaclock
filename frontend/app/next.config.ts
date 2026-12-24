@@ -108,6 +108,10 @@ const nextConfig: NextConfig = {
     return [
       { source: '/time', destination: '/', permanent: false },
       { source: '/time/th', destination: '/th', permanent: false },
+      // The plain form page was merged into /join, which now opens with the same form.
+      // Query strings (utm_source…) are carried over; /early-access/success still exists.
+      { source: '/early-access', destination: '/join', permanent: true },
+      { source: '/th/early-access', destination: '/th/join', permanent: true },
     ];
   },
 
