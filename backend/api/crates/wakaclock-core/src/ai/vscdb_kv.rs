@@ -19,6 +19,16 @@ pub const RESCAN_ROWS: i64 = 500;
 
 const BUBBLE_QUERY: &str = "SELECT rowid, key, value FROM cursorDiskKV \
      WHERE rowid > ?1 AND key LIKE 'bubbleId:%' ORDER BY rowid LIMIT ?2";
+/// The first read: the same rows, but starting at the newest 1500 bubbles,
+/// so years of old chats are not paged through before today's. `?1` is 0 only until a
+/// bubble was read. `+rowid` makes SQLite find the bubbles through the key index
+/// instead of walking the unrelated, often much larger, rows between them.
+const FIRST_BUBBLE_QUERY: &str = "SELECT rowid, key, value FROM cursorDiskKV \
+     WHERE rowid >= CASE WHEN ?1 > 0 THEN ?1 + 1 ELSE (SELECT MIN(newest.id) FROM \
+         (SELECT rowid AS id FROM cursorDiskKV \
+          WHERE key >= 'bubbleId:' AND key < 'bubbleId;' \
+          ORDER BY +rowid DESC LIMIT 1500) AS newest) END \
+     AND key LIKE 'bubbleId:%' ORDER BY rowid LIMIT ?2";
 const MAX_BUBBLE_ROWID: &str =
     "SELECT COALESCE(MAX(rowid), 0) FROM cursorDiskKV WHERE key LIKE 'bubbleId:%'";
 
@@ -53,7 +63,8 @@ fn json_value(raw: ValueRef<'_>) -> Option<Value> {
     serde_json::from_slice(bytes).ok()
 }
 
-/// Read bubbles newer than the checkpoint, plus a window of recent rows.
+/// Read bubbles newer than the checkpoint, plus a window of recent rows. Without a
+/// checkpoint, only the newest bubbles are read; older ones are never visited.
 pub fn read_bubbles(
     db: &Path,
     checkpoint: Option<&SourceCheckpoint>,
@@ -71,7 +82,11 @@ pub fn read_bubbles(
         db,
         start,
         previous,
-        BUBBLE_QUERY,
+        if last_rowid > 0 {
+            BUBBLE_QUERY
+        } else {
+            FIRST_BUBBLE_QUERY
+        },
         |row| {
             let key: String = row.get(1)?;
             let value = json_value(row.get_ref(2)?);
@@ -203,6 +218,55 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.bubbles[0].value["status"], "completed");
+    }
+
+    #[test]
+    fn a_first_read_starts_at_the_newest_bubbles_and_then_continues() {
+        let db = test_db::path("first");
+        let connection = test_db::create(&db);
+        connection.execute_batch("BEGIN").unwrap();
+        for n in 0..4000 {
+            test_db::put(&connection, &format!("bubbleId:c1:b{n}"), &json!({"n": n}));
+            test_db::put(&connection, &format!("agentKv:{n}"), &json!({}));
+        }
+        connection.execute_batch("COMMIT").unwrap();
+        let numbers = |read: &BubbleRead| -> Vec<i64> {
+            read.bubbles
+                .iter()
+                .map(|bubble| bubble.value["n"].as_i64().unwrap())
+                .collect()
+        };
+        let options = SqliteReadOptions::default();
+        let first = read_bubbles(&db, None, &options).unwrap();
+        assert_eq!(numbers(&first), (2500..4000).collect::<Vec<_>>());
+
+        // A read that stops early goes on from there, not from the newest rows again.
+        let short = SqliteReadOptions {
+            max_rows: 1000,
+            ..SqliteReadOptions::default()
+        };
+        let cut = read_bubbles(&db, None, &short).unwrap();
+        assert_eq!(numbers(&cut), (2500..3500).collect::<Vec<_>>());
+        let rest = read_bubbles(&db, cut.checkpoint.as_ref(), &options).unwrap();
+        assert_eq!(numbers(&rest).last(), Some(&3999));
+
+        test_db::put(&connection, "bubbleId:c2:new", &json!({"n": 4000}));
+        let next = read_bubbles(&db, first.checkpoint.as_ref(), &options).unwrap();
+        assert_eq!(numbers(&next).last(), Some(&4000));
+        assert!(next.bubbles.len() < 1000);
+    }
+
+    #[test]
+    fn a_database_without_bubbles_yields_them_once_they_appear() {
+        let db = test_db::path("empty");
+        let connection = test_db::create(&db);
+        test_db::put(&connection, "composerData:c1", &json!({}));
+        let options = SqliteReadOptions::default();
+        let empty = read_bubbles(&db, None, &options).unwrap();
+        assert!(empty.bubbles.is_empty());
+        test_db::put(&connection, "bubbleId:c1:b1", &json!({}));
+        let next = read_bubbles(&db, empty.checkpoint.as_ref(), &options).unwrap();
+        assert_eq!(next.bubbles.len(), 1);
     }
 
     #[test]
