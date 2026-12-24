@@ -43,19 +43,19 @@ use wakaclock_core::{
     ai::{
         editor_capability_catalog, is_known_agent_id, normalize_agent_id, normalize_client_id,
         normalize_identity_reference, normalize_model_id, normalize_provider_id, resolve_identity,
-        AdapterFreshnessV2, AdapterRuntime, AiActivityParser, AiAttributionState, AiConfidence,
-        AiDiagnosticsReportV2, AiEditEvent, AiEventSource, BrokerHealthV2, CertificationTuple,
-        DiagnosticMeasurement, DiagnosticsConsent, DiscoveryContext, DiscoveryResult,
-        DiscoveryState, EditorSurface, ExecutionSurface, IdentityStatus, MeasurementAvailability,
-        ObserverConfig, ParseContext, ParserCursor, ParserLagSummaryV2, RuntimeHealth,
-        TopologyContext, TopologyIdentityInput, TranscriptLag, VerificationStatus,
-        FINGERPRINT_SCHEME_V1, IDENTITY_SCHEMA_VERSION, PRODUCER_CONTRACT_VERSION,
-        REASON_CONFLICTING_EVIDENCE, REASON_INTERNAL_MARKER,
+        ActivityPoint, ActivityPointKind, AdapterFreshnessV2, AdapterRuntime, AiActivityParser,
+        AiAttributionState, AiConfidence, AiDiagnosticsReportV2, AiEditEvent, AiEventSource,
+        BrokerHealthV2, CertificationTuple, DiagnosticMeasurement, DiagnosticsConsent,
+        DiscoveryContext, DiscoveryResult, DiscoveryState, EditorSurface, ExecutionSurface,
+        IdentityStatus, MeasurementAvailability, ObserverConfig, ParseContext, ParserCursor,
+        ParserLagSummaryV2, RuntimeHealth, TopologyContext, TopologyIdentityInput, TranscriptLag,
+        VerificationStatus, FINGERPRINT_SCHEME_V1, IDENTITY_SCHEMA_VERSION,
+        PRODUCER_CONTRACT_VERSION, REASON_CONFLICTING_EVIDENCE, REASON_INTERNAL_MARKER,
     },
     api_client::{
         http_status_of, is_retryable_delivery_error, retry_after_seconds, AiIdentityCorrection,
         AiIdentityRepairReport, AiIdentityRepairRequest, ApiClient, ConnectionState,
-        DeliveryFailureKind,
+        DeliveryFailureKind, SendReport,
     },
     broker::{scoped_storage_event_id, BrokerEventV1},
     config::Config,
@@ -5363,6 +5363,103 @@ fn keep_edits_as_dry_run(
     Ok(())
 }
 
+/// Delivery marker of a log point. A point ID cannot contain `|` and an edit key
+/// starts with its own event ID, so the two never meet in the delivered store.
+fn point_delivery_key(point: &ActivityPoint) -> String {
+    format!("point|{}|{}", point.agent, point.point_id)
+}
+
+/// The points not yet delivered, oldest first.
+fn undelivered_points<'a>(
+    state: &AiAttributionState,
+    points: &'a [ActivityPoint],
+) -> Result<Vec<&'a ActivityPoint>, AppError> {
+    let keys: Vec<String> = points.iter().map(point_delivery_key).collect();
+    let undelivered = state.filter_undelivered(&keys)?;
+    let mut new_points: Vec<&ActivityPoint> = points
+        .iter()
+        .filter(|point| undelivered.contains(&point_delivery_key(point)))
+        .collect();
+    new_points.sort_by_key(|point| point.occurred_at);
+    Ok(new_points)
+}
+
+/// Queue new log points durably, then mark them delivered. A queue error marks
+/// nothing, so the caller must keep its cursor. With `enabled` off nothing happens.
+/// Returns how many heartbeats were queued.
+fn deliver_activity_points(
+    enabled: bool,
+    state: &AiAttributionState,
+    config: &Config,
+    parser_id: &str,
+    points: &[ActivityPoint],
+    queue: impl FnOnce(Vec<Heartbeat>) -> Result<SendReport, AppError>,
+) -> Result<usize, AppError> {
+    if !enabled || points.is_empty() {
+        return Ok(0);
+    }
+    let mut heartbeats = Vec::new();
+    let mut keys = Vec::new();
+    for point in undelivered_points(state, points)? {
+        let Some(heartbeat) = ai_anchor::point_heartbeat(config, point) else {
+            continue;
+        };
+        // The queue refuses a whole batch for one invalid heartbeat.
+        if let Err(error) = heartbeat.validate() {
+            eprintln!("  skipping activity point {} ({error})", point.point_id);
+            continue;
+        }
+        heartbeats.push(heartbeat);
+        keys.push(point_delivery_key(point));
+    }
+    if heartbeats.is_empty() {
+        return Ok(0);
+    }
+    let report = queue(heartbeats)?;
+    // A point the queue coalesced with a neighbour is settled as well.
+    for key in &keys {
+        state.mark_delivered(key, parser_id)?;
+    }
+    Ok(report.queued)
+}
+
+/// Dry-run lines for log points: a summary, then one line each. Only the project's
+/// folder name is shown.
+fn describe_activity_points(points: &[&ActivityPoint]) -> Vec<String> {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return Vec::new();
+    };
+    let count = |kind| points.iter().filter(|point| point.kind == kind).count();
+    let mut lines = vec![format!(
+        "  [dry-run] {} activity point(s): prompt={} reply={} file_read={} without_project={} first={} last={}",
+        points.len(),
+        count(ActivityPointKind::Prompt),
+        count(ActivityPointKind::Reply),
+        count(ActivityPointKind::FileRead),
+        points.iter().filter(|point| point.project_root.is_none()).count(),
+        first.occurred_at.to_rfc3339(),
+        last.occurred_at.to_rfc3339(),
+    )];
+    lines.extend(points.iter().map(|point| {
+        let kind = match point.kind {
+            ActivityPointKind::Prompt => "prompt",
+            ActivityPointKind::Reply => "reply",
+            ActivityPointKind::FileRead => "file_read",
+        };
+        let project = point
+            .project_root
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or("unknown".into(), |name| name.to_string_lossy());
+        format!(
+            "  [dry-run] {} {kind} {} project={project}",
+            point.point_id,
+            point.occurred_at.to_rfc3339()
+        )
+    }));
+    lines
+}
+
 /// Run one parser call, turning a panic into an error so one broken parser cannot
 /// stop the sync for the others.
 fn catch_parser_panic<T, E: std::fmt::Display>(
@@ -6586,8 +6683,42 @@ async fn run_ai_sync(
                     }
                     Vec::new()
                 });
+            // Log points are read only where they are used, so a tool that may not
+            // send them costs a real run nothing.
+            let send_points = !dry_run && ai_anchor::sends_points(id);
+            let mut points = if send_points || (dry_run && verbose) {
+                let point_context = ParseContext {
+                    time_budget: remaining().map_or(parse_context.time_budget, |left| {
+                        left.min(parse_context.time_budget)
+                    }),
+                    ..ParseContext::default()
+                };
+                match catch_parser_panic(|| parser.parse_points(&point_context, Some(&cursor))) {
+                    Ok(points) => points,
+                    Err(error) => {
+                        eprintln!("  {id}: activity point parse failed ({error})");
+                        if !dry_run && error == PARSER_PANICKED {
+                            let _ = state.record_sync_event(
+                                id,
+                                SyncEventKind::ParserPanic,
+                                Utc::now().timestamp(),
+                            );
+                        }
+                        // Saving the cursor would lose these points for good.
+                        if send_points {
+                            continue;
+                        }
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            };
             if !dry_run {
                 record_read_outcomes(&state, id);
+            }
+            if send_points {
+                check_deadline()?;
             }
             if verbose {
                 for warning in &batch.warnings {
@@ -6604,6 +6735,7 @@ async fn run_ai_sync(
             batch.events.retain(|event| !off(event.occurred_at));
             let mut usage_records = usage_records;
             usage_records.retain(|record| !off(record.occurred_at));
+            points.retain(|point| !off(point.occurred_at));
 
             let candidate_keys: Vec<String> = batch
                 .events
@@ -6651,6 +6783,9 @@ async fn run_ai_sync(
                             event.model.as_deref().unwrap_or("unknown")
                         );
                     }
+                    for line in describe_activity_points(&undelivered_points(&state, &points)?) {
+                        println!("{line}");
+                    }
                 }
                 continue;
             }
@@ -6663,6 +6798,27 @@ async fn run_ai_sync(
                     &usage_records,
                     &wakaclock_core::queue::Queue::open()?.device_id()?,
                 )?;
+            }
+
+            // Before any branch below saves the cursor.
+            match deliver_activity_points(
+                send_points,
+                &state,
+                config,
+                &cursor_key,
+                &points,
+                |heartbeats| api_client.queue_heartbeats(heartbeats),
+            ) {
+                Ok(queued) => {
+                    if verbose && queued > 0 {
+                        println!("  {queued} activity point(s) queued");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("  {id}: activity points not queued, will retry ({error})");
+                    first_delivery_error.get_or_insert(error);
+                    continue;
+                }
             }
 
             if !new_events.is_empty() && !wakaclock_core::ai::emits_edit_heartbeats(id) {
@@ -9822,5 +9978,153 @@ mod editor_surface_tests {
         assert_eq!(editor_surface_for("Apple_Terminal"), EditorSurface::Unknown);
         assert_eq!(editor_surface_for(""), EditorSurface::None);
         assert_eq!(editor_surface_for("  Cursor "), EditorSurface::Vscode);
+    }
+}
+
+#[cfg(test)]
+mod activity_point_tests {
+    use super::*;
+    use wakaclock_core::queue::QueueScope;
+
+    /// Temporary state and queue; nothing here touches the real home.
+    struct Stores(PathBuf, AiAttributionState, Queue);
+
+    impl Drop for Stores {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn stores() -> Stores {
+        let dir = std::env::temp_dir().join(format!("wakaclock-points-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let state = AiAttributionState::open_at(&dir.join("state.sqlite3")).unwrap();
+        let queue = Queue::open_at(&dir.join("queue.sqlite3")).unwrap();
+        Stores(dir, state, queue)
+    }
+
+    fn scope() -> QueueScope {
+        QueueScope {
+            destination: "test".into(),
+            owner: "test".into(),
+        }
+    }
+
+    fn point(id: &str, minute: i64, root: Option<&str>) -> ActivityPoint {
+        let start: chrono::DateTime<Utc> = "2026-12-08T10:00:00Z".parse().unwrap();
+        ActivityPoint {
+            point_id: id.into(),
+            agent: "copilot".into(),
+            kind: ActivityPointKind::Prompt,
+            provider: None,
+            model: None,
+            session_id: Some("session-1".into()),
+            occurred_at: start + chrono::Duration::minutes(minute),
+            project_root: root.map(PathBuf::from),
+        }
+    }
+
+    fn deliver(stores: &Stores, points: &[ActivityPoint], fail: bool) -> Result<usize, AppError> {
+        deliver_activity_points(
+            true,
+            &stores.1,
+            &Config::default(),
+            "copilot:/log",
+            points,
+            |heartbeats| {
+                if fail {
+                    return Err(AppError::Validation("queue_down".into()));
+                }
+                for heartbeat in &heartbeats {
+                    stores
+                        .2
+                        .push_scoped(&serde_json::to_value(heartbeat)?, &scope())?;
+                }
+                Ok(SendReport {
+                    sent: 0,
+                    deduped: 0,
+                    queued: heartbeats.len(),
+                    flushed: 0,
+                    error: None,
+                })
+            },
+        )
+    }
+
+    fn queued(stores: &Stores) -> usize {
+        stores.2.eligible_len_scoped(&scope()).unwrap()
+    }
+
+    #[test]
+    fn a_closed_gate_stores_and_queues_nothing() {
+        let stores = stores();
+        let points = [point("a", 0, Some("/work/app"))];
+        let result = deliver_activity_points(
+            false,
+            &stores.1,
+            &Config::default(),
+            "copilot:/log",
+            &points,
+            |_| panic!("the queue must not be called"),
+        );
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(undelivered_points(&stores.1, &points).unwrap().len(), 1);
+        assert_eq!(queued(&stores), 0);
+    }
+
+    #[test]
+    fn points_are_queued_once_and_a_retry_adds_nothing() {
+        let stores = stores();
+        let points = [
+            point("b", 5, Some("/work/app")),
+            point("a", 0, Some("/work/app")),
+        ];
+        assert_eq!(deliver(&stores, &points, false).unwrap(), 2);
+        assert_eq!(deliver(&stores, &points, false).unwrap(), 0);
+        assert_eq!(queued(&stores), 2);
+    }
+
+    #[test]
+    fn a_queue_error_marks_nothing_delivered() {
+        let stores = stores();
+        let points = [point("a", 0, Some("/work/app"))];
+        assert!(deliver(&stores, &points, true).is_err());
+        assert_eq!(undelivered_points(&stores.1, &points).unwrap().len(), 1);
+        assert_eq!(deliver(&stores, &points, false).unwrap(), 1);
+        assert_eq!(queued(&stores), 1);
+    }
+
+    #[test]
+    fn unsendable_points_are_left_out_without_blocking_the_rest() {
+        let stores = stores();
+        let mut invalid = point("too-early", 0, Some("/work/app"));
+        invalid.occurred_at = chrono::DateTime::UNIX_EPOCH;
+        let points = [
+            invalid,
+            point("no-project", 0, None),
+            point("good", 5, Some("/work/app")),
+        ];
+        assert_eq!(deliver(&stores, &points, false).unwrap(), 1);
+        assert_eq!(queued(&stores), 1);
+        assert_eq!(undelivered_points(&stores.1, &points).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn dry_run_lines_show_only_the_project_folder_name() {
+        let points = [
+            point("a", 0, Some("/private/client/app")),
+            point("b", 5, None),
+        ];
+        let lines = describe_activity_points(&points.iter().collect::<Vec<_>>());
+        assert_eq!(
+            lines,
+            [
+                "  [dry-run] 2 activity point(s): prompt=2 reply=0 file_read=0 without_project=1 \
+                 first=2026-12-08T10:00:00+00:00 last=2026-12-08T10:05:00+00:00",
+                "  [dry-run] a prompt 2026-12-08T10:00:00+00:00 project=app",
+                "  [dry-run] b prompt 2026-12-08T10:05:00+00:00 project=unknown",
+            ]
+        );
+        assert!(describe_activity_points(&[]).is_empty());
     }
 }

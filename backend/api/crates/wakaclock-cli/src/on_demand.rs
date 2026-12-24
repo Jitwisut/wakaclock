@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use wakaclock_core::{
+    ai::{builtin_parsers, DiscoveryContext, DiscoveryState},
     api_client::ApiClient,
     config::Config,
     queue::{Queue, QueueScope},
@@ -52,6 +53,10 @@ const CLAIMED: &str = "claimed";
 /// Antigravity has no hook that syncs its own transcript; the capture service did it
 /// every 15 s. Its branch and project are read at sync time, so keep that latency.
 const ANTIGRAVITY: &str = "antigravity";
+/// No hook announces the end of a session in these tools, so each pass reads their
+/// logs once. All of them share this budget.
+const LOG_ONLY_TOOLS: [&str; 3] = ["copilot", "cursor", "windsurf"];
+const LOG_ONLY_BUDGET: Duration = Duration::from_secs(2);
 const LOCK: &str = "worker.lock";
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
@@ -277,7 +282,7 @@ async fn work(
         passes += 1;
         // Newly read activity means work is still going on: look once more later, so
         // the end of a session is collected even if no further event announces it.
-        let active = match pass(api).await {
+        let active = match pass(config, api).await {
             Ok(active) => {
                 failed = 0;
                 if claimed.exists() {
@@ -329,15 +334,55 @@ async fn wait(config: &Config, api: &ApiClient, directory: &Path) {
 }
 
 /// One complete collection. `Ok(true)` when it read new AI activity.
-async fn pass(api: &ApiClient) -> Outcome<bool> {
+async fn pass(config: &Config, api: &ApiClient) -> Outcome<bool> {
     let began = Instant::now();
     // An explicit `capture uninstall` where no service exists writes "0".
     let capture_disabled =
         fs::read_to_string(wakaclock_core::runtime::directory()?.join("capture-enabled"))
             .is_ok_and(|value| value.trim() == "0");
     let active = !capture_disabled && collect(api, began).await?;
+    if !capture_disabled && !wakaclock_core::runtime::paused("capture") {
+        read_tool_logs(config, api, began).await;
+    }
     deliver(api, began).await?;
     Ok(active)
+}
+
+/// Read the logs of the tools above that are present on this machine. What they hold
+/// neither keeps the worker alive nor fails the pass.
+async fn read_tool_logs(config: &Config, api: &ApiClient, began: Instant) {
+    let deadline =
+        Instant::now() + LOG_ONLY_BUDGET.min(PASS_BUDGET.saturating_sub(began.elapsed()));
+    // Looking for the files first keeps an absent tool nearly free: a sync also
+    // takes the lock, opens the state and flushes pending usage.
+    let Some(home_dir) = dirs::home_dir() else {
+        return;
+    };
+    let context = DiscoveryContext {
+        home_dir,
+        config_override: None,
+    };
+    let present: Vec<&str> = builtin_parsers()
+        .iter()
+        .filter(|entry| LOG_ONLY_TOOLS.contains(&entry.id))
+        .filter(|entry| {
+            entry
+                .parser
+                .discover_sources(&context)
+                .iter()
+                .any(|found| matches!(found.state, DiscoveryState::TranscriptFound { .. }))
+        })
+        .map(|entry| entry.id)
+        .collect();
+    for (index, tool) in present.iter().enumerate() {
+        // A sync started by a hook holds the lock briefly and may be for another tool.
+        while Instant::now() < deadline && !matches!(crate::AiSyncLock::acquire(), Ok(Some(_))) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let share =
+            deadline.saturating_duration_since(Instant::now()) / (present.len() - index) as u32;
+        crate::run_bounded_agent_sync(config, api, tool, share).await;
+    }
 }
 
 /// Run capture rounds until one moves nothing.

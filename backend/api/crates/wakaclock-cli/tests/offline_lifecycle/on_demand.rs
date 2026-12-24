@@ -801,6 +801,34 @@ async fn an_antigravity_hook_collects_its_transcript() {
     );
 }
 
+/// Copilot, Cursor and Windsurf announce nothing when a session ends, so each pass
+/// reads their logs once. A log with nothing new must not keep the worker alive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_reads_copilot_logs_and_still_ends() {
+    let home = TempHome::new("on-demand-copilot");
+    let api = MockApi::start(&[(KEY_A, "account-1")]).await;
+    let session = home.path().join(".copilot/session-state/session-1");
+    fs::create_dir_all(&session).unwrap();
+    let start = serde_json::json!({"type":"session.start","timestamp":chrono::Utc::now(),
+        "data":{"sessionId":"session-1"}});
+    fs::write(session.join("events.jsonl"), format!("{start}\n")).unwrap();
+    let cursors = || -> i64 {
+        rusqlite::Connection::open(home.path().join(".wakaclock/ai-attribution.sqlite3"))
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM parser_state WHERE parser_id LIKE 'copilot:%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    trigger(&home, &api.url, KEY_A).await;
+    settled(&home).await;
+    assert_eq!(cursors(), 1);
+    trigger(&home, &api.url, KEY_A).await;
+    settled(&home).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removed_home_is_never_recreated() {
     let home = TempHome::new("on-demand-removed");
