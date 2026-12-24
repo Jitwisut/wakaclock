@@ -26,6 +26,7 @@ export const NAV_COPY = {
   en: {
     close: 'Close menu',
     cta: 'Join early access',
+    ctaShort: 'Join',
     loading: 'Loading page',
     login: 'Log in',
     open: 'Open menu',
@@ -34,6 +35,7 @@ export const NAV_COPY = {
   th: {
     close: 'ปิดเมนู',
     cta: 'เข้าร่วม Early Access',
+    ctaShort: 'ลงชื่อ',
     loading: 'กำลังเปิดหน้า',
     login: 'เข้าสู่ระบบ',
     open: 'เปิดเมนู',

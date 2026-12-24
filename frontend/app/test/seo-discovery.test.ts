@@ -6,21 +6,33 @@ import { GET as getSummary } from '@/app/ai/summary.json/route';
 import { GET as getFeed } from '@/app/feed.xml/route';
 import { GET as getFullText } from '@/app/llms-full.txt/route';
 import { GET as getLlms } from '@/app/llms.txt/route';
-import { EN_HOME, TH_HOME } from '@/components/marketing/marketing-copy';
+import { EN_HOME, PAGE_COPY, TH_HOME } from '@/components/marketing/marketing-copy';
 import { absoluteUrl, PRODUCT_ANSWER, PUBLIC_ROUTES } from '@/lib/seo/site';
 
 describe('SEO and AI discovery routes', () => {
-  it('keeps the homepage definition, limitations and bilingual FAQs in the full-text export', async () => {
+  it('keeps the homepage definition and bilingual FAQs in the full-text export', async () => {
     const body = await getFullText().text();
     expect(EN_HOME.whatIs[0]).toBe(PRODUCT_ANSWER);
     for (const copy of [EN_HOME, TH_HOME]) {
       expect(body).toContain(copy.heroLead);
       expect(body).toContain(copy.whatIs[0]);
-      for (const limitation of copy.limitations) expect(body).toContain(limitation);
       for (const entry of copy.faq) {
         expect(body).toContain(entry.question);
         expect(body).toContain(entry.answer);
       }
+    }
+  });
+  it('exports the limits from the page that now holds them', async () => {
+    const body = await getFullText().text();
+    for (const locale of ['en', 'th'] as const) {
+      const limits = PAGE_COPY['/wakatime-alternative'][locale].sections.find(
+        ({ id }) => id === 'limitations'
+      );
+      const items = limits?.blocks.flatMap((block) =>
+        block.kind === 'bullets' ? block.items : []
+      );
+      expect(items?.length).toBeGreaterThan(0);
+      for (const item of items ?? []) expect(body).toContain(item);
     }
   });
   it('publishes a valid RSS feed with canonical item URLs', async () => {

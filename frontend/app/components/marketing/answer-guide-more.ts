@@ -130,7 +130,6 @@ const REFERENCES = {
 type ReferenceKey = keyof typeof REFERENCES;
 
 const PAGE_REFERENCES: Record<string, readonly ReferenceKey[]> = {
-  '/': ['wakatimeApi', 'soSurveyAi', 'dora'],
   // These two pages already name WakaTime densely; their extra sources do not add to it.
   '/wakatime-alternative': ['timeTracking', 'json', 'dora'],
   '/ai-coding-tracker': ['claudeHooks', 'codexCli', 'geminiCli', 'soSurveyAi'],
@@ -150,7 +149,6 @@ const PAGE_REFERENCES: Record<string, readonly ReferenceKey[]> = {
   '/contact': ['founderGithub', 'wakatimeApi', 'vscodeMarketplace'],
   '/terms': ['gdprPersonalData', 'timeTracking', 'json'],
   '/privacy': ['gdprPersonalData', 'json', 'wakatimeApi'],
-  '/early-access': ['wakatimeApi', 'vscodeMarketplace', 'timeTracking'],
   '/join': ['wakatimeApi', 'vscodeMarketplace', 'timeTracking'],
 };
 
@@ -166,7 +164,6 @@ export function externalReferences(path: string, locale: SiteLocale): GuideSourc
 /** The honest counterweight to each page: when the product or the metric may not fit. */
 const TRADEOFFS: Record<SiteLocale, Record<string, string>> = {
   en: {
-    '/': 'On the other hand, editor heartbeats only see work done in a connected editor. Meetings, design reviews and time spent reading elsewhere stay invisible, so an AtoAxis total is a record of coding activity, not of a whole working day.',
     '/wakatime-alternative':
       'On the other hand, WakaTime is an established service with a long-running plugin ecosystem and team features. If you depend on mature team administration today, staying may be the better choice while AtoAxis team seats remain in development.',
     '/ai-coding-tracker':
@@ -180,7 +177,7 @@ const TRADEOFFS: Record<SiteLocale, Record<string, string>> = {
     '/pricing':
       'On the other hand, these are planned launch prices and checkout is not open. Nothing can be bought yet, and the plan may change before launch, so compare features rather than committing a budget today.',
     '/integrations':
-      'On the other hand, support through the WakaTime protocol means each editor works as well as its own plugin. The first-party client is the VS Code extension; other editors rely on the WakaTime plugin they already ship.',
+      'On the other hand, support through the WakaTime protocol means each editor works as well as its own plugin. Our own VS Code extension is coming soon; until then every editor relies on its WakaTime plugin.',
     '/integrations/vscode':
       'On the other hand, the extension only sees VS Code. Work in a terminal editor or another IDE needs its own WakaTime-compatible plugin before it appears in the same totals.',
     '/docs':
@@ -205,11 +202,8 @@ const TRADEOFFS: Record<SiteLocale, Record<string, string>> = {
       'On the other hand, metadata can still be personal. Project names, branch names and file paths can reveal what you work on, so review what your clients send before you connect a sensitive repository.',
     '/join':
       'On the other hand, Early Access is a waiting list and the hosted plan will be paid. If you need a tracker running today, keep your current one and join the list to be told when keys are issued.',
-    '/early-access':
-      'On the other hand, joining the list does not give you an account straight away. Keys are issued to people on the list over time, so you may wait before you can connect an editor.',
   },
   th: {
-    '/': 'ในทางกลับกัน heartbeat จาก editor เห็นเฉพาะงานที่ทำใน editor ที่เชื่อมต่อ การประชุม การรีวิวงานออกแบบ และเวลาอ่านเอกสารที่อื่นจะไม่ถูกนับ ยอดของ AtoAxis จึงเป็นบันทึกกิจกรรมการเขียนโค้ด ไม่ใช่เวลาทำงานทั้งวัน',
     '/wakatime-alternative':
       'ในทางกลับกัน WakaTime เป็นบริการที่อยู่มานาน มี plugin จำนวนมากและมีฟีเจอร์สำหรับทีม ถ้าคุณต้องใช้ระบบจัดการทีมที่ครบวันนี้ การใช้ WakaTime ต่อไปอาจเหมาะกว่า ระหว่างที่ team seat ของ AtoAxis ยังพัฒนาอยู่',
     '/ai-coding-tracker':
@@ -223,7 +217,7 @@ const TRADEOFFS: Record<SiteLocale, Record<string, string>> = {
     '/pricing':
       'ในทางกลับกัน ราคานี้เป็นราคาเปิดตัวที่วางแผนไว้และยังไม่เปิด checkout ตอนนี้ยังซื้อไม่ได้ และแผนอาจเปลี่ยนก่อนเปิดตัว จึงควรเทียบฟีเจอร์มากกว่าการตั้งงบประมาณตั้งแต่วันนี้',
     '/integrations':
-      'ในทางกลับกัน การรองรับผ่านโปรโตคอล WakaTime หมายความว่าแต่ละ editor ทำงานได้ดีเท่ากับ plugin ของมันเอง client ที่เราดูแลเองคือ extension สำหรับ VS Code ส่วน editor อื่นใช้ WakaTime plugin ที่มีอยู่แล้ว',
+      'ในทางกลับกัน การรองรับผ่านโปรโตคอล WakaTime หมายความว่าแต่ละ editor ทำงานได้ดีเท่ากับ plugin ของมันเอง VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้ ระหว่างนี้ทุก editor ใช้ WakaTime plugin ที่มีอยู่แล้ว',
     '/integrations/vscode':
       'ในทางกลับกัน extension นี้เห็นเฉพาะงานใน VS Code งานใน editor บน terminal หรือ IDE อื่นต้องมี plugin ที่รองรับ WakaTime ของตัวเอง จึงจะรวมอยู่ในยอดเดียวกัน',
     '/docs':
@@ -241,15 +235,13 @@ const TRADEOFFS: Record<SiteLocale, Record<string, string>> = {
     '/about':
       'ในทางกลับกัน AtoAxis เป็นผลิตภัณฑ์ใหม่ที่พัฒนาอย่างอิสระและอยู่ในช่วง Early Access ควรตรวจสถานะล่าสุดก่อนพึ่งพาฟีเจอร์ใด และใช้หน้าติดต่อเมื่อข้อมูลนั้นสำคัญต่อการตัดสินใจของคุณ',
     '/contact':
-      'ในทางกลับกัน ฟอร์มนี้ไม่ใช่ช่องทาง support ของบัญชี ช่วง Early Access ยังไม่มีช่องทาง support แยก คำถามเกี่ยวกับบัญชีใดบัญชีหนึ่งจึงอาจใช้เวลาตอบนานกว่า',
+      'ในทางกลับกัน อีเมลนี้ไม่ใช่ช่องทาง support ของบัญชี ช่วง Early Access ยังไม่มีช่องทาง support แยก คำถามเกี่ยวกับบัญชีใดบัญชีหนึ่งจึงอาจใช้เวลาตอบนานกว่า',
     '/terms':
       'ในทางกลับกัน นี่คือข้อกำหนดเบื้องต้นของเว็บไซต์ช่วง Early Access และจะถูกแทนที่ก่อนเปิดบัญชีแบบชำระเงิน ควรอ่านข้อกำหนดฉบับจริงเมื่อถึงเวลานั้น แทนการยึดฉบับนี้',
     '/privacy':
       'ในทางกลับกัน metadata ก็ยังอาจเป็นข้อมูลส่วนตัวได้ ชื่อโปรเจกต์ ชื่อ branch และ path ของไฟล์บอกได้ว่าคุณทำงานอะไร ควรตรวจสิ่งที่ client ส่งก่อนเชื่อม repository ที่อ่อนไหว',
     '/join':
       'ในทางกลับกัน Early Access คือรายชื่อรอ และจะไม่มี free tier ตอนเปิดตัว ถ้าคุณต้องการเครื่องมือที่ใช้งานได้วันนี้ ให้ใช้ตัวเดิมต่อไป แล้วลงชื่อไว้เพื่อรับแจ้งเมื่อมีการส่ง key',
-    '/early-access':
-      'ในทางกลับกัน การลงชื่อไม่ได้ให้บัญชีทันที key จะทยอยส่งให้คนในรายชื่อ คุณจึงอาจต้องรอก่อนเชื่อม editor ได้',
   },
 };
 
@@ -271,7 +263,7 @@ export const EN_MORE_GUIDES: Record<string, Guide> = {
     ],
     question: 'How do you get ready before your key arrives?',
     example:
-      'For example, note which editors you use and whether each already has a WakaTime plugin. When your key arrives, the setup is one changed line for those editors, or the VS Code extension for VS Code, and you can confirm the first heartbeat with wakaclock-cli status.',
+      'For example, note which editors you use and whether each already has a WakaTime plugin. When your key arrives, the setup is two changed lines in ~/.wakatime.cfg, and you can confirm the first heartbeat on the dashboard Overview page.',
     recommendation:
       'Join the list if you want complete history and AI attribution in one tracker, then read the five-minute setup so you are ready when your key arrives. Check the pricing page before relying on the planned figures.',
     sources: [
@@ -388,7 +380,7 @@ export const TH_MORE_GUIDES: Record<string, Guide> = {
     ],
     question: 'ควรเตรียมอะไรก่อนได้รับ key?',
     example:
-      'ตัวอย่างเช่น จดไว้ว่าคุณใช้ editor อะไรบ้าง และแต่ละตัวมี WakaTime plugin อยู่แล้วหรือไม่ เมื่อได้ key การตั้งค่าจะเป็นการแก้หนึ่งบรรทัดสำหรับ editor เหล่านั้น หรือใช้ extension สำหรับ VS Code แล้วตรวจ heartbeat แรกด้วย wakaclock-cli status',
+      'ตัวอย่างเช่น จดไว้ว่าคุณใช้ editor อะไรบ้าง และแต่ละตัวมี WakaTime plugin อยู่แล้วหรือไม่ เมื่อได้ key การตั้งค่าคือแก้สองบรรทัดใน ~/.wakatime.cfg แล้วตรวจ heartbeat แรกที่หน้า Overview ใน dashboard',
     recommendation:
       'ลงชื่อถ้าคุณต้องการประวัติครบและ AI attribution ในเครื่องมือเดียว แล้วอ่านวิธีติดตั้ง 5 นาทีไว้ก่อน จะได้พร้อมเมื่อได้รับ key ตรวจหน้าราคาก่อนอ้างอิงตัวเลขที่วางแผนไว้',
     sources: [
@@ -514,51 +506,27 @@ export const TH_MORE_GUIDES: Record<string, Guide> = {
     recommendation:
       'อ่านหัวข้อสิ่งที่ไม่เก็บก่อนเชื่อมโปรเจกต์ที่อ่อนไหว และขอลบข้อมูลทางอีเมลเมื่อเลิกใช้บริการ การยกเลิก API key จะหยุดข้อมูลใหม่ทันที แต่ไม่ลบประวัติที่เก็บไว้แล้ว',
   },
-  '/early-access': {
-    heading: 'เกิดอะไรขึ้นเมื่อคุณเข้าร่วม Early Access ของ AtoAxis?',
-    answer:
-      'การลงชื่อคือการแสดงความสนใจและรับข่าวการเปิดตัว ไม่ใช่การซื้อ ไม่มีการเก็บข้อมูลการชำระเงิน และไม่มีการเริ่ม subscription',
-    facts: [
-      ['สิ่งที่เกิดขึ้น', 'ชื่อคุณจะอยู่ในรายชื่อ Early Access และได้รับอีเมลข่าวการเปิดตัว'],
-      ['สิ่งที่ไม่เกิดขึ้น', 'ไม่เก็บข้อมูลการชำระเงิน และไม่เริ่ม trial หรือ subscription'],
-      ['การออก key', 'key จะส่งให้คนในรายชื่อ ไม่ได้ออกให้อัตโนมัติตอนลงชื่อ'],
-      [
-        'ราคาที่วางแผนไว้',
-        `$${PRICING.monthlyUsd}/เดือน หรือ $${PRICING.annualUsd}/ปี เมื่อเปิด checkout`,
-      ],
-    ],
-    question: 'การเข้าร่วม Early Access ต่างจากการสมัครใช้งานทั่วไปอย่างไร?',
-    example:
-      'ตัวอย่างเช่น การสมัครผลิตภัณฑ์ที่เปิดใช้แล้วมักสร้างบัญชีที่ login ได้ทันที แต่การลงชื่อนี้ไม่ทำทั้งสองอย่าง ยังเข้า dashboard ไม่ได้จนกว่าจะได้ key และไม่มีการเรียกเก็บเงินในขั้นตอนใดเลย',
-    recommendation:
-      'ลงชื่อถ้าต้องการรับแจ้งเมื่อมีการส่ง key และเมื่อราคาสรุปแล้ว อ่านหน้า pricing สำหรับราคาที่วางแผนไว้ และหน้าข้อกำหนดเพื่อเข้าใจความหมายของคำว่าวางแผนไว้ ก่อนคาดหวังวันเปิดตัว',
-    sources: [
-      { href: '/pricing', label: 'หน้าราคาของ AtoAxis', note: 'ราคารายเดือนและรายปีที่วางแผนไว้' },
-      { href: '/terms', label: 'ข้อกำหนดของ AtoAxis', note: 'สิ่งที่การลงชื่อผูกพันและไม่ผูกพัน' },
-    ],
-  },
   '/docs/getting-started': {
     heading: 'ต้องมีอะไรบ้างก่อน heartbeat แรกของ AtoAxis?',
-    answer:
-      'ต้องมีสามอย่าง คือ editor ที่ส่งข้อมูลมาได้, CLI สำหรับส่ง heartbeat และ API key ที่ระบุบัญชีของคุณ',
+    answer: 'ต้องมีสองอย่าง คือ editor ที่มี WakaTime plugin และ API key ที่ระบุบัญชีของคุณ',
     facts: [
-      ['Editor', 'VS Code 1.90 ขึ้นไปพร้อม extension ของเรา หรือ editor ที่รองรับ WakaTime'],
-      ['CLI', 'มากับ VS Code extension ส่วน WakaTime plugin ใช้ wakatime-cli ของตัวเอง'],
+      ['Editor', 'editor ใดก็ได้ที่มี WakaTime plugin รวมถึง VS Code'],
+      ['ค่าที่ต้องแก้', 'api_url และ api_key ใน ~/.wakatime.cfg'],
       ['API key', 'สร้างจาก dashboard เมื่อได้สิทธิ์ Early Access'],
-      ['ตอนออฟไลน์', 'heartbeat ที่ยังส่งไม่ได้จะรอใน ~/.wakaclock/queue.db แล้วส่งใหม่ภายหลัง'],
+      ['เร็ว ๆ นี้', 'VS Code extension ของเราเอง'],
     ],
     question: 'จะยืนยันได้อย่างไรว่า heartbeat แรกมาถึงจริง?',
     example:
-      'ตัวอย่างเช่น รัน wakaclock-cli status เพื่อตรวจว่าเข้าถึง server ได้และ key ถูกต้อง แล้วรัน wakaclock-cli today เพื่อดูยอดที่ server นับไว้ ทั้งสองคำสั่งไม่อ่านไฟล์ในเครื่อง แต่ถาม server ว่าบันทึกอะไรไว้จริง',
+      'ตัวอย่างเช่น แก้ไขและ save ไฟล์ แล้วเปิดหน้า Overview ใน dashboard โปรเจกต์และภาษาที่คุณเพิ่งแตะควรขึ้นที่นั่น ตัวเลขนี้มาจากสิ่งที่ server บันทึกไว้ ไม่ได้มาจากไฟล์ในเครื่อง',
     recommendation:
-      'เวลาแก้ปัญหา ให้เปลี่ยนทีละ setting คือ ตรวจ URL ของ server ก่อน แล้วจึงตรวจ path ของ CLI และ key ถ้าใช้ VS Code ให้อ่านคู่มือ VS Code ต่อ หรืออ่านหน้า integrations สำหรับ client อื่นที่รองรับ WakaTime',
+      'เวลาแก้ปัญหา ให้เปลี่ยนทีละ setting คือ ตรวจ api_url ก่อน แล้วจึงตรวจ api_key จากนั้นปิดเปิด editor ใหม่ ถ้าข้อมูลยังไม่เข้า ให้ดู log ของ plugin หน้า integrations บอกว่าอะไรใช้ได้ตอนนี้และอะไรจะเปิดเร็ว ๆ นี้',
   },
   '/integrations/vscode': {
-    heading: 'extension ของ AtoAxis สำหรับ VS Code ส่งอะไรบ้าง?',
+    heading: 'extension ของ AtoAxis สำหรับ VS Code จะส่งอะไรบ้าง?',
     answer:
       'ส่ง metadata ของไฟล์ โปรเจกต์ branch ภาษา และ editor พร้อมกิจกรรมการ save, debug, build และจำนวน keystroke ผ่าน CLI ที่มากับ extension โดยไม่ส่งเนื้อหาไฟล์',
     facts: [
-      ['ข้อกำหนด', 'VS Code 1.90 ขึ้นไป CLI มากับ extension แล้ว'],
+      ['สถานะ', 'เร็ว ๆ นี้ ต้องใช้ VS Code 1.90 ขึ้นไป มี CLI มาในตัว'],
       ['การเก็บ key', 'เก็บใน secret storage ของ VS Code ผ่านคำสั่ง ไม่อยู่ใน settings.json'],
       ['ข้อมูลที่ส่ง', 'metadata ของไฟล์ โปรเจกต์ branch ภาษา editor และตัวเลขนับกิจกรรม'],
       ['ข้อจำกัด', 'เฉพาะกิจกรรมในไฟล์ ไม่มี heartbeat ของแอป โดเมน หรือ URL'],

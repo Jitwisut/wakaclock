@@ -5,9 +5,12 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 
+import { AUTH_COPY, authLocale } from '@/components/auth/auth-copy';
 import { AuthForm, type AuthMode } from '@/components/auth/auth-form';
 import { CinemaAuthStage } from '@/components/auth/cinema-auth-stage';
 import { LayoutSwitch } from '@/components/wakaclock/layout-switch';
+import { localizedPath, type SiteLocale } from '@/lib/seo/site';
+import { cn } from '@/lib/utils';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 /** Where a visitor lands when they arrive at /login directly rather than being sent there. */
@@ -31,25 +34,6 @@ function safeDestination(next: null | string): string {
   return next;
 }
 
-const COPY = {
-  login: {
-    eyebrow: 'Welcome back',
-    heading: 'Sign in to\nAtoAxis.',
-    lede: 'Sign in to see today’s total, this month’s projects and how much of it you actually typed.',
-    switchPrompt: 'No account yet?',
-    switchLabel: 'Create one',
-    switchHref: '/register',
-  },
-  register: {
-    eyebrow: 'First heartbeat',
-    heading: 'Start the log.',
-    lede: 'A username and a password. No email, no card, and nothing that leaves your editor except metadata.',
-    switchPrompt: 'Already have an account?',
-    switchLabel: 'Sign in',
-    switchHref: '/login',
-  },
-} as const;
-
 /**
  * A sample of what the product records, not the visitor's data — the point of the panel is
  * to show the shape of a heartbeat before you have any, so the reader can see that a file
@@ -63,16 +47,13 @@ const SAMPLE_STREAM = [
   { time: '09:31:40', entity: 'api/durations.rs', meta: 'rust · perf/idle', delta: '+61 −44' },
 ] as const;
 
-const FACTS = [
-  ['Never collected', 'File contents, prompts, AI responses'],
-  ['Always kept', 'Your complete history, in the base plan'],
-  ['Counted apart', 'AI lines, human keystrokes, unattributed'],
-] as const;
-
 export function AuthScreen({ mode }: { mode: AuthMode }) {
-  const copy = COPY[mode];
   const router = useRouter();
   const searchParams = useSearchParams();
+  const locale = authLocale(searchParams.get('lang'));
+  const text = AUTH_COPY[locale];
+  const copy = text[mode];
+  const eyebrow = locale === 'th' ? 'text-sm' : 'text-xs tracking-[0.22em] uppercase';
   const destination = safeDestination(searchParams.get('next'));
   const hydrated = useWakaclockUserStore((state) => state.hydrated);
   const userId = useWakaclockUserStore((state) => state.userId);
@@ -83,22 +64,25 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
     if (hydrated && userId) router.replace(destination);
   }, [destination, hydrated, router, userId]);
 
-  const switchHref =
-    destination === DEFAULT_DESTINATION
-      ? copy.switchHref
-      : `${copy.switchHref}?next=${encodeURIComponent(destination)}`;
+  const linkTo = (target: AuthMode, lang: SiteLocale) => {
+    const query = [
+      ...(lang === 'th' ? ['lang=th'] : []),
+      ...(destination === DEFAULT_DESTINATION ? [] : [`next=${encodeURIComponent(destination)}`]),
+    ].join('&');
+    return query ? `/${target}?${query}` : `/${target}`;
+  };
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)]">
+    <div className="grid min-h-screen lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)]" lang={locale}>
       <a
         className="focus:bg-background focus:text-foreground sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:px-4 focus:py-2"
         href="#auth-content"
       >
-        {mode === 'login' ? 'Skip to sign-in form' : 'Skip to registration form'}
+        {copy.skip}
       </a>
       <LayoutSwitch
-        classic={<SignalPanel mode={mode} />}
-        native={<CinemaAuthStage mode={mode} />}
+        classic={<SignalPanel locale={locale} mode={mode} />}
+        native={<CinemaAuthStage locale={locale} mode={mode} />}
       />
 
       <main
@@ -117,14 +101,17 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
           </p>
 
           <p
-            className="auth-rise text-muted-foreground text-xs tracking-[0.22em] uppercase"
+            className={cn('auth-rise text-muted-foreground', eyebrow)}
             style={{ '--auth-delay': '160ms' } as React.CSSProperties}
           >
             {copy.eyebrow}
           </p>
 
           <h1
-            className="auth-rise font-display mt-4 text-4xl leading-[1.05] font-semibold tracking-tight text-balance whitespace-pre-line sm:text-5xl"
+            className={cn(
+              'auth-rise font-display mt-4 text-4xl font-semibold text-balance whitespace-pre-line sm:text-5xl',
+              locale === 'th' ? 'leading-[1.3]' : 'leading-[1.05] tracking-tight'
+            )}
             style={{ '--auth-delay': '220ms' } as React.CSSProperties}
           >
             {copy.heading}
@@ -141,7 +128,7 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
             className="auth-rise mt-9"
             style={{ '--auth-delay': '340ms' } as React.CSSProperties}
           >
-            <AuthForm mode={mode} onSuccess={() => router.replace(destination)} />
+            <AuthForm locale={locale} mode={mode} onSuccess={() => router.replace(destination)} />
           </div>
 
           <p
@@ -151,7 +138,7 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
             {copy.switchPrompt}{' '}
             <Link
               className="text-foreground font-medium underline underline-offset-4"
-              href={switchHref}
+              href={linkTo(mode === 'login' ? 'register' : 'login', locale)}
             >
               {copy.switchLabel}
             </Link>
@@ -161,19 +148,27 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
             className="auth-rise text-muted-foreground mt-10 text-xs"
             style={{ '--auth-delay': '460ms' } as React.CSSProperties}
           >
-            <Link className="underline underline-offset-4" href="/">
-              Back to atoaxis.com
+            <Link className="underline underline-offset-4" href={localizedPath(locale, '/')}>
+              {text.back}
+            </Link>
+            <Link
+              className="ml-4 underline underline-offset-4"
+              href={linkTo(mode, locale === 'th' ? 'en' : 'th')}
+              hrefLang={locale === 'th' ? 'en' : 'th'}
+              lang={locale === 'th' ? 'en' : 'th'}
+            >
+              {text.otherLanguage}
             </Link>
           </p>
           <nav
-            aria-label="Account page information"
+            aria-label={text.navLabel}
             className="auth-rise text-muted-foreground mt-5 flex flex-wrap gap-x-4 gap-y-2 text-xs"
             style={{ '--auth-delay': '500ms' } as React.CSSProperties}
           >
-            <Link href="/about">About</Link>
-            <Link href="/contact">Contact</Link>
-            <Link href="/privacy">Privacy</Link>
-            <Link href="/terms">Terms</Link>
+            <Link href={localizedPath(locale, '/about')}>{text.links.about}</Link>
+            <Link href={localizedPath(locale, '/contact')}>{text.links.contact}</Link>
+            <Link href={localizedPath(locale, '/privacy')}>{text.links.privacy}</Link>
+            <Link href={localizedPath(locale, '/terms')}>{text.links.terms}</Link>
           </nav>
         </div>
       </main>
@@ -186,7 +181,8 @@ export function AuthScreen({ mode }: { mode: AuthMode }) {
  * signature, so this panel is what makes Nord look like Nord and Gruvbox look like Gruvbox
  * without a single hardcoded value.
  */
-function SignalPanel({ mode }: { mode: AuthMode }) {
+function SignalPanel({ locale, mode }: { locale: SiteLocale; mode: AuthMode }) {
+  const copy = AUTH_COPY[locale];
   return (
     <aside
       aria-labelledby="auth-panel-heading"
@@ -198,9 +194,7 @@ function SignalPanel({ mode }: { mode: AuthMode }) {
         <p className="font-display text-lg font-semibold tracking-tight" id="auth-panel-heading">
           AtoAxis
         </p>
-        <p className="mt-1 text-xs tracking-[0.18em] uppercase opacity-70">
-          Developer time tracking
-        </p>
+        <p className="mt-1 text-xs tracking-[0.18em] uppercase opacity-70">{copy.tagline}</p>
       </div>
 
       <div>
@@ -208,7 +202,7 @@ function SignalPanel({ mode }: { mode: AuthMode }) {
           className="auth-rise text-xs tracking-[0.18em] uppercase opacity-70"
           style={{ '--auth-delay': '200ms' } as React.CSSProperties}
         >
-          Sample stream
+          {copy.stream}
         </p>
 
         {/*
@@ -249,7 +243,7 @@ function SignalPanel({ mode }: { mode: AuthMode }) {
           } as React.CSSProperties
         }
       >
-        {FACTS.map(([term, description]) => (
+        {copy.facts.map(([term, description]) => (
           <div key={term}>
             <dt className="text-xs tracking-[0.14em] uppercase opacity-70">{term}</dt>
             <dd className="mt-1.5 leading-snug">{description}</dd>

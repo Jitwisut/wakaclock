@@ -229,6 +229,29 @@
     background: var(--cx-sun-glow);
     border-color: var(--cx-sun);
   }
+  /* The one action of the site, always in the bar. */
+  & .axis-nav-controls > .axis-nav-cta {
+    min-height: 36px;
+    padding: 0 16px;
+    border-radius: 2px;
+    background: var(--cx-sun);
+    color: var(--mkt-accent-fg);
+    font-family: var(--cx-mono);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  & .axis-nav-controls > .axis-nav-cta:lang(th) {
+    font-family: var(--cx-text);
+    font-size: 14px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  & .axis-nav-controls > .axis-nav-cta:hover {
+    filter: brightness(1.08);
+  }
   & .axis-menu-toggle span {
     width: 20px;
   }
@@ -754,34 +777,34 @@
     border-block: 1px solid var(--cx-line);
     max-width: 1280px;
   }
-  & :is(.axis-briefing, .axis-evidence) .mkt-content-section h2 {
+  & .axis-briefing .mkt-content-section h2 {
     font-size: clamp(22px, 2.2vw, 32px);
     font-weight: 450;
   }
-  & :is(.axis-briefing, .axis-evidence) dl {
+  & .axis-briefing dl {
     border: 1px solid var(--cx-line-strong) !important;
     background: var(--cx-deep);
     border-radius: 2px;
   }
-  & :is(.axis-briefing, .axis-evidence) dt strong {
+  & .axis-briefing dt strong {
     font-family: var(--cx-mono);
     font-weight: 400;
     font-size: 12px;
     color: var(--cx-sun);
   }
-  & :is(.axis-briefing, .axis-evidence) dt strong:lang(th) {
+  & .axis-briefing dt strong:lang(th) {
     font-family: var(--cx-text);
     font-size: 13px;
   }
-  & :is(.axis-briefing, .axis-evidence) ul.list-disc {
+  & .axis-briefing ul.list-disc {
     list-style: none;
     padding-left: 0;
   }
-  & :is(.axis-briefing, .axis-evidence) ul.list-disc > li {
+  & .axis-briefing ul.list-disc > li {
     position: relative;
     padding-left: 22px;
   }
-  & :is(.axis-briefing, .axis-evidence) ul.list-disc > li::before {
+  & .axis-briefing ul.list-disc > li::before {
     content: '';
     position: absolute;
     left: 2px;
@@ -899,6 +922,12 @@
     background: var(--cx-sun) !important;
     color: var(--mkt-accent-fg) !important;
     border: 0 !important;
+  }
+
+  & .mkt-signup-hero {
+    border-color: var(--cx-line-strong);
+    border-radius: 2px;
+    background: var(--cx-graphite);
   }
 
   /* Closing call: a horizon with the core rising. */
@@ -1266,20 +1295,16 @@
       rgb(11 15 25 / 0.55)
     );
   }
-  & .tx-daybadge {
-    border-color: var(--cx-line-strong);
-    background: rgb(11 15 25 / 0.8);
-    color: var(--cx-muted);
-  }
 
   /* Type: cinematic display lines, technical labels, readable body. */
-  & :is(.tx-h1, .tx-h2, .tx-track-title, .tx-h3) {
+  & :is(.tx-h1, .tx-h2, .tx-h3) {
     font-family: var(--cx-display);
   }
   & .tx-h1 {
-    font-size: clamp(3rem, 7vw, 6.6rem);
+    /* Sized so the buttons under it stay in the first screen of a laptop (1440 × 813). */
+    font-size: clamp(2.6rem, min(5vw, 8.4svh), 4.8rem);
     font-weight: 500;
-    line-height: 0.94;
+    line-height: 0.98;
     letter-spacing: -0.055em;
   }
   & .tx-h2 {
@@ -1417,16 +1442,6 @@
     border-radius: 2px;
     border-color: var(--cx-line-strong);
   }
-
-  /* The opening count: thin mono numerals, a cyan hairline track. */
-  & .tx-intro-count {
-    font-weight: 200;
-    color: var(--cx-ink);
-    text-shadow: 0 0 40px rgb(242 179 94 / 0.25);
-  }
-  & .tx-intro {
-    cursor: pointer;
-  }
 }
 
 /* The lower page reads on dark plates over the dimmed scene. */
@@ -1439,8 +1454,7 @@
   & .axis-pricing {
     background: rgb(11 15 25 / 0.72);
   }
-  & .tx-day > section,
-  & .tx-day > .axis-evidence {
+  & .tx-day > section {
     position: relative;
   }
 }
@@ -2632,12 +2646,31 @@ html:has(.wakaclock-marketing[data-world='on']) {
     color: var(--cx-muted);
     font-size: 13px;
   }
-  & .tx-story-again {
-    padding: 12px 18px;
-    border: 0;
+  & .tx-story-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  & .tx-story-join {
+    display: flex;
+    flex: 1 1 100%;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 48px;
     border-radius: 4px;
     background: var(--cx-sun);
     color: var(--mkt-accent-fg);
+    font-weight: 600;
+  }
+  & .tx-story-again {
+    flex: 1 1 0;
+    min-height: 44px;
+    padding: 10px 14px;
+    border: 1px solid rgb(244 237 227 / 0.24);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--cx-ink);
     font-family: var(--cx-mono);
     font-size: 13px;
     letter-spacing: 0.06em;

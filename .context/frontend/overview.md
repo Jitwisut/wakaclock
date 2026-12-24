@@ -153,6 +153,17 @@ design change.
 - `components/marketing/cosmos.css` is the design layer, imported last by both marketing
   layouts. It re-points the `--mkt-*` tokens and restyles; it adds no copy. Thai text gets no
   letter-spacing or text-transform. CSS-generated text uses the `content: 'x' / ''` form.
+- **Signup, loading and measurement** (site review 2026-12-24): every join button uses
+  `SIGNUP_PATH` (`lib/seo/site.ts`, now `/join`; `/early-access` redirects to it), so
+  switching to `/register` is one constant plus the copy. Nothing covers the hero: the
+  opening counter is gone. Desktop loads the 3D scene when idle and opens it only while the
+  hero is on screen; phones and touch screens download it only after `PlayButton`
+  (`time/play-button.tsx`, `playRequests` in `time-store.ts`). `lib/analytics.ts` counts
+  `signup_click`, `signup_success`, `play_start` and `play_complete`, with consent only, and
+  must never be imported by the dashboard. WakaTime prices and the date they were checked
+  live in `WAKATIME` (`lib/seo/site.ts`). `public/media/dashboard-*.webp` are real screens
+  with sample data and are captioned so. `/login` and `/register` read Thai from `?lang=th`
+  (`components/auth/auth-copy.ts`).
 - **Editor world as a desk diorama** (owner decisions 2026-11-15, branch
   `claude/editor-world`): the mounted homepage scene is `components/marketing/time/editor/`.
   One source file is a miniature model on a desk in evening lamplight: every line is a step

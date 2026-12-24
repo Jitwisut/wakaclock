@@ -88,3 +88,14 @@ export const DAY_END = {
   note: { en: 'A demo day, not your data.', th: 'วันตัวอย่าง ไม่ใช่ข้อมูลจริงของคุณ' },
   again: { en: 'Start the day again', th: 'เริ่มวันใหม่' },
 } as const;
+
+/** What the end card offers next: sign up, or share the score. */
+export const DAY_SHARE = {
+  join: { en: 'Track my own day', th: 'ลงชื่อใช้กับงานของฉัน' },
+  share: { en: 'Share result', th: 'แชร์ผลลัพธ์' },
+  copied: { en: 'Copied', th: 'คัดลอกแล้ว' },
+  text: {
+    en: 'I collected {hearts} of {total} hearts in a day of coding on AtoAxis.',
+    th: 'ฉันเก็บหัวใจได้ {hearts} จาก {total} ดวง ในหนึ่งวันของการเขียนโค้ดบน AtoAxis',
+  },
+} as const;

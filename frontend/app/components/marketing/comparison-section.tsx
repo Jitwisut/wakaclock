@@ -1,75 +1,109 @@
 import { CheckIcon, XIcon } from 'lucide-react';
+import Link from 'next/link';
 
-import type { SiteLocale } from '@/lib/seo/site';
+import { localizedPath, PRICING, type SiteLocale, WAKATIME } from '@/lib/seo/site';
 
 const MUTED_STYLE = { color: 'var(--mkt-fg-muted)' };
 
 /**
  * Feature comparison against WakaTime.
  *
- * Every WakaTime cell here was verified against wakatime.com (plugin directory and
- * pricing page) in August 2026 — nothing is inferred. An earlier version of this table
- * marked several WakaTime cells "not publicly documented" when WakaTime in fact
- * documents them prominently; those rows were wrong and have been corrected, including
- * the ones where WakaTime is the stronger product.
+ * The WakaTime figures and the date they were checked live in `WAKATIME` (lib/seo/site), so
+ * the table, the pages and the FAQ cannot disagree. Rows where WakaTime is the stronger
+ * product stay in: an earlier version left some out and was wrong.
  *
- * Re-verify before publishing: WakaTime ships quickly and these facts will date.
+ * Re-verify before editing: WakaTime ships quickly and these facts will date.
  */
-const NEXT_REVIEW = 'September 2026';
-
 const PRIMARY_SOURCES = [
   { href: 'https://wakatime.com/pricing', label: 'WakaTime pricing' },
-  { href: 'https://wakatime.com/plugins', label: 'WakaTime official plugins' },
+  { href: 'https://wakatime.com/faq', label: 'WakaTime FAQ' },
+  { href: 'https://wakatime.com/help/editors', label: 'WakaTime editors' },
 ] as const;
 
-type Cell = { kind: 'no' } | { kind: 'text'; value: string } | { kind: 'yes' };
+type Localized = Readonly<Record<SiteLocale, string>>;
+type Cell = { kind: 'no' } | { kind: 'text'; value: Localized } | { kind: 'yes' };
 
 interface ComparisonRow {
   atoaxis: Cell;
-  label: string;
-  note?: string;
+  label: Localized;
+  note?: Localized;
   wakatime: Cell;
 }
 
-const ROWS: ComparisonRow[] = [
+const text = (en: string, th = en): Cell => ({ kind: 'text', value: { en, th } });
+
+/** The first rows are the reasons to switch; the homepage shows only these. */
+const HIGHLIGHT_ROWS = 4;
+
+const ROWS: readonly ComparisonRow[] = [
   {
-    label: 'Complete history included in the base plan',
+    label: { en: 'Complete history, paid yearly', th: 'ประวัติครบ จ่ายรายปี' },
+    atoaxis: text(`$${PRICING.annualUsd} (planned)`, `$${PRICING.annualUsd} (ราคาที่วางไว้)`),
+    wakatime: text(`$${WAKATIME.premiumAnnualUsd}`),
+    note: {
+      en: 'WakaTime needs Premium for complete history. AtoAxis checkout is not open yet.',
+      th: 'WakaTime ต้องใช้แผน Premium จึงจะเห็นประวัติครบ ส่วน AtoAxis ยังไม่เปิดให้ชำระเงิน',
+    },
+  },
+  {
+    label: { en: 'Complete history, paid monthly', th: 'ประวัติครบ จ่ายรายเดือน' },
+    atoaxis: text(`$${PRICING.monthlyUsd} (planned)`, `$${PRICING.monthlyUsd} (ราคาที่วางไว้)`),
+    wakatime: text(`$${WAKATIME.premiumMonthlyUsd}`),
+    note: {
+      en: `WakaTime shows 1 week on Free and 2 weeks on Basic ($${WAKATIME.basicMonthlyUsd} a month).`,
+      th: `WakaTime แสดง 1 สัปดาห์ในแผน Free และ 2 สัปดาห์ในแผน Basic ($${WAKATIME.basicMonthlyUsd} ต่อเดือน)`,
+    },
+  },
+  {
+    label: {
+      en: 'Shows work nobody can be proven to have written',
+      th: 'แยกงานที่ระบุไม่ได้ว่าใครเขียน',
+    },
     atoaxis: { kind: 'yes' },
-    wakatime: { kind: 'text', value: 'Premium' },
-    note: 'WakaTime limits dashboard history to 1 week on Free and 2 weeks on Basic; complete history requires Premium.',
+    wakatime: text('Not confirmed', 'ยังไม่ยืนยัน'),
+    note: {
+      en: 'AtoAxis keeps it as Unattributed, with the share of work it could trace. We have not confirmed whether WakaTime does the same.',
+      th: 'AtoAxis แสดงเป็นกลุ่ม Unattributed (ยังไม่ทราบว่าใครเขียน) พร้อมบอกว่าระบุที่มาได้กี่เปอร์เซ็นต์ เรายังไม่ได้ยืนยันว่า WakaTime ทำแบบเดียวกันหรือไม่',
+    },
   },
   {
-    label: 'Price for complete history',
-    atoaxis: { kind: 'text', value: '$12/mo' },
-    wakatime: { kind: 'text', value: '$14/mo' },
-    note: 'AtoAxis has one plan with every feature included. WakaTime: Free $0 (1 week), Basic $9/mo (2 weeks), Premium $14/mo (complete).',
-  },
-  {
-    label: 'Official editor plugins',
-    atoaxis: { kind: 'text', value: 'VS Code' },
-    wakatime: { kind: 'text', value: '80+' },
-    note: 'Other editors reach AtoAxis through WakaTime-protocol compatibility rather than a plugin we publish.',
-  },
-  {
-    label: 'Automatic AI agent tracking (Claude Code, Codex, Gemini CLI, Kilo Code, Kimi Code CLI)',
+    label: { en: 'Report of AI against human work', th: 'รายงานงานของ AI เทียบกับคน' },
     atoaxis: { kind: 'yes' },
-    wakatime: { kind: 'yes' },
-    note: 'AtoAxis configures bundled hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI. Cursor and Copilot still need provider-specific adapters.',
+    wakatime: text('Premium'),
+    note: {
+      en: 'Both have it. AtoAxis hooks for Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code CLI come with our extension, coming soon.',
+      th: 'มีทั้งคู่ hook ของ AtoAxis สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI จะมากับ extension ที่จะเปิดเร็ว ๆ นี้',
+    },
   },
   {
-    label: 'AI token usage and estimated cost',
-    atoaxis: { kind: 'text', value: 'Conditional' },
-    wakatime: { kind: 'yes' },
-    note: 'Shown only when provider-reported usage and a known effective price are available; otherwise coverage is unknown.',
+    label: {
+      en: 'AI token usage and estimated cost',
+      th: 'จำนวน token และค่าใช้จ่าย AI โดยประมาณ',
+    },
+    atoaxis: text('When known', 'เมื่อมีข้อมูล'),
+    wakatime: text('Premium'),
+    note: {
+      en: 'AtoAxis shows cost only when the provider reports usage and the price is known.',
+      th: 'AtoAxis แสดงค่าใช้จ่ายเฉพาะเมื่อผู้ให้บริการรายงานการใช้งานและทราบราคา',
+    },
   },
   {
-    label: 'Team and organisation dashboards',
+    label: { en: 'Editor plugins of its own', th: 'plugin ของตัวเองสำหรับ editor' },
+    atoaxis: text('Coming soon', 'เร็ว ๆ นี้'),
+    wakatime: text('90+'),
+    note: {
+      en: 'AtoAxis works with the WakaTime plugin you already have. Our own VS Code extension is coming soon.',
+      th: 'AtoAxis ใช้กับ WakaTime plugin ที่คุณมีอยู่ได้เลย ส่วน VS Code extension ของเราเองจะเปิดเร็ว ๆ นี้',
+    },
+  },
+  {
+    label: { en: 'Team and organisation dashboards', th: 'dashboard สำหรับทีมและองค์กร' },
     atoaxis: { kind: 'no' },
     wakatime: { kind: 'yes' },
-    note: 'Full team and org dashboards are in development. Opt-in leaderboards and a presence prototype exist where the server runs PostgreSQL.',
+    note: { en: 'In development at AtoAxis.', th: 'AtoAxis กำลังพัฒนาอยู่' },
   },
   {
-    label: 'Free tier',
+    label: { en: 'Free tier', th: 'แผนฟรี' },
     atoaxis: { kind: 'no' },
     wakatime: { kind: 'yes' },
   },
@@ -91,57 +125,47 @@ function CellContent({ cell, locale }: { cell: Cell; locale: SiteLocale }) {
     );
   }
 
-  return <span className="text-sm font-medium">{cell.value}</span>;
+  return <span className="text-sm font-medium">{cell.value[locale]}</span>;
 }
 
-const THAI_LABELS = [
-  'มีประวัติครบในแผนหลัก',
-  'ราคาสำหรับประวัติครบถ้วน',
-  'Official editor plugins',
-  'ติดตาม AI agent อัตโนมัติ (Claude Code, Codex, Gemini CLI, Kilo Code, Kimi Code CLI)',
-  'AI token usage และ estimated cost',
-  'Team และ organisation dashboards',
-  'Free tier',
-];
-const THAI_NOTES: readonly (string | undefined)[] = [
-  'WakaTime จำกัด dashboard history ใน Free และ Basic ส่วนประวัติครบต้องใช้ Premium',
-  'AtoAxis มีแผนเดียว ส่วน WakaTime มี Free, Basic และ Premium ตามช่วงประวัติ',
-  'Editor อื่นเชื่อมผ่าน WakaTime protocol ไม่ใช่ plugin ที่เราดูแลเอง',
-  'AtoAxis มี bundled hook สำหรับ Claude Code, Codex CLI, Gemini CLI, Kilo Code และ Kimi Code CLI ส่วน Cursor/Copilot ต้องมี adapter',
-  'แสดงเมื่อมี provider usage และราคาที่มีผลใช้งานชัดเจน มิฉะนั้น coverage เป็น unknown',
-  'team และ org dashboard เต็มรูปแบบยังอยู่ระหว่างพัฒนา มี leaderboard แบบ opt-in และ presence prototype เมื่อ server รัน PostgreSQL',
-  undefined,
-];
+const COPY = {
+  en: {
+    title: 'AtoAxis compared with WakaTime',
+    intro:
+      'What costs less here, and where WakaTime is ahead. Check their current pages before deciding.',
+    capability: 'Capability',
+    caption: `Feature comparison between AtoAxis and WakaTime, checked ${WAKATIME.checked.en}`,
+    note: `WakaTime details checked in ${WAKATIME.checked.en}.`,
+    trademark:
+      'WakaTime is a trademark of its respective owner and is not affiliated with AtoAxis.',
+    source: 'Sources',
+    review: 'Next review',
+    more: 'See the full comparison',
+  },
+  th: {
+    title: 'เปรียบเทียบ AtoAxis กับ WakaTime',
+    intro:
+      'ดูว่าที่นี่ถูกกว่าตรงไหน และ WakaTime ทำได้ดีกว่าตรงไหน ควรดูหน้าปัจจุบันของเขาก่อนตัดสินใจ',
+    capability: 'ความสามารถ',
+    caption: `ตารางเปรียบเทียบ AtoAxis และ WakaTime ตรวจเมื่อ${WAKATIME.checked.th}`,
+    note: `ข้อมูลของ WakaTime ตรวจเมื่อ${WAKATIME.checked.th}`,
+    trademark: 'WakaTime เป็นเครื่องหมายการค้าของเจ้าของ และไม่เกี่ยวข้องกับ AtoAxis',
+    source: 'แหล่งข้อมูล',
+    review: 'ตรวจครั้งถัดไป',
+    more: 'ดูตารางเปรียบเทียบทั้งหมด',
+  },
+} as const;
 
-export function ComparisonSection({ locale = 'en' }: { locale?: SiteLocale }) {
-  const rows =
-    locale === 'th'
-      ? ROWS.map((row, index) => ({ ...row, label: THAI_LABELS[index], note: THAI_NOTES[index] }))
-      : ROWS;
-  const copy =
-    locale === 'th'
-      ? {
-          title: 'เปรียบเทียบ AtoAxis กับ WakaTime',
-          intro:
-            'แสดงเฉพาะข้อมูลที่ตรวจสอบได้จากทั้งสองระบบ รวมกรณีที่ WakaTime ทำได้ดีกว่า เพื่อให้ตัดสินใจได้ตรงไปตรงมา',
-          capability: 'ความสามารถ',
-          caption: 'ตารางเปรียบเทียบ AtoAxis และ WakaTime ตรวจสอบเมื่อ สิงหาคม 2026',
-          note: 'รายละเอียดของ WakaTime ตรวจสอบจาก wakatime.com ใน สิงหาคม 2026 ควรดูเอกสารล่าสุดก่อนตัดสินใจ',
-          source: 'แหล่งข้อมูลหลัก',
-          review: 'ทบทวนครั้งถัดไป',
-          nextReview: 'กันยายน 2026',
-        }
-      : {
-          title: 'AtoAxis compared with WakaTime',
-          intro:
-            'Only rows where both products could be verified are listed, including cases where WakaTime is ahead. Check the current documentation before deciding.',
-          capability: 'Capability',
-          caption: 'Feature comparison between AtoAxis and WakaTime, verified August 2026',
-          note: 'WakaTime details verified against wakatime.com in August 2026. Check their current documentation before deciding.',
-          source: 'Primary sources',
-          review: 'Next monthly review',
-          nextReview: NEXT_REVIEW,
-        };
+export function ComparisonSection({
+  highlights = false,
+  locale = 'en',
+}: {
+  /** Only the first rows, with a link to the full table: for pages that are not about this. */
+  highlights?: boolean;
+  locale?: SiteLocale;
+}) {
+  const copy = COPY[locale];
+  const rows = highlights ? ROWS.slice(0, HIGHLIGHT_ROWS) : ROWS;
   return (
     <section className="mkt-reveal mx-auto max-w-4xl px-4 py-20 md:px-6" id="compare">
       <div className="mb-10 text-center">
@@ -166,15 +190,20 @@ export function ComparisonSection({ locale = 'en' }: { locale?: SiteLocale }) {
         tabIndex={0}
       >
         {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
-        <table className="w-full min-w-[36rem] text-sm">
+        {/* Fixed columns on a phone, so both prices are on screen without scrolling sideways. */}
+        <table className="w-full table-fixed text-sm sm:table-auto">
           <caption className="sr-only">{copy.caption}</caption>
           <thead>
             <tr style={{ borderBottom: '1px solid var(--mkt-border)' }}>
-              <th className="p-4 text-left font-medium" scope="col" style={MUTED_STYLE}>
+              <th
+                className="w-[46%] p-2.5 text-left font-medium sm:w-auto sm:p-4"
+                scope="col"
+                style={MUTED_STYLE}
+              >
                 {copy.capability}
               </th>
               <th
-                className="p-4 text-center font-semibold"
+                className="p-2.5 text-center font-semibold sm:p-4"
                 scope="col"
                 style={{
                   color: 'var(--mkt-accent)',
@@ -183,26 +212,29 @@ export function ComparisonSection({ locale = 'en' }: { locale?: SiteLocale }) {
               >
                 AtoAxis
               </th>
-              <th className="p-4 text-center font-medium" scope="col" style={MUTED_STYLE}>
+              <th className="p-2.5 text-center font-medium sm:p-4" scope="col" style={MUTED_STYLE}>
                 WakaTime
               </th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.label} style={{ borderBottom: '1px solid var(--mkt-border)' }}>
-                <th className="p-4 text-left font-normal" scope="row">
-                  {row.label}
+              <tr key={row.label.en} style={{ borderBottom: '1px solid var(--mkt-border)' }}>
+                <th className="p-2.5 text-left font-normal sm:p-4" scope="row">
+                  {row.label[locale]}
                   {row.note ? (
                     <span className="mt-1 block text-xs" style={MUTED_STYLE}>
-                      {row.note}
+                      {row.note[locale]}
                     </span>
                   ) : null}
                 </th>
-                <td className="p-4 text-center" style={{ background: 'var(--mkt-accent-soft)' }}>
+                <td
+                  className="p-2.5 text-center sm:p-4"
+                  style={{ background: 'var(--mkt-accent-soft)' }}
+                >
                   <CellContent cell={row.atoaxis} locale={locale} />
                 </td>
-                <td className="p-4 text-center">
+                <td className="p-2.5 text-center sm:p-4">
                   <CellContent cell={row.wakatime} locale={locale} />
                 </td>
               </tr>
@@ -212,8 +244,7 @@ export function ComparisonSection({ locale = 'en' }: { locale?: SiteLocale }) {
       </div>
 
       <p className="mt-4 text-center text-xs" style={MUTED_STYLE}>
-        {copy.note} WakaTime is a trademark of its respective owner and is not affiliated with
-        AtoAxis.
+        {copy.note} {copy.trademark}
       </p>
       <p className="mt-2 text-center text-xs" style={MUTED_STYLE}>
         {copy.source}:{' '}
@@ -230,8 +261,18 @@ export function ComparisonSection({ locale = 'en' }: { locale?: SiteLocale }) {
             </a>
           </span>
         ))}
-        . {copy.review}: {copy.nextReview}.
+        . {copy.review}: {WAKATIME.nextReview[locale]}.
       </p>
+      {highlights ? (
+        <p className="mt-6 text-center text-sm">
+          <Link
+            className="underline underline-offset-4"
+            href={localizedPath(locale, '/wakatime-alternative')}
+          >
+            {copy.more}
+          </Link>
+        </p>
+      ) : null}
     </section>
   );
 }

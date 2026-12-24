@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthScreen } from '@/components/auth/auth-screen';
+import { WakaclockError } from '@/lib/wakaclock/client';
 import { WakaclockUserProvider } from '@/lib/wakaclock/user-store';
 
 const replace = vi.hoisted(() => vi.fn());
@@ -133,6 +134,29 @@ describe('AuthScreen', () => {
       '/login?next=%2Fdashboard%2Fwakaclock%2Fai'
     );
     expect(screen.getByText(/At least 8 characters/)).toBeInTheDocument();
+  });
+
+  it('speaks Thai from ?lang=th, and keeps it with the destination on every link', async () => {
+    search.value = 'lang=th&next=%2Fdashboard%2Fwakaclock%2Fai';
+    login.mockRejectedValue(new WakaclockError('invalid username or password', 401));
+
+    renderScreen('login');
+
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('เข้าสู่ระบบ');
+    expect(screen.getByRole('link', { name: 'สร้างบัญชี' })).toHaveAttribute(
+      'href',
+      '/register?lang=th&next=%2Fdashboard%2Fwakaclock%2Fai'
+    );
+    expect(screen.getByRole('link', { name: 'English' })).toHaveAttribute(
+      'href',
+      '/login?next=%2Fdashboard%2Fwakaclock%2Fai'
+    );
+    expect(screen.getByRole('link', { name: 'ติดต่อ' })).toHaveAttribute('href', '/th/contact');
+
+    fireEvent.change(screen.getByLabelText('ชื่อผู้ใช้'), { target: { value: 'demo' } });
+    fireEvent.change(screen.getByLabelText('รหัสผ่าน'), { target: { value: 'nope' } });
+    fireEvent.click(screen.getByRole('button', { name: 'เข้าสู่ระบบ' }));
+    expect(await screen.findByText('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง')).toBeInTheDocument();
   });
 
   it('bounces a visitor who is already signed in', async () => {

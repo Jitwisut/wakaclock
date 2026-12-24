@@ -23,9 +23,9 @@ import {
   type SiteLocale,
 } from '@/lib/seo/site';
 
-import { AnswerGuide, hasAnswerGuide } from './answer-guide';
+import { AnswerGuide } from './answer-guide';
 import { ComparisonSection } from './comparison-section';
-import { EarlyAccessForm } from './early-access-form';
+import { CtaSection } from './cta-section';
 import { FaqSection } from './faq-section';
 import {
   type MarketingBlock,
@@ -35,7 +35,7 @@ import {
 } from './marketing-copy';
 import { PageIllustration } from './page-illustration';
 import { PricingSection } from './pricing-section';
-import { productTourSchema } from './product-tour';
+import { ProductTour, productTourSchema } from './product-tour';
 import {
   Breadcrumbs,
   Bullets,
@@ -48,6 +48,7 @@ import {
   Section,
   Subheading,
 } from './prose';
+import { TermsNote } from './terms-note';
 
 export function marketingPageMetadata(path: MarketingPageKey, locale: SiteLocale) {
   const copy = PAGE_COPY[path][locale];
@@ -164,13 +165,11 @@ function PageIndex({ copy, locale }: { copy: ReturnType<typeof getCopy>; locale:
               <a href="#faq">{copy.faq.heading}</a>
             </li>
           ) : null}
-          {hasAnswerGuide(copy.breadcrumbs.at(-1)?.path ?? '', locale) ? (
-            <li>
-              <a href="#answer-guide">
-                {locale === 'th' ? 'สรุปและแหล่งอ้างอิง' : 'Key takeaways and sources'}
-              </a>
-            </li>
-          ) : null}
+          <li>
+            <a href="#answer-guide">
+              {locale === 'th' ? 'สรุปและแหล่งอ้างอิง' : 'Key takeaways and sources'}
+            </a>
+          </li>
         </ol>
       </nav>
     </div>
@@ -195,8 +194,11 @@ function Byline({ locale, path }: { locale: SiteLocale; path: MarketingPageKey }
   );
 }
 
+/** The one page that carries the product video. */
+const TOUR_PAGE: MarketingPageKey = '/developer-analytics';
+
 function pageVariant(path: MarketingPageKey) {
-  if (path === '/contact' || path === '/early-access') return 'utility';
+  if (path === '/contact') return 'utility';
   if (path.startsWith('/docs') || ['/about', '/privacy', '/terms'].includes(path)) {
     return 'editorial';
   }
@@ -246,7 +248,7 @@ function pageSchemas(
     );
   }
   if (copy.faq) schemas.push(faqSchema(copy.faq.entries));
-  if (hasAnswerGuide(path, locale)) schemas.push(productTourSchema(locale));
+  if (path === TOUR_PAGE) schemas.push(productTourSchema(locale));
   if (copy.schema === 'organization') schemas.push(organizationSchema());
   const steps = copy.howTo ? howToSteps(copy.sections) : [];
   if (copy.howTo && steps.length > 0) {
@@ -271,13 +273,6 @@ export function LocalizedMarketingPage({
   }));
   const schemas = pageSchemas(path, locale, copy, breadcrumbs);
 
-  const comparisonIndex =
-    copy.component?.kind === 'comparison'
-      ? copy.sections.findIndex((section) => section.id === copy.component?.afterSectionId)
-      : -1;
-  const firstSections =
-    comparisonIndex >= 0 ? copy.sections.slice(0, comparisonIndex + 1) : copy.sections;
-  const trailingSections = comparisonIndex >= 0 ? copy.sections.slice(comparisonIndex + 1) : [];
   const pricing = copy.component?.kind === 'pricing';
   const introArt = path === '/ai-coding-tracker' || path === '/integrations';
 
@@ -296,6 +291,16 @@ export function LocalizedMarketingPage({
               </p>
             ) : null}
             <PageTitle>{copy.title}</PageTitle>
+            {copy.emailFirst ? (
+              <p className="mkt-email-first">
+                <a className="axis-cta-link" href={`mailto:${ORGANIZATION.email}`}>
+                  {copy.emailFirst}
+                </a>
+                <a className="mkt-email-address" href={`mailto:${ORGANIZATION.email}`}>
+                  {ORGANIZATION.email}
+                </a>
+              </p>
+            ) : null}
             <LeadAnswer>{copy.lead}</LeadAnswer>
             <Byline locale={locale} path={path} />
           </header>
@@ -306,22 +311,25 @@ export function LocalizedMarketingPage({
           <div className="mkt-page-content">
             {pricing ? (
               <>
-                {renderSections(firstSections)}
+                {renderSections(copy.sections)}
                 <PricingSection locale={locale} />
               </>
             ) : (
               <>
-                {renderSections(firstSections.slice(0, 1))}
+                {copy.component?.kind === 'comparison' ? (
+                  <ComparisonSection locale={locale} />
+                ) : null}
+                {locale === 'th' ? <TermsNote copy={copy} /> : null}
+                {renderSections(copy.sections.slice(0, 1))}
                 <PlacedIllustration locale={locale} path={path} placement="body" />
-                {renderSections(firstSections.slice(1))}
+                {renderSections(copy.sections.slice(1))}
               </>
             )}
-            {copy.component?.kind === 'comparison' ? <ComparisonSection locale={locale} /> : null}
-            {trailingSections.length > 0 ? renderSections(trailingSections) : null}
           </div>
         </div>
         <PlacedIllustration locale={locale} path={path} placement="closing" />
-        {hasAnswerGuide(path, locale) ? <AnswerGuide locale={locale} path={path} /> : null}
+        {path === TOUR_PAGE ? <ProductTour locale={locale} /> : null}
+        <AnswerGuide locale={locale} path={path} />
         {renderRelated(copy, locale)}
         <footer className="mkt-page-provenance">
           <p>
@@ -340,10 +348,11 @@ export function LocalizedMarketingPage({
           </div>
         </footer>
       </PageShell>
-      {copy.form ? <EarlyAccessForm locale={locale} sourcePage={`${locale}${path}`} /> : null}
       {copy.faq ? (
         <FaqSection entries={copy.faq.entries} heading={copy.faq.heading} locale={locale} />
       ) : null}
+      {/* Every page ends with the way in. */}
+      <CtaSection locale={locale} />
       {/* Rendered last, not first: see the note in marketing-home-page.tsx. */}
       <JsonLd data={graph(...schemas)} />
     </>

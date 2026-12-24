@@ -86,10 +86,6 @@ function renderHome(locale: SiteLocale): string {
     `URL: ${absoluteUrl(localizedPath(locale, '/'))}\nLanguage: ${locale}`,
     copy.heroLead,
     ...copy.whatIs,
-    copy.keyTakeaways.map((item) => `- ${item}`).join('\n'),
-    ...copy.howItWorks,
-    copy.limitationsIntro,
-    copy.limitations.map((item) => `- ${item}`).join('\n'),
     ...copy.faq.map((entry) => `### ${entry.question}\n\n${entry.answer}`),
   ].join('\n\n');
 }

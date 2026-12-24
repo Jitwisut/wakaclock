@@ -18,7 +18,6 @@ describe('audit answer guides', () => {
     }
   });
   it.each([
-    '/',
     '/teams',
     '/developer-analytics',
     '/wakatime-alternative',
@@ -30,7 +29,7 @@ describe('audit answer guides', () => {
     '/contact',
     '/terms',
     '/privacy',
-    '/early-access',
+    '/join',
     '/docs/getting-started',
     '/integrations/vscode',
   ])('renders extractable facts, a comparison and attributed sources on %s', (path) => {
@@ -45,14 +44,14 @@ describe('audit answer guides', () => {
     expect(container.textContent).toContain('illustrative, not customer research');
   });
 
-  it('renders a Thai answer, table and sources on the Thai homepage', () => {
-    const { container } = render(<AnswerGuide locale="th" path="/" />);
+  it('renders a Thai answer, table and sources on a Thai page', () => {
+    const { container } = render(<AnswerGuide locale="th" path="/pricing" />);
 
     expect(container.textContent).toContain('สรุปสาระสำคัญ');
     expect(container.querySelectorAll('dt')).toHaveLength(4);
-    expect(container.querySelector('table caption')?.textContent).toContain('ตีความ');
+    expect(container.querySelector('table caption')?.textContent).toContain('ราคา');
     expect(container.querySelector('time')?.getAttribute('datetime')).toBe(
-      contentModified('/', 'th')
+      contentModified('/pricing', 'th')
     );
     expect(container.textContent).toContain('ไม่ใช่งานวิจัยหรือข้อมูลลูกค้า');
   });
@@ -70,6 +69,11 @@ describe('audit answer guides', () => {
       expect(container.querySelectorAll('a[href^="/"]').length).toBeGreaterThan(0);
     }
   );
+
+  it('leaves the homepage without a second summary of itself', () => {
+    const { container } = render(<AnswerGuide path="/" />);
+    expect(container).toBeEmptyDOMElement();
+  });
 
   it('does not render a guide for a Thai route with no dedicated guide', () => {
     const { container } = render(<AnswerGuide locale="th" path="/unsupported-fixture" />);

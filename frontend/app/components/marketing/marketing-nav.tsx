@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 import { LinkPending } from '@/components/link-pending';
-import { localizedPath, SITE_NAME, type SiteLocale } from '@/lib/seo/site';
+import { localizedPath, SIGNUP_PATH, SITE_NAME, type SiteLocale } from '@/lib/seo/site';
 
 import { BrandMark } from './brand-mark';
 import { LanguageSwitcher } from './language-switcher';
@@ -63,8 +63,11 @@ export function MarketingNav({ locale = 'en' }: { locale?: SiteLocale }) {
         </nav>
         <div className="axis-nav-controls">
           <LanguageSwitcher locale={locale} />
-          <Link className="axis-nav-login" href="/login">
+          <Link className="axis-nav-login" href={locale === 'th' ? '/login?lang=th' : '/login'}>
             {copy.login}
+          </Link>
+          <Link className="axis-nav-cta" href={localizedPath(locale, SIGNUP_PATH)}>
+            {copy.ctaShort}
           </Link>
           <button
             aria-controls="marketing-mobile-menu"
@@ -103,13 +106,16 @@ export function MarketingNav({ locale = 'en' }: { locale?: SiteLocale }) {
             </span>
             <Link
               className="axis-action"
-              href={localizedPath(locale, '/early-access')}
+              href={localizedPath(locale, SIGNUP_PATH)}
               onClick={() => setOpen(false)}
             >
               {copy.cta}
               <span aria-hidden="true">↗</span>
             </Link>
-            <Link href="/login" onClick={() => setOpen(false)}>
+            <Link
+              href={locale === 'th' ? '/login?lang=th' : '/login'}
+              onClick={() => setOpen(false)}
+            >
               {copy.login}
             </Link>
           </div>

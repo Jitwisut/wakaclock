@@ -69,6 +69,7 @@ import {
   QUALITY_TIERS,
   readDeviceSignals,
 } from '@/components/marketing/time/time-quality';
+import { PlayButton } from '@/components/marketing/time/play-button';
 import { TimeStage, whenIdle } from '@/components/marketing/time/time-stage';
 import {
   getTimeUi,
@@ -689,8 +690,8 @@ describe('TimeExperience', () => {
     ).toBeInTheDocument();
     expect(example).toHaveTextContent(copy.ring.example.source);
     expect(document.querySelector('#features')).not.toBeNull();
-    for (const feature of copy.product.features) {
-      expect(screen.getByRole('heading', { name: feature.title })).toBeInTheDocument();
+    for (const view of copy.product.views) {
+      expect(screen.getByRole('heading', { name: view.title })).toBeInTheDocument();
     }
     expect(screen.getByRole('link', { name: copy.humanAi.evidence.sourceTitle })).toHaveAttribute(
       'href',
@@ -698,7 +699,7 @@ describe('TimeExperience', () => {
     );
     expect(screen.getAllByRole('link', { name: /Join early access/ })[0]).toHaveAttribute(
       'href',
-      '/early-access'
+      '/join'
     );
     expect(screen.getByRole('link', { name: copy.hero.secondary })).toHaveAttribute(
       'href',
@@ -823,6 +824,64 @@ describe('TimeStage', () => {
     expect(screen.getByRole('link', { name: /02/ })).toHaveAttribute('aria-current', 'step');
   });
 
+  it('downloads nothing on a phone until the visitor presses play', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as RenderingContext);
+    const idle = vi.fn(() => 1);
+    Object.assign(window, { requestIdleCallback: idle, cancelIdleCallback: () => {} });
+    setMedia(['max-width']);
+    const labels = TIME_COPY.en.hero.play;
+    const root = mountRoot();
+    render(
+      <TimeStage copy={TIME_COPY.en} rootId="tx-root-test">
+        <PlayButton labels={labels} />
+      </TimeStage>,
+      { container: root.appendChild(document.createElement('div')) }
+    );
+    expect(idle).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('time-canvas')).toBeNull();
+    const button = within(root).getByText(labels.start).closest('button') as HTMLButtonElement;
+    expect(button).toHaveTextContent('30');
+    fireEvent.click(button);
+    expect(screen.getByTestId('time-canvas')).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent(labels.loading);
+  });
+
+  it('leaves someone reading further down alone, and opens when they come back up', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as RenderingContext);
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const idle = vi.fn<(callback: () => void) => number>(() => 1);
+    Object.assign(window, { requestIdleCallback: idle, cancelIdleCallback: () => {} });
+    Object.defineProperty(document, 'readyState', { configurable: true, value: 'complete' });
+    const root = mountRoot();
+    render(
+      <TimeStage copy={TIME_COPY.en} rootId="tx-root-test">
+        <svg />
+      </TimeStage>,
+      { container: root.appendChild(document.createElement('div')) }
+    );
+    act(() => idle.mock.calls[0][0]());
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 900 });
+    act(() => setTimeUi({ sceneStatus: 'ready' }));
+    expect(root.dataset.scene).toBe('loading');
+    expect(screen.queryByText(TIME_COPY.en.demoBadge)).toBeNull();
+    expect(screen.getByTestId('time-canvas')).toHaveAttribute('data-mode', 'demand');
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+    act(() => void window.dispatchEvent(new Event('scroll')));
+    expect(root.dataset.scene).toBe('ready');
+    expect(screen.getByText(TIME_COPY.en.demoBadge)).toBeInTheDocument();
+  });
+
+  it('says so when play was asked for on a device that cannot run it', () => {
+    const labels = TIME_COPY.en.hero.play;
+    act(() => setTimeUi({ sceneStatus: 'fallback', playRequests: 0 }));
+    const { container, rerender } = render(<PlayButton labels={labels} />);
+    expect(container).toBeEmptyDOMElement();
+    act(() => setTimeUi({ playRequests: 1 }));
+    rerender(<PlayButton labels={labels} />);
+    expect(screen.getByRole('status')).toHaveTextContent(labels.unavailable);
+  });
+
   it('copes with a page that has no root or main element', () => {
     setMedia(['reduce']);
     render(
@@ -845,7 +904,7 @@ describe('useTimeScroll', () => {
     root.id = 'scroll-root';
     root.innerHTML =
       '<section data-chapter="0"></section><section data-chapter="1"></section>' +
-      '<section data-chapter="2" data-pin></section>' +
+      '<section data-chapter="2"></section>' +
       '<svg><path class="tx-still-hand"></path></svg>';
     document.body.append(root);
     const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
@@ -853,8 +912,7 @@ describe('useTimeScroll', () => {
 
     expect(scroll.registered).toBeGreaterThan(0);
     expect(root.dataset.scroll).toBe('ready');
-    const [first, second, third, pin] = scroll.triggers as [
-      (typeof scroll.triggers)[number],
+    const [first, second, third] = scroll.triggers as [
       (typeof scroll.triggers)[number],
       (typeof scroll.triggers)[number],
       (typeof scroll.triggers)[number],
@@ -862,7 +920,6 @@ describe('useTimeScroll', () => {
     expect(first.config.start).toBe('top top');
     expect(second.config.end).toBe('bottom center');
     expect(third.config.end).toBe('bottom bottom');
-    expect(pin.config.start).toBe('top top');
 
     // Ordinary scrolling: no snap, and a measured speed in viewports per second.
     timeMotion.teleport = false;
@@ -906,12 +963,6 @@ describe('useTimeScroll', () => {
     act(() => setTimeUi({ sceneStatus: 'ready', midnight: true }));
     act(() => third.config.onUpdate({ progress: 1 }));
     expect(getTimeUi().midnight).toBe(true);
-
-    const pinned = root.querySelector('[data-pin]') as HTMLElement;
-    act(() => pin.config.onUpdate({ progress: 0.25 }));
-    expect(pinned.style.getPropertyValue('--tx-pin')).toBe('0.2500');
-    act(() => pin.config.onRefresh({ progress: 1 }));
-    expect(pinned.style.getPropertyValue('--tx-pin')).toBe('1.0000');
 
     const reveal = observers.at(-1) as ObserverRecord;
     const chapter = root.querySelector('section') as HTMLElement;

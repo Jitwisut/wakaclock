@@ -103,13 +103,15 @@ describe('MarketingNav', () => {
 });
 
 describe('QuickStartSection', () => {
-  it('numbers the steps and quotes the real CLI commands', () => {
+  it('numbers the steps and starts from the WakaTime plugin people already have', () => {
     render(<QuickStartSection locale="en" />);
 
-    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(
-      'Three steps to your first heartbeat'
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Start in three steps');
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent(
+      'api_url = https://api.atoaxis.com/api/v1'
     );
-    expect(screen.getByText('wakaclock-cli config set-key YOUR_API_KEY')).toBeInTheDocument();
+    // The CLI ships with an extension nobody can install yet.
+    expect(document.body.textContent).not.toContain('wakaclock-cli');
     expect(screen.getByText('01')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Read the full setup guide/ })).toHaveAttribute(
       'href',
@@ -132,10 +134,10 @@ describe('CampaignPage', () => {
     render(<CampaignPage locale="en" />);
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Your coding history');
-    expect(screen.getByRole('link', { name: /Get my Early Access key/ })).toHaveAttribute(
-      'href',
-      '#early-access'
-    );
+    const email = screen.getAllByLabelText('Email address');
+    expect(email).toHaveLength(1);
+    // The form sits in the hero, beside the h1, so it is in the first screen.
+    expect(screen.getByRole('heading', { level: 1 }).closest('section')).toContainElement(email[0]);
     expect(screen.getByText(/Early Access is a waiting list, not a checkout/)).toBeInTheDocument();
     expect(screen.getByText(/no free tier at launch/)).toBeInTheDocument();
   });
@@ -188,7 +190,7 @@ describe('FormSubmitButton', () => {
 
 it('closes the mobile menu after each destination, outside pointer, or route change', () => {
   const view = render(<MarketingNav />);
-  for (const href of ['/docs', '/early-access', '/login']) {
+  for (const href of ['/docs', '/join', '/login']) {
     fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
     const menu = document.querySelector('#marketing-mobile-menu')!;
     fireEvent.pointerDown(menu);

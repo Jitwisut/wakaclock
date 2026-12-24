@@ -1,6 +1,6 @@
 import Link from 'next/link';
 
-import { localizedPath, type SiteLocale } from '@/lib/seo/site';
+import { localizedPath, SIGNUP_PATH, type SiteLocale } from '@/lib/seo/site';
 
 export function CtaSection({ locale = 'en' }: { locale?: SiteLocale }) {
   const copy =
@@ -27,7 +27,7 @@ export function CtaSection({ locale = 'en' }: { locale?: SiteLocale }) {
         <p className="mx-auto mt-4 max-w-md text-base" style={{ color: 'var(--mkt-fg-muted)' }}>
           {copy.body}
         </p>
-        <Link className="axis-cta-link" href={localizedPath(locale, '/early-access')}>
+        <Link className="axis-cta-link" href={localizedPath(locale, SIGNUP_PATH)}>
           <span>{copy.cta}</span>
           <span aria-hidden="true" className="axis-cta-arrow">
             ↗
