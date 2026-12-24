@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Temporary, added 2026-12-24. These are the old non-www addresses that Google still
+  treated as the canonical copy after the site moved to www. Listing them asks Google to
+  crawl them again and see the redirect. Not linked from robots.txt or /sitemap.xml.
+  Delete this file and test/sitemap-moved.test.ts once Search Console shows the www pages indexed.
+-->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://atoaxis.com/pricing</loc></url>
+  <url><loc>https://atoaxis.com/ai-coding-tracker</loc></url>
+  <url><loc>https://atoaxis.com/integrations/vscode</loc></url>
+  <url><loc>https://atoaxis.com/integrations</loc></url>
+  <url><loc>https://atoaxis.com/about</loc></url>
+  <url><loc>https://atoaxis.com/contact</loc></url>
+  <url><loc>https://atoaxis.com/join</loc></url>
+  <url><loc>https://atoaxis.com/privacy</loc></url>
+  <url><loc>https://atoaxis.com/th/contact</loc></url>
+</urlset>
