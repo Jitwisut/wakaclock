@@ -265,6 +265,38 @@ pub struct ParseBatch {
     pub warnings: Vec<ParseWarning>,
 }
 
+/// What an [`ActivityPoint`] marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityPointKind {
+    /// The user submitted a prompt.
+    Prompt,
+    /// The agent finished a reply.
+    Reply,
+    /// The agent's file-read tool completed.
+    FileRead,
+}
+
+/// A recorded moment of an agent conversation that is not a file edit. It has no
+/// duration: the server's existing idle-gap rule decides whether two neighbouring
+/// points belong to one session. Prompt and reply text and the path of a file that was
+/// read never enter this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityPoint {
+    /// Stable across re-reads of the same record, and unique per agent. It must satisfy
+    /// [`crate::ai::is_safe_event_id`].
+    pub point_id: String,
+    pub agent: String,
+    pub kind: ActivityPointKind,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub session_id: Option<String>,
+    /// The record's own time. A record without one yields no point.
+    pub occurred_at: DateTime<Utc>,
+    /// Absolute project folder, or `None` when the log does not tell which one it was.
+    pub project_root: Option<PathBuf>,
+}
+
 #[derive(Debug, Error)]
 pub enum AiParseError {
     #[error("transcript not found at {path}")]
@@ -305,6 +337,17 @@ pub trait AiActivityParser: Send + Sync {
         context: &ParseContext,
         cursor: Option<&ParserCursor>,
     ) -> Result<ParseBatch, AiParseError>;
+
+    /// Prompts, replies and file reads recorded after `cursor`, the same cursor that is
+    /// passed to [`Self::parse_since`]. The cursor is not advanced here, so a point may
+    /// be returned again; its ID does not change. Most parsers report none.
+    fn parse_points(
+        &self,
+        _context: &ParseContext,
+        _cursor: Option<&ParserCursor>,
+    ) -> Result<Vec<ActivityPoint>, AiParseError> {
+        Ok(Vec::new())
+    }
 
     /// How this parser's source is addressed. Every existing parser reads JSONL.
     fn source_kind(&self) -> SourceKind {
