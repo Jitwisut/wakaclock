@@ -73,6 +73,7 @@ pub mod topology_handoff;
 pub mod ui_messages;
 pub mod usage;
 pub mod vscdb_kv;
+pub mod vscode_workspace;
 
 pub use adapter::{
     AdapterCatalogEntry, AdapterCatalogV1, AdapterManifest, AdapterRegistry, AdapterRuntime,
@@ -118,9 +119,9 @@ pub use identity::{
     REASON_MISSING_AGENT, REASON_MISSING_MODEL, REASON_MISSING_PROVIDER,
 };
 pub use parser::{
-    AiActivityParser, AiParseError, DiscoveryContext, DiscoveryResult, DiscoveryState, ParseBatch,
-    ParseContext, ParseWarning, ParserContext, ParserCursor, ParserPendingCall, ParserTurnContext,
-    TranscriptLag,
+    ActivityPoint, ActivityPointKind, AiActivityParser, AiParseError, DiscoveryContext,
+    DiscoveryResult, DiscoveryState, ParseBatch, ParseContext, ParseWarning, ParserContext,
+    ParserCursor, ParserPendingCall, ParserTurnContext, TranscriptLag,
 };
 pub use parser_registry::{builtin_parsers, emits_edit_heartbeats, RegisteredParser};
 pub use patch::{

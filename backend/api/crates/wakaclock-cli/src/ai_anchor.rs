@@ -16,9 +16,12 @@
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use wakaclock_core::{
-    ai::{normalize_agent_id, AiConfidence, AiEditEvent, AiEventSource},
+    ai::{
+        is_safe_event_id, normalize_agent_id, ActivityPoint, AiConfidence, AiEditEvent,
+        AiEventSource,
+    },
     api_client::ApiClient,
     broker::BrokerChangeKind,
     config::Config,
@@ -29,6 +32,13 @@ use wakaclock_core::{
 pub(crate) const MAX_ANCHOR_INPUT_BYTES: usize = 16 * 1024;
 /// Agents whose hooks are installed to send anchors.
 const ANCHOR_AGENTS: &[&str] = &["claude-code"];
+/// Tools whose log points may be sent. Empty until each tool is certified against a
+/// real session and the owner turns it on, because every point is a timeline anchor.
+const POINT_AGENTS: &[&str] = &[];
+
+pub(crate) fn sends_points(agent: &str) -> bool {
+    POINT_AGENTS.contains(&agent)
+}
 /// A hook fires at the moment it reports. Older or future times are refused
 /// rather than placed somewhere they would bridge unrelated work.
 const MAX_PAST: ChronoDuration = ChronoDuration::hours(24);
@@ -178,46 +188,98 @@ impl Anchor {
     }
 
     pub(crate) fn heartbeat(&self, config: &Config) -> Heartbeat {
-        let event_id = self.event_id();
-        let event = AiEditEvent {
-            event_id: event_id.clone(),
-            agent: self.agent.clone(),
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            session_id: self.session_id.clone(),
-            turn_id: None,
-            identity_message_id: None,
-            identity_status: None,
-            identity_reason: None,
-            identity_source: None,
-            tool_event_id: None,
-            producer_surface: None,
-            occurred_at: self.occurred_at,
-            entity: self.project_root.clone(),
-            project_root: Some(self.project_root.clone()),
-            change_kind: BrokerChangeKind::Modify,
-            previous_entity: None,
-            lines_added: None,
-            lines_deleted: None,
-            input_tokens: None,
-            output_tokens: None,
-            source: AiEventSource::AgentHook,
-            confidence: AiConfidence::Verified,
-        };
-        // The shared builder gives the same identity, attribution, project and
-        // machine fields as every other AI heartbeat; the anchor then drops every
-        // claim of work: not a write, no lines, no active time, no segment.
-        let mut heartbeat = crate::build_ai_heartbeat(config, &event, 0.0);
-        heartbeat.user_agent = "wakaclock-cli/ai-anchor".to_string();
-        heartbeat.heartbeat_id = Some(event_id);
-        heartbeat.is_write = false;
-        heartbeat.language = None;
-        heartbeat.ai_lines_added = None;
-        heartbeat.ai_lines_deleted = None;
-        heartbeat.active_seconds = Some(0.0);
-        heartbeat.activity_segments.clear();
-        heartbeat
+        anchor_heartbeat(
+            config,
+            AiEditEvent {
+                provider: self.provider.clone(),
+                model: self.model.clone(),
+                session_id: self.session_id.clone(),
+                ..anchor_event(
+                    AiEventSource::AgentHook,
+                    self.event_id(),
+                    &self.agent,
+                    self.occurred_at,
+                    &self.project_root,
+                )
+            },
+        )
     }
+}
+
+/// The same point read from a tool's own log. `None` when it cannot be sent: it has
+/// no absolute project folder to stand on, or its ID is not safe to transport.
+pub(crate) fn point_heartbeat(config: &Config, point: &ActivityPoint) -> Option<Heartbeat> {
+    let root = point.project_root.as_ref()?;
+    if !root.is_absolute() || !is_safe_event_id(&point.point_id) {
+        return None;
+    }
+    Some(anchor_heartbeat(
+        config,
+        AiEditEvent {
+            provider: point.provider.clone(),
+            model: point.model.clone(),
+            session_id: point.session_id.clone(),
+            ..anchor_event(
+                AiEventSource::Transcript,
+                point.point_id.clone(),
+                &point.agent,
+                point.occurred_at,
+                root,
+            )
+        },
+    ))
+}
+
+/// What a hook anchor and a log point have in common: a verified point on the
+/// project root that claims no file, no lines and no tokens.
+fn anchor_event(
+    source: AiEventSource,
+    event_id: String,
+    agent: &str,
+    occurred_at: DateTime<Utc>,
+    root: &Path,
+) -> AiEditEvent {
+    AiEditEvent {
+        event_id,
+        agent: agent.to_string(),
+        provider: None,
+        model: None,
+        session_id: None,
+        turn_id: None,
+        identity_message_id: None,
+        identity_status: None,
+        identity_reason: None,
+        identity_source: None,
+        tool_event_id: None,
+        producer_surface: None,
+        occurred_at,
+        entity: root.to_path_buf(),
+        project_root: Some(root.to_path_buf()),
+        change_kind: BrokerChangeKind::Modify,
+        previous_entity: None,
+        lines_added: None,
+        lines_deleted: None,
+        input_tokens: None,
+        output_tokens: None,
+        source,
+        confidence: AiConfidence::Verified,
+    }
+}
+
+/// The shared builder gives the same identity, attribution, project and machine
+/// fields as every other AI heartbeat; the anchor then drops every claim of work:
+/// not a write, no lines, no active time, no segment.
+fn anchor_heartbeat(config: &Config, event: AiEditEvent) -> Heartbeat {
+    let mut heartbeat = crate::build_ai_heartbeat(config, &event, 0.0);
+    heartbeat.user_agent = "wakaclock-cli/ai-anchor".to_string();
+    heartbeat.heartbeat_id = Some(event.event_id);
+    heartbeat.is_write = false;
+    heartbeat.language = None;
+    heartbeat.ai_lines_added = None;
+    heartbeat.ai_lines_deleted = None;
+    heartbeat.active_seconds = Some(0.0);
+    heartbeat.activity_segments.clear();
+    heartbeat
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -250,7 +312,6 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use wakaclock_core::heartbeat::{ActorType, EntityType};
 
     /// A project root that exists for the duration of one test.
@@ -455,5 +516,93 @@ mod tests {
         editor.time = anchor.time + 1.0;
         assert!(!editor.is_duplicate_of(&anchor));
         assert!(!anchor.is_duplicate_of(&editor));
+    }
+
+    const EXPECTED_HOOK_ANCHOR: &str = r#"{"active_seconds":0.0,"actor_confidence":1.0,"actor_type":"ai_verified","ai_agent":"claude-code","ai_confidence":"verified","ai_event_id":"anchor-v1-4619f7da6b7f360f0b59e414ea13c7d9ab0216e4","ai_lines_added":null,"ai_lines_deleted":null,"ai_model":"claude-x","ai_provider":"anthropic","ai_source":"agent_hook","ast_confidence":null,"ast_language":null,"branch":null,"category":"coding","chars_added":null,"chars_deleted":null,"cursor_position":null,"date":"2026-12-08","dependencies":[],"entity":"ROOT","entity_type":"file","heartbeat_id":"anchor-v1-4619f7da6b7f360f0b59e414ea13c7d9ab0216e4","human_lines_added":null,"human_lines_deleted":null,"identity_schema_version":1,"identity_source":"agent_hook","identity_status":"confirmed","is_ai_generated":true,"is_write":false,"keystrokes":null,"language":null,"line_number":null,"lines":null,"project":null,"revision":0,"session_id":"session-1","time":1796724000.0,"user_agent":"wakaclock-cli/ai-anchor"}"#;
+
+    fn point(root: Option<PathBuf>) -> ActivityPoint {
+        ActivityPoint {
+            point_id: "copilot-point-1".into(),
+            agent: "copilot".into(),
+            kind: wakaclock_core::ai::ActivityPointKind::Reply,
+            provider: Some("github".into()),
+            model: Some("model-x".into()),
+            session_id: Some("session-1".into()),
+            occurred_at: now(),
+            project_root: root,
+        }
+    }
+
+    #[test]
+    fn a_log_point_is_the_same_anchor_from_a_transcript() {
+        let root = tempdir();
+        let heartbeat = point_heartbeat(&Config::default(), &point(Some(root.path().into())))
+            .expect("sendable");
+        assert_eq!(heartbeat.heartbeat_id.as_deref(), Some("copilot-point-1"));
+        assert_eq!(heartbeat.ai_event_id.as_deref(), Some("copilot-point-1"));
+        assert_eq!(heartbeat.entity, root.path().to_string_lossy());
+        assert_eq!(heartbeat.ai_source.as_deref(), Some("transcript"));
+        assert_eq!(heartbeat.ai_agent.as_deref(), Some("copilot"));
+        assert_eq!(heartbeat.user_agent, "wakaclock-cli/ai-anchor");
+        assert_eq!(heartbeat.time, now().timestamp() as f64);
+        assert_eq!(heartbeat.session_id.as_deref(), Some("session-1"));
+        assert!(!heartbeat.is_write);
+        assert!(heartbeat.is_ai_generated);
+        assert_eq!(heartbeat.language, None);
+        assert_eq!(heartbeat.ai_lines_added, None);
+        assert_eq!(heartbeat.ai_lines_deleted, None);
+        assert_eq!(heartbeat.active_seconds, Some(0.0));
+        assert!(heartbeat.activity_segments.is_empty());
+        assert!(heartbeat.validate().is_ok());
+    }
+
+    #[test]
+    fn a_log_point_without_an_absolute_project_is_not_sendable() {
+        let config = Config::default();
+        assert!(point_heartbeat(&config, &point(None)).is_none());
+        assert!(point_heartbeat(&config, &point(Some("relative/dir".into()))).is_none());
+    }
+
+    #[test]
+    fn no_tool_sends_log_points_yet() {
+        for agent in [
+            "copilot",
+            "cursor",
+            "windsurf",
+            "claude-code",
+            "codex",
+            "gemini-cli",
+            "antigravity",
+        ] {
+            assert!(!sends_points(agent), "{agent}");
+        }
+    }
+
+    #[test]
+    fn hook_anchor_heartbeat_is_exactly_this() {
+        let root = tempdir();
+        let anchor = Anchor::parse(
+            &input(
+                root.path(),
+                "file_read",
+                serde_json::json!({"call_id": "toolu_1", "provider": "anthropic", "model": "claude-x"}),
+            ),
+            now(),
+        )
+        .unwrap();
+        let mut heartbeat = serde_json::to_value(anchor.heartbeat(&Config::default())).unwrap();
+        for field in [
+            "created_at",
+            "user_id",
+            "machine",
+            "editor",
+            "operating_system",
+        ] {
+            heartbeat.as_object_mut().unwrap().remove(field);
+        }
+        let text = serde_json::to_string(&heartbeat)
+            .unwrap()
+            .replace(&*root.path().to_string_lossy(), "ROOT");
+        assert_eq!(text, EXPECTED_HOOK_ANCHOR);
     }
 }
