@@ -106,6 +106,7 @@ Not covered: inline completions, links inside reply text, undone timeline operat
 | Lines | reported counts, else a single-file unified diff, else the content of a created file; else unknown |
 | Activity points | user text = prompt, assistant text = reply, completed `read_file` = file read; `createdAt` only |
 | Usage | assistant bubble `tokenCount` once the bubble is at least two minutes old; model from the bubble; provider unset (the editor routes to several model vendors); prompt counts not yet derived |
+| First read | starts at the newest 1500 bubbles; older chats are never visited |
 | Re-reads | a window of recent rowids is re-read each pass because bubbles are updated in place; event, point and usage IDs are stable, so downstream delivery stays idempotent |
 | Sending | usage only; edits and points stay local dry-run evidence until certified |
 
