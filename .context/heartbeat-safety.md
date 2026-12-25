@@ -56,6 +56,14 @@ AtoAxis 3h 6m เทียบกับ WakaTime 3h 4m จากการใช�
 
 ## Approval gate — ต้องถามก่อนแก้
 
+2026-12-26 owner approved five-phase usage resilience work. Scope includes
+account-bound queue retries, request model evidence, receipt checks, health
+and pre-repair evidence tables, and filling verified null costs on new facts
+only. Back up and test local CLI/server with three agents and both Sync UIs.
+No heartbeat replay, changes to duration rules or historical recovery.
+The owner subsequently approved committing and pushing this work to
+`codex/consistent-activity-summary` only.
+
 2026-12-26 owner approved daily official API price sync, dated local history
 and ingestion lookup. Keep unresolved changes unpriced. Test, back up and
 install the local updater/server, commit and push the task branch only.

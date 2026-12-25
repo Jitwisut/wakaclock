@@ -1187,6 +1187,25 @@ impl ApiClient {
         })
     }
 
+    /// Verify a bounded set of already acknowledged, sanitized records.
+    pub async fn check_ai_usage(&self, body: &Value) -> AppResult<Vec<(String, String)>> {
+        if crate::runtime::paused("delivery") {
+            return Err(AppError::RuntimePaused);
+        }
+        let response = self
+            .client
+            .post(format!("{}/api/v1/ai/usage/check", self.config.server_url))
+            .timeout(std::time::Duration::from_secs(10))
+            .json(body)
+            .send()
+            .await?;
+        Self::error_for_status_with_body(Self::reject_unauthorized(response)?)
+            .await?
+            .json()
+            .await
+            .map_err(|_| AppError::Protocol("invalid usage receipt".into()))
+    }
+
     /// Upload a metadata-only AI diagnostics snapshot.  Diagnostics are optional
     /// health telemetry; callers should treat a failed upload as non-fatal and keep
     /// local setup/doctor output available.

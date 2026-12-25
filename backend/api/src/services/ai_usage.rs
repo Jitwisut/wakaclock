@@ -1,3 +1,4 @@
+pub mod health;
 mod history;
 mod pricing;
 

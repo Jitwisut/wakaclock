@@ -396,9 +396,14 @@ fn parse_codex_rollout_usage(contents: &str) -> Vec<AiUsageRecord> {
             occurred_at: at,
             agent: "codex".into(),
             provider: provider.clone(),
-            model: if kind == "token_usage_record" && payload["turn_id"].as_str() != turn.as_deref()
-            {
-                None
+            // A response can finish after the next turn has already started.
+            // Its own model is authoritative only after verifying thread + response ID.
+            model: if kind == "token_usage_record" {
+                normalize_identity_model(payload["model"].as_str()).or_else(|| {
+                    (turn.is_some() && payload["turn_id"].as_str() == turn.as_deref())
+                        .then(|| model.clone())
+                        .flatten()
+                })
             } else {
                 model.clone()
             },
@@ -932,6 +937,21 @@ mod tests {
         assert_eq!(parsed[0].output_tokens, None);
         assert_eq!(parsed[0].model, None);
         assert_eq!(parsed[0].ai_session_id, "native-old");
+    }
+
+    #[test]
+    fn late_response_uses_its_own_model_without_borrowing_the_next_turn() {
+        let text = [
+            r#"{"type":"session_meta","payload":{"id":"s"}}"#,
+            r#"{"type":"turn_context","payload":{"turn_id":"b","model":"context-model"}}"#,
+            r#"{"type":"token_usage_record","timestamp":"2026-12-01T10:00:00Z","payload":{"thread_id":"s","turn_id":"a","response_id":"r","model":"gpt-6-sol","usage":{"input_tokens":10}}}"#,
+        ].join("\n");
+        let rows = parse_codex_usage_str(&text);
+        assert_eq!(rows[0].model.as_deref(), Some("gpt-6-sol"));
+        let no_model = parse_codex_usage_str(&text.replace(r#""model":"gpt-6-sol","#, ""));
+        assert_eq!(no_model[0].model, None);
+        assert_eq!(rows[0].usage_event_id, no_model[0].usage_event_id);
+        assert_eq!(rows[0].input_tokens, no_model[0].input_tokens);
     }
 
     #[test]

@@ -22,6 +22,64 @@ use wakaclock_core::ai::{AiUsageIngestReportV2, AiUsageProcessingState, AiUsageR
 const MAX_USAGE_EVENTS_PER_REQUEST: usize = 2_000;
 const CONTRACT_V2: &str = "2";
 
+pub async fn check(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<crate::services::ai_usage::health::Check>,
+) -> Result<Response, Response> {
+    let user_id = auth::resolve_user_id(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?
+        .ok_or_else(|| auth::unauthorized().into_response())?;
+    if !auth::require_scope(&state, &headers, "write_logged_time")
+        .await
+        .map_err(IntoResponse::into_response)?
+    {
+        return Err(auth::forbidden_scope("write_logged_time").into_response());
+    }
+
+    if !body.valid() {
+        return Err(app_error(StatusCode::BAD_REQUEST, "invalid usage check"));
+    }
+    state
+        .ai_usage_service
+        .check_usage(user_id, body)
+        .await
+        .map(|v| Json(v).into_response())
+        .map_err(health_error)
+}
+
+fn health_error(error: anyhow::Error) -> Response {
+    warn!(cause=%error,"AI usage verification unavailable");
+    app_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "AI usage verification unavailable",
+    )
+}
+
+pub async fn health(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let user_id = auth::resolve_user_id(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?
+        .ok_or_else(|| auth::unauthorized().into_response())?;
+    if !auth::require_scope(&state, &headers, "read_logged_time")
+        .await
+        .map_err(IntoResponse::into_response)?
+    {
+        return Err(auth::forbidden_scope("read_logged_time").into_response());
+    }
+
+    state
+        .ai_usage_service
+        .data_health(user_id)
+        .await
+        .map(|v| Json(v).into_response())
+        .map_err(health_error)
+}
+
 /// POST /api/v1/ai/usage
 ///
 /// Usage events are keyed by the provider's stable message id and the authenticated

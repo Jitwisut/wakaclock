@@ -153,6 +153,25 @@ impl History {
     }
 }
 
+impl History {
+    pub(super) fn freshness(&self) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.providers
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        serde_json::json!({
+                            "checked_at": v.checked_at,
+                            "pending":v.models.values().filter(|m|m.pending).count()
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

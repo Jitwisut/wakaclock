@@ -66,6 +66,8 @@ pub fn router(app_state: Arc<AppState>) -> Router {
             post(heartbeats::create_bulk).delete(heartbeats::delete_bulk),
         )
         .route("/ai/usage", post(ai_usage::ingest))
+        .route("/ai/usage/check",post(ai_usage::check))
+        .route("/ai/usage/health",get(ai_usage::health))
         .route("/ai/identity/repair", post(ai_identity::repair))
         .route("/ai/diagnostics", post(ai_diagnostics::ingest))
         .route("/ai/diagnostics/v2", post(ai_diagnostics::ingest_v2))
