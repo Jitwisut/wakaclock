@@ -11,8 +11,7 @@ Claude Code in that subtree) and
 **template layer**: full command list, Prettier settings, Storybook location,
 coverage thresholds, path alias, commit conventions. Do not restate them.
 
-This file covers what they do not: the **product layer**, and where they are
-stale.
+This file covers the **product layer**.
 
 ## Product vs template
 
@@ -294,26 +293,13 @@ sets `no-restricted-imports` to **error** on `zustand`:
 
 The dependency was removed on 2026-12-22. Never add a zustand store.
 
-## Where the existing docs are stale
+## Local development
 
-Flag these rather than trusting them:
-
-1. Zustand — forbidden by lint and no longer installed (above).
-2. Env vars — the docs list `DATABASE_URL`, `AUTH_SECRET`, `ARCJET_KEY`; the
-   variable the product actually needs is `NEXT_PUBLIC_WAKACLOCK_API_URL`.
-   See [../environment.md](../environment.md).
-3. `proxy.ts` redirect behaviour and the "8 theme presets" description predate
-   the wakaclock dashboard — verify against
-   [../../frontend/app/proxy.ts](../../frontend/app/proxy.ts) before relying on it.
-4. Package manager is ambiguous — [../commands.md](../commands.md).
-
-## In-flight work
-
-The auth surface is mid-refactor in the working tree: `app/(account)/`,
-`components/auth/` and `test/auth-screen.test.tsx` are untracked, while
-`components/wakaclock/auth-panel.tsx` and the `login/v1|v2`, `register/v1|v2`
-pages are deleted. Read the working tree, not the last commit, and expect
-churn here.
+Use npm in `frontend/app`. See [commands](../commands.md) for validation.
+The [proxy](../../frontend/app/proxy.ts) redirects only `/dashboard` to
+`/dashboard/wakaclock`. Login and registration live under `app/(account)/`.
+The API origin defaults to `http://localhost:8080` and can be overridden with
+`NEXT_PUBLIC_WAKACLOCK_API_URL` in `.env.local`.
 
 ## Styling
 

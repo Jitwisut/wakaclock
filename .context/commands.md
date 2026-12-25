@@ -57,7 +57,7 @@ Netlify and CI use `npm ci`; do not regenerate a pnpm or yarn lockfile.
 
 ```bash
 make infra-up        # Postgres, ClickHouse, Redis, RabbitMQ
-make infra-kafka-up  # Redpanda — opt-in, `kafka` compose profile
+make infra-kafka-up  # start Redpanda separately
 make infra-down      # stops everything, Redpanda included
 make logs
 make help
@@ -65,8 +65,7 @@ make help
 
 `docker-compose.yml` is the supported local stack.
 
-Redpanda is started by the local baseline and is consumed only by feature-enabled
-workers. Use `make dev-heartbeat-enrichment`, `make dev-ai-usage-ingest` or
+The Makefile starts four services with `infra-up`. Run `make infra-kafka-up` for Redpanda. Use `make dev-heartbeat-enrichment`, `make dev-ai-usage-ingest` or
 `make dev-ai-usage-verifier` after setting the matching rollout mode.
 
 RabbitMQ adapter tests are opt-in like the ClickHouse ones and need their own

@@ -3,7 +3,7 @@
 ## The mechanism — Existing Convention
 
 There is **no migration tool** (no refinery, no sqlx-migrate, no goose).
-Migrations are Rust code that runs at every server start.
+Rust selects migrations at startup according to the configured stores and writers.
 
 ### ClickHouse
 
@@ -12,23 +12,22 @@ containing `CREATE TABLE IF NOT EXISTS` / `CREATE MATERIALIZED VIEW IF NOT
 EXISTS` / `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` statements. Example:
 [../../backend/api/src/repository/heartbeat.rs](../../backend/api/src/repository/heartbeat.rs).
 
-[../../backend/api/src/main.rs](../../backend/api/src/main.rs) calls each
-`migrate()` in a fixed sequence and aborts startup on the first failure.
+[../../backend/api/src/main.rs](../../backend/api/src/main.rs) uses `api_requires_clickhouse()` to decide whether to run `migrate_clickhouse`. Direct and verification writers need it. In Kafka-only mode the fact sink owns ClickHouse migrations.
 
 ### PostgreSQL
 
-One file,
-[../../backend/api/migrations/postgres/001_phase10_foundation.sql](../../backend/api/migrations/postgres/001_phase10_foundation.sql),
-embedded with `include_str!` and applied via `batch_execute` in
-`PostgresClient::migrate()`. Runs only when `POSTGRES_URL` is configured.
+When PostgreSQL is configured, [PostgresClient::migrate()](../../backend/api/src/infrastructure/postgres.rs)
+takes an advisory lock and applies the embedded [SQL files](../../backend/api/migrations/postgres/)
+via `batch_execute`. Follow the order in the Rust array. For example, browser OAuth
+(029) runs after the foundation and before presence (002). Two files use prefix 007.
 
 ## Ordering is load-bearing
 
-`main.rs` runs, in this order: `heartbeat_repo`, `project_merge_repo`,
+`main.rs` runs ClickHouse migrations in this order: `heartbeat_repo`, `matched_authorship_repo`, `project_merge_repo`,
 `project_rule_repo`, `analytics_repo`, `external_duration_repo`,
 `follow_up_repo`, `account_analytics_repo`, `ai_usage_repo`,
 **`project_identity_repo`**, `reprocess_service`, `org_repo`, `team_repo`,
-`coworking_session_repo`, then PostgreSQL.
+`coworking_session_repo`, then `session_revocation`. PostgreSQL follows when configured.
 
 `project_identity_repo` **must** run after `heartbeat_repo` and `analytics_repo`:
 it widens `heartbeats` and `project_daily` with a nullable `project_id`, so both
@@ -50,10 +49,7 @@ that block casually.
 5. If the change affects a derived rollup, confirm the reprocess path
    (`analytics_reprocess_audits`, `POST /api/v1/analytics/rebuild`) can rebuild
    it.
-6. For PostgreSQL, append to `001_phase10_foundation.sql`. The whole file is
-   re-executed each boot, so every statement in it must be idempotent too.
-   `PostgresClient` has a test asserting expected `CREATE TABLE IF NOT EXISTS
-   <table>` strings are present in the file — keep that literal form.
+6. For PostgreSQL, add an idempotent numbered SQL file, register it with `include_str!` in the migration sequence and test its place in the order.
 
 ## Known drift
 
