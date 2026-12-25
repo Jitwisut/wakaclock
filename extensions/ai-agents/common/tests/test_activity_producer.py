@@ -53,6 +53,37 @@ class ProducerTests(unittest.TestCase):
         metadata = producer.sanitize('antigravity', {'hook_event_name': 'PostToolUse', 'conversationId': 'fixture', 'workspacePaths': ['/fixture'], 'stepIdx': 2, 'toolCall': {'args': 'SENSITIVE'}, 'error': 'SENSITIVE', 'transcriptPath': 'SENSITIVE'})
         self.assertTrue(metadata['failed']); self.assertEqual(metadata['stepIdx'], 2)
         self.assertNotIn('SENSITIVE', json.dumps(metadata))
+    def test_empty_antigravity_workspace_preserves_private_marker_without_retry(self):
+        profile = {**self.profile(), 'adapter_id': 'antigravity'}
+        for event in ('PostToolUse', 'PostInvocation', 'Stop'):
+            with tempfile.TemporaryDirectory() as root, patch.object(producer.subprocess, 'run') as invoke:
+                raw = {'hook_event_name': event, 'workspacePaths': [], 'conversationId': 'fixture',
+                       'prompt': 'PRIVATE', 'toolCall': {'args': 'PRIVATE'}}
+                self.assertEqual(producer.run(profile, raw, Path(root)), 'workspace_unresolved')
+                invoke.assert_not_called()
+                state = Path(root) / '.wakaclock'
+                files = list((state / 'native-producer-unresolved' / profile['scope_id']).glob('*.json'))
+                self.assertEqual(len(files), 1)
+                self.assertNotIn('PRIVATE', files[0].read_text())
+                record = json.loads(files[0].read_text())
+                self.assertEqual(record['observation_id'], files[0].stem)
+                self.assertEqual(record['metadata']['workspacePaths'], [])
+                self.assertEqual(primary_files((state / 'native-producer-spool').rglob('*.json')), [])
+
+    def test_missing_workspace_does_not_block_an_independently_proven_file_change(self):
+        profile = {**self.profile(), 'adapter_id': 'antigravity'}
+        raw = {'hook_event_name': 'PostToolUse', 'workspacePaths': [], 'conversationId': 'fixture',
+               'cwd': '/workspace/project', 'stepIdx': 9,
+               'toolCall': {'name': 'write_file', 'args': {'Path': '/workspace/project/file.rs',
+                            'Content': 'line one\nline two', 'Overwrite': False}}}
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(producer.run(profile, raw, Path(root)), 'workspace_unresolved')
+            files = primary_files((Path(root) / '.wakaclock/native-producer-spool').rglob('*.json'))
+            self.assertEqual(len(files), 1)
+            record = json.loads(files[0].read_text())
+            self.assertEqual(record['kind'], 'file_mutation')
+            self.assertEqual(record['metadata']['lines_added'], 2)
+
     def test_cline_milliseconds_preserve_exact_observation_time(self):
         metadata = producer.sanitize('cline', {**self.raw(), 'timestamp': '1791313293123'})
         self.assertEqual(metadata['timestamp'], '2026-10-06T19:01:33.123000Z')
