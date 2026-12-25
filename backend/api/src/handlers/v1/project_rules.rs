@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::project_rule::ProjectRuleRow;
@@ -58,7 +59,7 @@ pub async fn list(
         .project_rule_service
         .list_by_user(user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(ProjectRulesResponse {
         data: rows.into_iter().map(ProjectRuleItem::from).collect(),
@@ -85,7 +86,16 @@ pub async fn upsert(
             payload.is_active.unwrap_or(true),
         )
         .await
-        .map_err(|e| app_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        .map_err(|error| {
+            failure::invalid_or_internal(
+                error,
+                &[
+                    "pattern cannot be empty",
+                    "project_name cannot be empty",
+                    "invalid regex pattern:",
+                ],
+            )
+        })?;
 
     Ok(Json(ProjectRuleMutationResponse {
         status: "ok".to_string(),
@@ -105,7 +115,7 @@ pub async fn delete(
         .project_rule_service
         .delete(user_id, rule_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(DeleteResponse {
         status: "ok".to_string(),
@@ -125,8 +135,4 @@ impl From<ProjectRuleRow> for ProjectRuleItem {
             updated_at: row.updated_at,
         }
     }
-}
-
-fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg })))
 }

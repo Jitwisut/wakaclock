@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::project_merge::ProjectMergeRow;
@@ -54,7 +55,7 @@ pub async fn list(
         .project_merge_service
         .list_by_user(user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(ProjectMergesResponse {
         data: rows.into_iter().map(ProjectMergeItem::from).collect(),
@@ -79,7 +80,17 @@ pub async fn upsert(
             payload.target_project,
         )
         .await
-        .map_err(|e| app_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        .map_err(|error| {
+            failure::invalid_or_internal(
+                error,
+                &[
+                    "source_project cannot be empty",
+                    "target_project cannot be empty",
+                    "source_project and target_project cannot be the same",
+                    "circular merge detected",
+                ],
+            )
+        })?;
 
     Ok(Json(ProjectMergeMutationResponse {
         status: "ok".to_string(),
@@ -99,7 +110,7 @@ pub async fn delete(
         .project_merge_service
         .delete(user_id, merge_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(DeleteResponse {
         status: "ok".to_string(),
@@ -117,8 +128,4 @@ impl From<ProjectMergeRow> for ProjectMergeItem {
             updated_at: row.updated_at,
         }
     }
-}
-
-fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg })))
 }

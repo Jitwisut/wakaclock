@@ -16,13 +16,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::org::OrgRow;
-
-fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg })))
-}
 
 #[derive(Debug, Serialize)]
 pub struct OrgItem {
@@ -70,7 +67,7 @@ pub async fn create(
         .org_service
         .create(user_id, payload.name)
         .await
-        .map_err(|e| app_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        .map_err(failure::rejected_or_internal)?;
 
     Ok(Json(OrgResponse { data: org.into() }))
 }
@@ -88,7 +85,7 @@ pub async fn list(
         .org_service
         .list_for_user(user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(OrgsResponse {
         data: orgs.into_iter().map(OrgItem::from).collect(),

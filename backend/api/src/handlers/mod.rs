@@ -1,4 +1,5 @@
 pub mod enterprise;
+pub(crate) mod failure;
 pub mod oauth;
 pub mod presence_v2;
 pub mod public;

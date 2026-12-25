@@ -18,10 +18,10 @@ use futures::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::infrastructure::presence_store::{JoinError, Point};
 use crate::middleware::auth;
-use crate::services::authorization::AuthorizationDenied;
 
 fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(serde_json::json!({ "error": msg })))
@@ -36,7 +36,7 @@ async fn username_for(
         .get_current(user_id)
         .await
         .map(|resp| resp.data.username)
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+        .map_err(failure::internal)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -92,7 +92,7 @@ async fn resolve_team_name(
         .team_service
         .is_member(team_id, user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
     if !is_member {
         return Err(app_error(
             StatusCode::FORBIDDEN,
@@ -104,7 +104,7 @@ async fn resolve_team_name(
         .team_service
         .get(team_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+        .map_err(failure::internal)?
         .ok_or_else(|| app_error(StatusCode::NOT_FOUND, "team not found"))?;
 
     Ok(team.name)
@@ -136,14 +136,7 @@ pub async fn join_room(
         .team_service
         .require_room_access(room.team_id, user_id)
         .await
-        .map_err(|e| {
-            let status = if e.is::<AuthorizationDenied>() {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            app_error(status, &e.to_string())
-        })?;
+        .map_err(failure::rejected_or_internal)?;
     let username = username_for(&state, user_id).await?;
 
     state
@@ -177,7 +170,7 @@ pub async fn leave_room(
         .coworking_session_service
         .leave(room_id, user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(RoomActionResponse { status: "left" }))
 }
@@ -275,7 +268,9 @@ pub async fn start_or_join_session(
         .coworking_session_service
         .start_or_join(room_id, team_id, user_id, payload.with_user_id)
         .await
-        .map_err(|e| app_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        .map_err(|error| {
+            failure::invalid_or_internal(error, &["a session needs two different people"])
+        })?;
 
     Ok(Json(RoomActionResponse { status: "ok" }))
 }
@@ -302,7 +297,7 @@ pub async fn leave_session(
         .coworking_session_service
         .leave(room_id, user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(RoomActionResponse { status: "left" }))
 }

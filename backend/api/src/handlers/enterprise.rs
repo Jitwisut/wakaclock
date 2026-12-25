@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::enterprise::{ScimPatchRequest, ScimUserInput, UpsertSsoRequest};
@@ -426,10 +427,7 @@ fn service_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
         };
         return (status, Json(json!({ "error": typed.to_string() })));
     }
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({ "error": error.to_string() })),
-    )
+    failure::unavailable(error)
 }
 
 fn client_or_service_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
@@ -440,15 +438,14 @@ fn client_or_service_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
         return service_error(error);
     }
     let message = error.to_string();
-    let status = if message.contains("required")
+    if message.contains("required")
         || message.contains("invalid")
         || message.contains("must")
         || message.contains("cannot")
         || message.contains("too long")
     {
-        StatusCode::BAD_REQUEST
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": message })))
     } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
-    (status, Json(json!({ "error": message })))
+        failure::unavailable(error)
+    }
 }
