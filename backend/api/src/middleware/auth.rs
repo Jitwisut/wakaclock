@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::infrastructure::app::AppState;
+use crate::infrastructure::error_log;
 
 pub const API_KEY_PREFIX: &str = "wcl_";
 const SESSION_TTL_SECONDS: i64 = 60 * 60 * 24; // 24h
@@ -166,8 +167,9 @@ pub type AuthFailure = (axum::http::StatusCode, axum::Json<serde_json::Value>);
 
 /// A store failure is not evidence that a credential was revoked. Never turn it
 /// into a 401: clients would erase valid sessions and stop retrying delivery.
-fn store_unavailable<E>(_error: E) -> AuthFailure {
-    tracing::warn!("credential store lookup failed");
+fn store_unavailable(error: impl Into<anyhow::Error>) -> AuthFailure {
+    let cause = error_log::cause(&error.into());
+    tracing::warn!(%cause, "credential store lookup failed");
     (
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         axum::Json(serde_json::json!({"error": "authentication service temporarily unavailable"})),

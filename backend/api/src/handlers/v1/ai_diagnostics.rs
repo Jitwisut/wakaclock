@@ -13,6 +13,7 @@ use wakaclock_core::ai::{
     AiDiagnosticsReport, AiDiagnosticsReportV2, CertificationTuple, VerificationStatus,
 };
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::ai_diagnostics::{AiDiagnosticsResponse, AiDiagnosticsV2Response};
@@ -112,7 +113,7 @@ pub async fn get_v2(
         .ai_diagnostics_service
         .latest_v2_bounded(user_id)
         .await
-        .map_err(|error| app_error(StatusCode::SERVICE_UNAVAILABLE, &error.to_string()))?;
+        .map_err(failure::unavailable)?;
     Ok(Json(AiDiagnosticsV2Response {
         reports: result.reports,
         incomplete: result.incomplete,

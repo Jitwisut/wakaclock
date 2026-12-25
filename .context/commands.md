@@ -63,7 +63,11 @@ make logs
 make help
 ```
 
-`docker-compose.yml` is the supported local stack.
+`docker-compose.yml` is the supported local stack. ClickHouse's own logs are bounded by
+[../deployment/clickhouse/server-logs.xml](../deployment/clickhouse/server-logs.xml).
+
+Rust advisories: `cd backend/api && cargo audit`; accepted ones and their reasons are in
+`backend/api/.cargo/audit.toml`.
 
 The Makefile starts four services with `infra-up`. Run `make infra-kafka-up` for Redpanda. Use `make dev-heartbeat-enrichment`, `make dev-ai-usage-ingest` or
 `make dev-ai-usage-verifier` after setting the matching rollout mode.

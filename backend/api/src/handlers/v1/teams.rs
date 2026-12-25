@@ -14,14 +14,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::team::TeamRow;
-use crate::services::authorization::AuthorizationDenied;
-
-fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg })))
-}
 
 #[derive(Debug, Serialize)]
 pub struct TeamItem {
@@ -70,7 +66,7 @@ pub async fn create(
         .team_service
         .create(org_id, user_id, payload.name)
         .await
-        .map_err(|e| app_error(StatusCode::FORBIDDEN, &e.to_string()))?;
+        .map_err(failure::rejected_or_internal)?;
 
     Ok(Json(TeamResponse { data: team.into() }))
 }
@@ -89,14 +85,7 @@ pub async fn list(
         .team_service
         .list_for_org(org_id, user_id)
         .await
-        .map_err(|e| {
-            let status = if e.is::<AuthorizationDenied>() {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            app_error(status, &e.to_string())
-        })?;
+        .map_err(failure::rejected_or_internal)?;
 
     Ok(Json(TeamsResponse {
         data: teams.into_iter().map(TeamItem::from).collect(),
@@ -128,7 +117,7 @@ pub async fn add_member(
         .team_service
         .add_member(team_id, actor_user_id, payload.user_id)
         .await
-        .map_err(|e| app_error(StatusCode::FORBIDDEN, &e.to_string()))?;
+        .map_err(failure::rejected_or_internal)?;
 
     Ok(Json(AddMemberResponse { status: "added" }))
 }

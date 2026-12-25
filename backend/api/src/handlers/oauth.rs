@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::services::oauth::{OAuthRequestError, DEFAULT_SCOPES, SUPPORTED_SCOPES};
@@ -171,7 +172,7 @@ pub async fn token(
                 client_secret.as_deref(),
             )
             .await
-            .map_err(OAuthError::invalid_grant)?,
+            .map_err(OAuthError::service_unavailable)?,
         "refresh_token" => state
             .oauth_service
             .refresh(
@@ -182,7 +183,7 @@ pub async fn token(
                 client_secret.as_deref(),
             )
             .await
-            .map_err(OAuthError::invalid_grant)?,
+            .map_err(OAuthError::service_unavailable)?,
         _ => return Err(OAuthError::bad_request("unsupported grant_type")),
     };
     Ok(Json(response))
@@ -297,7 +298,7 @@ pub async fn device_approve(
         .oauth_service
         .approve_device_code(user_id, &form.user_code)
         .await
-        .map_err(OAuthError::invalid_grant)?;
+        .map_err(OAuthError::service_unavailable)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -413,17 +414,6 @@ impl OAuthError {
         }
     }
 
-    fn invalid_grant(error: anyhow::Error) -> Self {
-        if let Some(request) = error.downcast_ref::<OAuthRequestError>() {
-            return Self::from_request(request);
-        }
-        Self {
-            status: StatusCode::BAD_REQUEST,
-            code: "invalid_grant",
-            message: error.to_string(),
-        }
-    }
-
     fn service_unavailable(error: anyhow::Error) -> Self {
         if let Some(request) = error.downcast_ref::<OAuthRequestError>() {
             return Self::from_request(request);
@@ -431,22 +421,18 @@ impl OAuthError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "temporarily_unavailable",
-            message: error.to_string(),
+            message: failure::hide(StatusCode::SERVICE_UNAVAILABLE, &error).into(),
         }
     }
 
+    /// Unlike the other endpoints, polling answers `slow_down` with a 400 (RFC 8628).
     fn device_grant(error: anyhow::Error) -> Self {
-        let message = error.to_string();
-        let code = match message.as_str() {
-            "authorization_pending" => "authorization_pending",
-            "slow_down" => "slow_down",
-            "invalid_grant" => "invalid_grant",
-            _ => "invalid_grant",
-        };
         Self {
-            status: StatusCode::BAD_REQUEST,
-            code,
-            message,
+            status: match error.downcast_ref::<OAuthRequestError>() {
+                Some(_) => StatusCode::BAD_REQUEST,
+                None => StatusCode::SERVICE_UNAVAILABLE,
+            },
+            ..Self::service_unavailable(error)
         }
     }
 
@@ -492,5 +478,20 @@ mod tests {
 
         let outage = OAuthError::service_unavailable(anyhow::anyhow!("database down"));
         assert_eq!(outage.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!outage.message.contains("database down"));
+    }
+
+    #[test]
+    fn device_polling_keeps_its_codes_and_an_outage_does_not_end_the_grant() {
+        for code in ["authorization_pending", "slow_down", "invalid_grant"] {
+            let error = OAuthError::device_grant(anyhow::Error::from(OAuthRequestError {
+                code,
+                message: code.into(),
+            }));
+            assert_eq!((error.status, error.code), (StatusCode::BAD_REQUEST, code));
+        }
+        let outage = OAuthError::device_grant(anyhow::anyhow!("database down"));
+        assert_eq!(outage.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(outage.code, "temporarily_unavailable");
     }
 }

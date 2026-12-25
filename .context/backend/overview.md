@@ -62,6 +62,14 @@ There is **no** central `IntoResponse` error type. Each handler module defines
 its own `app_error`. Follow the local file's existing pattern rather than
 introducing a new error enum.
 
+For a failure the caller did not cause, use
+[../../backend/api/src/handlers/failure.rs](../../backend/api/src/handlers/failure.rs):
+`failure::internal` (500), `failure::unavailable` (503) or
+`failure::rejected_or_internal` (typed refusals keep 4xx). They log the redacted
+cause and return a fixed sentence. Never send `error.to_string()` with a 5xx.
+Handlers in the protected time-counting scope still do; changing them needs
+approval ([../heartbeat-safety.md](../heartbeat-safety.md)).
+
 ## Derived-data invariant
 
 Durations, summaries, stats and project analytics must be derived from the

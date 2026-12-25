@@ -57,6 +57,12 @@ impl std::fmt::Display for OAuthRequestError {
 
 impl std::error::Error for OAuthRequestError {}
 
+/// The grant itself is unusable. Everything else a token call can fail with is an outage:
+/// a client told `invalid_grant` throws away a refresh token that still works.
+fn invalid_grant(message: &str) -> anyhow::Error {
+    OAuthRequestError::error("invalid_grant", message)
+}
+
 #[derive(Debug, Serialize)]
 pub struct RegisteredApp {
     pub client_id: String,
@@ -359,27 +365,31 @@ impl OAuthService {
             )
             .await
             .context("failed to load OAuth authorization code")?
-            .ok_or_else(|| anyhow!("authorization code is invalid or expired"))?;
+            .ok_or_else(|| invalid_grant("authorization code is invalid or expired"))?;
         let app_id: Uuid = row.get("app_id");
         let user_id: Uuid = row.get("user_id");
         let stored_redirect: String = row.get("redirect_uri");
         if stored_redirect != redirect_uri {
-            return Err(anyhow!("redirect_uri does not match authorization request"));
+            return Err(invalid_grant(
+                "redirect_uri does not match authorization request",
+            ));
         }
         let is_confidential: bool = row.get("is_confidential");
         if is_confidential {
             let expected: Option<String> = row.get("client_secret_hash");
-            let provided = client_secret.ok_or_else(|| anyhow!("client_secret is required"))?;
+            let provided =
+                client_secret.ok_or_else(|| invalid_grant("client_secret is required"))?;
             let provided_hash = auth::hash_key(provided);
             if expected.as_deref() != Some(provided_hash.as_str()) {
-                return Err(anyhow!("client_secret is invalid"));
+                return Err(invalid_grant("client_secret is invalid"));
             }
         }
         let challenge: Option<String> = row.get("code_challenge");
         if let Some(challenge) = challenge {
-            let verifier = code_verifier.ok_or_else(|| anyhow!("code_verifier is required"))?;
+            let verifier =
+                code_verifier.ok_or_else(|| invalid_grant("code_verifier is required"))?;
             if pkce_challenge(verifier) != challenge {
-                return Err(anyhow!("code_verifier is invalid"));
+                return Err(invalid_grant("code_verifier is invalid"));
             }
         }
         let scopes: Vec<String> = row.get("scopes");
@@ -423,7 +433,9 @@ impl OAuthService {
             .await
             .context("failed to consume OAuth authorization code and issue tokens atomically")?;
         if issued.is_none() {
-            return Err(anyhow!("authorization code has already been consumed"));
+            return Err(invalid_grant(
+                "authorization code has already been consumed",
+            ));
         }
         Ok((tokens.into_response(), user_id))
     }
@@ -449,14 +461,15 @@ impl OAuthService {
             )
             .await
             .context("failed to load OAuth refresh token")?
-            .ok_or_else(|| anyhow!("refresh token is invalid or expired"))?;
+            .ok_or_else(|| invalid_grant("refresh token is invalid or expired"))?;
         let is_confidential: bool = row.get("is_confidential");
         if is_confidential {
             let expected: Option<String> = row.get("client_secret_hash");
-            let provided = client_secret.ok_or_else(|| anyhow!("client_secret is required"))?;
+            let provided =
+                client_secret.ok_or_else(|| invalid_grant("client_secret is required"))?;
             let provided_hash = auth::hash_key(provided);
             if expected.as_deref() != Some(provided_hash.as_str()) {
-                return Err(anyhow!("client_secret is invalid"));
+                return Err(invalid_grant("client_secret is invalid"));
             }
         }
         let refresh_hash = auth::hash_key(refresh_token);
@@ -502,7 +515,7 @@ impl OAuthService {
             .await
             .context("failed to rotate OAuth refresh token and issue replacement atomically")?;
         if issued.is_none() {
-            return Err(anyhow!("refresh token has already been rotated"));
+            return Err(invalid_grant("refresh token has already been rotated"));
         }
         Ok((tokens.into_response(), user_id))
     }
@@ -594,7 +607,7 @@ impl OAuthService {
     pub async fn approve_device_code(&self, user_id: Uuid, user_code: &str) -> Result<()> {
         let postgres = self.required()?;
         let normalized_code = normalize_device_user_code(user_code)
-            .ok_or_else(|| anyhow!("device code is invalid or expired"))?;
+            .ok_or_else(|| invalid_grant("device code is invalid or expired"))?;
         let changed = postgres
             .client()
             .execute(
@@ -608,7 +621,7 @@ impl OAuthService {
         if changed == 1 {
             Ok(())
         } else {
-            Err(anyhow!("device code is invalid or expired"))
+            Err(invalid_grant("device code is invalid or expired"))
         }
     }
 
@@ -656,14 +669,17 @@ impl OAuthService {
                     .await
                     .context("failed to classify OAuth device poll")?;
                 if still_valid.is_some() {
-                    return Err(anyhow!("slow_down"));
+                    return Err(OAuthRequestError::error("slow_down", "slow_down"));
                 }
-                return Err(anyhow!("invalid_grant"));
+                return Err(invalid_grant("invalid_grant"));
             }
         };
         let user_id: Option<Uuid> = row.get("user_id");
         let Some(user_id) = user_id else {
-            return Err(anyhow!("authorization_pending"));
+            return Err(OAuthRequestError::error(
+                "authorization_pending",
+                "authorization_pending",
+            ));
         };
         let app_id: Uuid = row.get("app_id");
         let scopes: Vec<String> = row.get("scopes");
@@ -706,7 +722,7 @@ impl OAuthService {
             .await
             .context("failed to consume OAuth device code and issue tokens atomically")?;
         if issued.is_none() {
-            return Err(anyhow!("invalid_grant"));
+            return Err(invalid_grant("invalid_grant"));
         }
         Ok((tokens.into_response(), user_id))
     }

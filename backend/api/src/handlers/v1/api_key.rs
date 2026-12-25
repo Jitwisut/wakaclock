@@ -6,6 +6,7 @@ use axum::{
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::user::{GenerateApiKeyResponse, RevokeApiKeyResponse};
@@ -34,7 +35,7 @@ pub async fn generate(
         .user_service
         .generate_api_key(user_id)
         .await
-        .map_err(|error| app_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(response))
 }
@@ -61,7 +62,7 @@ pub async fn current(
         .user_service
         .current_api_key(user_id)
         .await
-        .map_err(|error| app_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(serde_json::json!({
         "data": { "user_id": user_id, "api_key": api_key }
@@ -87,7 +88,7 @@ pub async fn revoke(
         .user_service
         .revoke_api_key(user_id)
         .await
-        .map_err(|error| app_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(response))
 }

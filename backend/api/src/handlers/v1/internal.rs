@@ -5,6 +5,7 @@ use axum::{
 };
 use std::sync::Arc;
 
+use crate::handlers::failure;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::internal::{UpdateSubscriptionRequest, UpdateSubscriptionResponse};
@@ -39,14 +40,10 @@ pub async fn update_subscription(
         .user_service
         .update_subscription(&payload.username, &payload.status, payload.period_end)
         .await
-        .map_err(|error| app_error(StatusCode::BAD_REQUEST, &error.to_string()))?;
+        .map_err(|error| failure::invalid_or_internal(error, &["no account with that username"]))?;
 
     Ok(Json(UpdateSubscriptionResponse {
         status: "ok".to_string(),
         user_id,
     }))
-}
-
-fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg })))
 }

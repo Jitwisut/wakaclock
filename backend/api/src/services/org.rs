@@ -1,10 +1,11 @@
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::model::org::{OrgMemberRow, OrgRow, ROLE_ADMIN, ROLE_OWNER};
 use crate::repository::org::OrgRepository;
 use crate::services::authorization::AuthorizationDenied;
+use crate::services::organizations::OrganizationRequestError;
 
 pub struct OrgService {
     repo: Arc<OrgRepository>,
@@ -18,7 +19,7 @@ impl OrgService {
     pub async fn create(&self, owner_user_id: Uuid, name: String) -> Result<OrgRow> {
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err(anyhow!("name cannot be empty"));
+            return Err(OrganizationRequestError::Invalid("name cannot be empty").into());
         }
 
         let now = now_secs();
@@ -58,11 +59,8 @@ impl OrgService {
     /// Used by `TeamService::create` — creating a team requires being an org
     /// owner/admin, not just any member.
     pub async fn require_admin(&self, org_id: Uuid, user_id: Uuid) -> Result<()> {
-        match self.repo.member_role(org_id, user_id).await? {
-            Some(role) if role == ROLE_OWNER || role == ROLE_ADMIN => Ok(()),
-            Some(_) => Err(anyhow!("only an org owner or admin can do this")),
-            None => Err(anyhow!("not a member of this org")),
-        }
+        let role = self.repo.member_role(org_id, user_id).await?;
+        Ok(admin_access(role.as_deref())?)
     }
 }
 
@@ -70,6 +68,16 @@ fn member_access(role: Option<&str>) -> Result<(), AuthorizationDenied> {
     match role {
         Some(_) => Ok(()),
         None => Err(AuthorizationDenied("not a member of this org")),
+    }
+}
+
+fn admin_access(role: Option<&str>) -> Result<(), AuthorizationDenied> {
+    member_access(role)?;
+    match role {
+        Some(ROLE_OWNER | ROLE_ADMIN) => Ok(()),
+        _ => Err(AuthorizationDenied(
+            "only an org owner or admin can do this",
+        )),
     }
 }
 
@@ -89,6 +97,23 @@ mod tests {
         }
         assert_eq!(
             member_access(None),
+            Err(AuthorizationDenied("not a member of this org"))
+        );
+    }
+
+    #[test]
+    fn only_owners_and_admins_may_manage_an_org() {
+        for role in [ROLE_OWNER, ROLE_ADMIN] {
+            assert_eq!(admin_access(Some(role)), Ok(()));
+        }
+        assert_eq!(
+            admin_access(Some(ROLE_MEMBER)),
+            Err(AuthorizationDenied(
+                "only an org owner or admin can do this"
+            ))
+        );
+        assert_eq!(
+            admin_access(None),
             Err(AuthorizationDenied("not a member of this org"))
         );
     }

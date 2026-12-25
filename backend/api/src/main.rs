@@ -38,6 +38,16 @@ fn build_cors_layer(origins: &CorsOrigins) -> CorsLayer {
     }
 }
 
+/// Names the endpoint in every log line of a request. It takes the route pattern, never
+/// the URI: paths carry share tokens and ids, and queries carry stream tickets.
+fn request_span<B>(request: &axum::http::Request<B>) -> tracing::Span {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("unmatched", |path| path.as_str());
+    tracing::info_span!("request", method = %request.method(), route)
+}
+
 async fn health_endpoint(state: Arc<AppState>) -> (axum::http::StatusCode, axum::Json<AppHealth>) {
     let health = state.health().await;
     let status = if matches!(&health.status, HealthStatus::Ok) {
@@ -254,7 +264,7 @@ async fn main() -> Result<()> {
         .nest("/public", handlers::public::router(app_state.clone()))
         .nest("/scim/v2", scim_router)
         // Add middleware (Logger, CORS, etc.)
-        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(request_span))
         // Analytics and user/account responses are private data. Do not let a browser,
         // shared proxy or service worker cache one account's response for another user.
         .layer(SetResponseHeaderLayer::if_not_present(
@@ -363,6 +373,52 @@ mod tests {
             )
             .await
             .expect("CORS layer should return a response")
+    }
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_logs_its_route_but_not_its_url() {
+        let logs = LogBuffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let app = Router::new()
+            .route(
+                "/share/:token",
+                get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(request_span));
+        app.oneshot(
+            axum::http::Request::builder()
+                .uri("/share/private-token?ticket=private-ticket")
+                .body(Body::empty())
+                .expect("request is valid"),
+        )
+        .await
+        .expect("route should return a response");
+
+        let logged = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(
+            logged.contains("GET") && logged.contains("/share/:token"),
+            "{logged}"
+        );
+        assert!(!logged.contains("private-"), "{logged}");
     }
 
     #[tokio::test]

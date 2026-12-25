@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -7,6 +7,7 @@ use crate::model::team::{TeamMemberRow, TeamRow};
 use crate::repository::team::TeamRepository;
 use crate::services::authorization::AuthorizationDenied;
 use crate::services::org::{now_secs, OrgService};
+use crate::services::organizations::OrganizationRequestError;
 
 pub struct TeamService {
     repo: Arc<TeamRepository>,
@@ -27,7 +28,7 @@ impl TeamService {
 
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err(anyhow!("name cannot be empty"));
+            return Err(OrganizationRequestError::Invalid("name cannot be empty").into());
         }
 
         let now = now_secs();
@@ -65,7 +66,7 @@ impl TeamService {
             .repo
             .get(team_id)
             .await?
-            .ok_or_else(|| anyhow!("team not found"))?;
+            .ok_or(OrganizationRequestError::NotFound("team not found"))?;
 
         self.org_service
             .require_admin(team.org_id, actor_user_id)
@@ -142,6 +143,21 @@ mod tests {
             .add_member(team.team_id, owner, colleague)
             .await
             .unwrap();
+
+        // Refusals must stay typed: the handler answers anything else with a 500.
+        assert!(denied(
+            teams.add_member(team.team_id, colleague, outsider).await
+        ));
+        assert!(denied(
+            teams.create(org.org_id, outsider, "team".into()).await
+        ));
+        let missing = teams.add_member(Uuid::new_v4(), owner, colleague).await;
+        assert_eq!(
+            missing
+                .unwrap_err()
+                .downcast_ref::<OrganizationRequestError>(),
+            Some(&OrganizationRequestError::NotFound("team not found"))
+        );
 
         let listed = teams.list_for_org(org.org_id, owner).await.unwrap();
         assert_eq!(listed.len(), 1);
