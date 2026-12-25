@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::model::org::{OrgMemberRow, OrgRow, ROLE_ADMIN, ROLE_OWNER};
 use crate::repository::org::OrgRepository;
+use crate::services::authorization::AuthorizationDenied;
 
 pub struct OrgService {
     repo: Arc<OrgRepository>,
@@ -47,6 +48,13 @@ impl OrgService {
         self.repo.list_for_user(user_id).await
     }
 
+    /// Any role may read what belongs to the org. An org that does not exist gives the
+    /// same denial as one the caller is outside of, so the answer reveals neither.
+    pub async fn require_member(&self, org_id: Uuid, user_id: Uuid) -> Result<()> {
+        let role = self.repo.member_role(org_id, user_id).await?;
+        Ok(member_access(role.as_deref())?)
+    }
+
     /// Used by `TeamService::create` — creating a team requires being an org
     /// owner/admin, not just any member.
     pub async fn require_admin(&self, org_id: Uuid, user_id: Uuid) -> Result<()> {
@@ -58,6 +66,30 @@ impl OrgService {
     }
 }
 
+fn member_access(role: Option<&str>) -> Result<(), AuthorizationDenied> {
+    match role {
+        Some(_) => Ok(()),
+        None => Err(AuthorizationDenied("not a member of this org")),
+    }
+}
+
 pub fn now_secs() -> u32 {
     chrono::Utc::now().timestamp().max(0) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::org::ROLE_MEMBER;
+
+    #[test]
+    fn only_members_may_read_an_org() {
+        for role in [ROLE_OWNER, ROLE_ADMIN, ROLE_MEMBER] {
+            assert_eq!(member_access(Some(role)), Ok(()));
+        }
+        assert_eq!(
+            member_access(None),
+            Err(AuthorizationDenied("not a member of this org"))
+        );
+    }
 }

@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::infrastructure::app::AppState;
 use crate::infrastructure::presence_store::{JoinError, Point};
 use crate::middleware::auth;
+use crate::services::authorization::AuthorizationDenied;
 
 fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(serde_json::json!({ "error": msg })))
@@ -126,6 +127,23 @@ pub async fn join_room(
     let user_id = auth::require_account_user(&state, &headers)
         .await?
         .ok_or_else(auth::unauthorized)?;
+    let room = state
+        .presence
+        .snapshot(room_id)
+        .await
+        .ok_or_else(|| app_error(StatusCode::NOT_FOUND, "room not found"))?;
+    state
+        .team_service
+        .require_room_access(room.team_id, user_id)
+        .await
+        .map_err(|e| {
+            let status = if e.is::<AuthorizationDenied>() {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            app_error(status, &e.to_string())
+        })?;
     let username = username_for(&state, user_id).await?;
 
     state

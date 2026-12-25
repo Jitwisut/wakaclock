@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
 use crate::model::team::TeamRow;
+use crate::services::authorization::AuthorizationDenied;
 
 fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(serde_json::json!({ "error": msg })))
@@ -74,21 +75,28 @@ pub async fn create(
     Ok(Json(TeamResponse { data: team.into() }))
 }
 
-/// GET /orgs/:org_id/teams
+/// GET /orgs/:org_id/teams — org members only (`TeamService::list_for_org` enforces this).
 pub async fn list(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(org_id): Path<Uuid>,
 ) -> Result<Json<TeamsResponse>, (StatusCode, Json<serde_json::Value>)> {
-    auth::require_account_user(&state, &headers)
+    let user_id = auth::require_account_user(&state, &headers)
         .await?
         .ok_or_else(auth::unauthorized)?;
 
     let teams = state
         .team_service
-        .list_for_org(org_id)
+        .list_for_org(org_id, user_id)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(|e| {
+            let status = if e.is::<AuthorizationDenied>() {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            app_error(status, &e.to_string())
+        })?;
 
     Ok(Json(TeamsResponse {
         data: teams.into_iter().map(TeamItem::from).collect(),

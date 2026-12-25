@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::model::org::{ROLE_MEMBER, ROLE_OWNER};
 use crate::model::team::{TeamMemberRow, TeamRow};
 use crate::repository::team::TeamRepository;
+use crate::services::authorization::AuthorizationDenied;
 use crate::services::org::{now_secs, OrgService};
 
 pub struct TeamService {
@@ -82,7 +83,10 @@ impl TeamService {
             .await
     }
 
-    pub async fn list_for_org(&self, org_id: Uuid) -> Result<Vec<TeamRow>> {
+    pub async fn list_for_org(&self, org_id: Uuid, actor_user_id: Uuid) -> Result<Vec<TeamRow>> {
+        self.org_service
+            .require_member(org_id, actor_user_id)
+            .await?;
         self.repo.list_for_org(org_id).await
     }
 
@@ -92,5 +96,64 @@ impl TeamService {
 
     pub async fn is_member(&self, team_id: Uuid, user_id: Uuid) -> Result<bool> {
         self.repo.is_member(team_id, user_id).await
+    }
+
+    /// A room labelled with a team is open to that team only. A room without a team is an
+    /// invite link: whoever has its id may join.
+    pub async fn require_room_access(&self, team_id: Option<Uuid>, user_id: Uuid) -> Result<()> {
+        match team_id {
+            Some(team_id) if !self.is_member(team_id, user_id).await? => {
+                Err(AuthorizationDenied("you are not a member of that team").into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::org::OrgRepository;
+
+    fn denied<T>(result: Result<T>) -> bool {
+        result
+            .err()
+            .is_some_and(|e| e.downcast_ref::<AuthorizationDenied>().is_some())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated ClickHouse 24.10 instance via CLICKHOUSE_TEST_URL"]
+    async fn teams_and_their_rooms_are_closed_to_outsiders() {
+        let clickhouse = crate::test_support::clickhouse_client().await;
+        let org_repo = Arc::new(OrgRepository::new(clickhouse.clone()));
+        org_repo.migrate().await.unwrap();
+        let team_repo = Arc::new(TeamRepository::new(clickhouse));
+        team_repo.migrate().await.unwrap();
+        let orgs = Arc::new(OrgService::new(org_repo));
+        let teams = TeamService::new(team_repo, orgs.clone());
+
+        let (owner, colleague, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let org = orgs.create(owner, "org".into()).await.unwrap();
+        let team = teams
+            .create(org.org_id, owner, "team".into())
+            .await
+            .unwrap();
+        teams
+            .add_member(team.team_id, owner, colleague)
+            .await
+            .unwrap();
+
+        let listed = teams.list_for_org(org.org_id, owner).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(denied(teams.list_for_org(org.org_id, outsider).await));
+        assert!(denied(teams.list_for_org(Uuid::new_v4(), owner).await));
+
+        let room_team = Some(team.team_id);
+        assert!(teams
+            .require_room_access(room_team, colleague)
+            .await
+            .is_ok());
+        assert!(denied(teams.require_room_access(room_team, outsider).await));
+        assert!(teams.require_room_access(None, outsider).await.is_ok());
     }
 }
