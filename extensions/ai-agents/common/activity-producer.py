@@ -90,6 +90,12 @@ def sanitize(adapter, raw):
     return metadata
 
 
+def needs_workspace(record):
+    # The native activity adapter requires one absolute workspace. Only the
+    # explicitly empty list is quarantined here. Other contracts stay unchanged.
+    return record["adapter_id"] == "antigravity" and record["metadata"].get("workspacePaths") == []
+
+
 def retain(profile, raw, home):
     if profile.get("schema_version") != 1 or profile.get("adapter_id") not in FIELDS or profile.get("execution_surface") not in ("cli", "ide", "desktop", "inline"):
         raise ValueError("producer_profile_invalid")
@@ -118,6 +124,14 @@ def retain(profile, raw, home):
     # Persist newly created scope/root directory entries as well as file bytes.
     for parent in (directory.parent, directory.parent.parent, home):
         sync_dir(parent)
+    if needs_workspace(record):
+        # Keep the original identity and timestamp for review. A normal retry
+        # cannot supply a workspace that was absent at observation time.
+        directory = safe_path(home / ".wakaclock/native-producer-unresolved" / scope)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        safe_path(directory)
+        sync_dir(directory.parent)
+        sync_dir(directory.parent.parent)
     file = directory / (identity + ".json")
     spec = importlib.util.spec_from_file_location('context_producer', Path(__file__).with_name('context-producer.py'))
     context = importlib.util.module_from_spec(spec); spec.loader.exec_module(context)
@@ -435,6 +449,8 @@ def run(profile, raw, home):
             emit_antigravity_file_mutation(profile, raw, record["observed_at"], home)
         except Exception:
             pass
+    if needs_workspace(record):
+        return "workspace_unresolved"
     try:
         result = subprocess.run([profile["cli_path"], "ai", "activity-hook", "--adapter", profile["adapter_id"],
                                  "--surface", profile["execution_surface"], "--scope-id", profile["scope_id"],
@@ -471,6 +487,8 @@ def main():
             if adapter != "antigravity": raise ValueError("producer_event_override_refused")
             payload["hook_event_name"] = args.event
         status = run(profile, payload, Path.home())
+        if status == "workspace_unresolved":
+            print("AtoAxis: workspace unavailable, marker retained for review", file=sys.stderr)
         if status == "handoff_pending":
             print("AtoAxis: activity_handoff_pending", file=sys.stderr)
     except Exception:
