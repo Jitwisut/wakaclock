@@ -1,0 +1,47 @@
+<!--
+  Bounds what ClickHouse writes about itself. The image defaults log at trace level and
+  keep every system log table forever: on 2026-12-25 a development volume held about
+  34 GB of them next to less than 100 MB of AtoAxis data.
+
+  A table whose definition changes here is renamed by ClickHouse to <name>_0 on the next
+  start and a new one is created. The renamed and the removed tables keep their old rows
+  until someone drops them.
+-->
+<clickhouse>
+    <logger>
+        <level>information</level>
+        <size>100M</size>
+        <count>5</count>
+    </logger>
+
+    <!-- Kept: slow and failing queries are diagnosed from it. -->
+    <query_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </query_log>
+    <text_log>
+        <level>warning</level>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </text_log>
+    <part_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </part_log>
+    <query_views_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </query_views_log>
+    <metric_log>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+    </metric_log>
+    <asynchronous_metric_log>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+    </asynchronous_metric_log>
+    <query_metric_log>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+    </query_metric_log>
+    <error_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </error_log>
+
+    <!-- Profiler output that nothing in this repository reads. -->
+    <trace_log remove="1"/>
+    <processors_profile_log remove="1"/>
+</clickhouse>

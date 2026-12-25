@@ -34,6 +34,7 @@ services:
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - clickhouse_logs:/var/log/clickhouse-server
+      - ./deployment/clickhouse/server-logs.xml:/etc/clickhouse-server/config.d/server-logs.xml:ro
     ports:
       - "127.0.0.1:9000:9000"   # Native protocol
       - "127.0.0.1:8123:8123"   # HTTP interface
