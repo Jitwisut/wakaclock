@@ -402,15 +402,20 @@ impl BrokerStore {
         // A review is bound to an immutable set of observations, never to an
         // age cutoff. A late phase, changed hash or new error reopens the case.
         // Keep all rows eligible for the normal worker and replay paths.
+        // Abort is a terminal phase, not an after snapshot. Require an explicit
+        // tagged terminal hash and reject contradictory after + abort evidence.
         let tx = self.conn.unchecked_transaction()?;
         let mut query = tx.prepare(
             "SELECT r.disposition, COUNT(*) FROM broker_boundary_reviews r
              JOIN broker_tool_pairs p USING(scope_id,pair_id)
              LEFT JOIN broker_tool_boundaries b ON b.scope_id=p.scope_id AND b.pair_id=p.pair_id AND b.phase='before'
-             LEFT JOIN broker_tool_boundaries a ON a.scope_id=p.scope_id AND a.pair_id=p.pair_id AND a.phase='after'
-             WHERE r.scope_id=?1 AND r.before_hash IS b.semantic_hash AND r.after_hash IS a.semantic_hash
-             AND NOT EXISTS (SELECT 1 FROM broker_tool_boundaries x WHERE x.scope_id=p.scope_id AND x.pair_id=p.pair_id AND x.phase NOT IN ('before','after'))
+             LEFT JOIN broker_tool_boundaries a ON a.scope_id=p.scope_id AND a.pair_id=p.pair_id AND a.phase IN ('after','abort')
+             WHERE r.scope_id=?1 AND r.before_hash IS b.semantic_hash
+             AND r.after_hash IS (CASE WHEN a.phase='abort' THEN 'abort:' || a.semantic_hash ELSE a.semantic_hash END)
+             AND NOT EXISTS (SELECT 1 FROM broker_tool_boundaries x WHERE x.scope_id=p.scope_id AND x.pair_id=p.pair_id
+                             AND x.phase!='before' AND x.phase IS NOT a.phase)
              AND ((r.disposition='missing_phase' AND p.status='pending' AND p.last_error_code IS NULL
+                   AND (a.phase IS NULL OR a.phase='after')
                    AND (b.semantic_hash IS NULL) != (a.semantic_hash IS NULL))
                OR (r.disposition='missing_snapshot' AND p.status='unavailable'
                    AND p.last_error_code='producer_measurement_unavailable'
@@ -619,6 +624,38 @@ mod tests {
             .execute("UPDATE broker_boundary_reviews SET after_hash='stale'", [])
             .unwrap();
         assert_eq!(store.tool_boundary_health("a").unwrap()["unavailable"], 1);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reviewed_abort_requires_both_hashes_and_explicit_terminal_kind() {
+        let path = std::env::temp_dir().join(format!("abort-review-{}.db", uuid::Uuid::new_v4()));
+        let mut store = BrokerStore::open_at(&path).unwrap();
+        let mut before = receipt("a", "one", "before");
+        before.unavailable = true;
+        store.accept_tool_boundary(before).unwrap();
+        store
+            .accept_tool_boundary(receipt("a", "stop", "abort"))
+            .unwrap();
+        let current = || store.tool_boundary_health("a").unwrap();
+        assert_eq!(current()["unavailable"], 1);
+        store.conn.execute("INSERT INTO broker_boundary_reviews VALUES('a','pair','missing_snapshot','semantic','semantic',1,'test')",[]).unwrap();
+        assert_eq!(current()["unavailable"], 1);
+        store
+            .conn
+            .execute(
+                "UPDATE broker_boundary_reviews SET after_hash='abort:semantic'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(current()["historical_missing_snapshot"], 1);
+        assert_eq!(current()["unavailable"], 0);
+        store
+            .conn
+            .execute("UPDATE broker_boundary_reviews SET before_hash='old'", [])
+            .unwrap();
+        assert_eq!(current()["unavailable"], 1);
         drop(store);
         std::fs::remove_file(path).unwrap();
     }

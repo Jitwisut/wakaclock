@@ -3,11 +3,12 @@
 import * as React from 'react';
 
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3Icon } from 'lucide-react';
+import { BarChart3Icon, ChevronDownIcon } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Bar, BarChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from 'recharts';
 
 import { DashboardPanel } from '@/components/dashboard-panels';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   ChartContainer,
@@ -93,26 +94,48 @@ function MetricGroup({ children, title }: { children: React.ReactNode; title: st
   );
 }
 
-function BreakdownList({
+export function BreakdownList({
   items,
   title,
 }: {
   items: Array<{ name: string; percentage: number; text: string; value: number }>;
   title: string;
 }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const listId = React.useId();
+  const previewSize = 5;
+  const visible = expanded ? items : items.slice(0, previewSize);
+
   return (
     <Card className="gap-4 py-5">
-      <CardHeader className="px-5">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
         <CardTitle className="text-sm">{title}</CardTitle>
+        {items.length > previewSize && (
+          <Button
+            aria-controls={listId}
+            aria-expanded={expanded}
+            aria-label={expanded ? `Show fewer ${title}` : `Show all ${items.length} ${title}`}
+            className="text-muted-foreground -my-1.5 -mr-2 text-xs"
+            onClick={() => setExpanded((open) => !open)}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            {expanded ? 'Show fewer' : `Show all ${items.length}`}
+            <ChevronDownIcon aria-hidden="true" className={expanded ? 'rotate-180' : ''} />
+          </Button>
+        )}
       </CardHeader>
-      <CardContent className="space-y-3 px-5">
+      <CardContent className="space-y-3 px-5" id={listId}>
         {items.length === 0 && (
           <p className="text-muted-foreground text-xs">Nothing recorded in this range.</p>
         )}
-        {items.slice(0, 5).map((item, index) => (
+        {visible.map((item, index) => (
           <div key={item.name}>
             <div className="mb-1.5 flex justify-between gap-3 text-sm">
-              <span className="truncate">{item.name}</span>
+              <span className="truncate" title={item.name}>
+                {item.name}
+              </span>
               <span className="text-muted-foreground shrink-0 font-mono text-xs tabular-nums">
                 {item.text} · {item.percentage.toFixed(1)}%
               </span>
@@ -122,7 +145,7 @@ function BreakdownList({
                 className={styles.barFill}
                 initial={{ scaleX: 0 }}
                 style={{ width: `${Math.min(item.percentage, 100)}%` }}
-                transition={{ delay: 0.05 * index, duration: 0.8 }}
+                transition={{ delay: 0.05 * Math.min(index, previewSize), duration: 0.8 }}
                 viewport={{ once: true }}
                 whileInView={{ scaleX: 1 }}
               />

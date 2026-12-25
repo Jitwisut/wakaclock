@@ -10,7 +10,7 @@ use crate::model::summary::{
     WakaTimeRange, WakaTimeSummariesResponse, WakaTimeSummaryDay,
 };
 use crate::services::activity_timeline::{
-    heartbeat_count, measured_ai_seconds, totals_by, union_ranges, ActivityTimelineService,
+    heartbeat_count, measured_ai_seconds, report_totals, union_ranges, ActivityTimelineService,
     BridgeConfig, CanonicalInterval, Dimension, EvidenceSplit,
 };
 
@@ -245,14 +245,14 @@ impl SummaryService {
 }
 
 fn seconds_by(intervals: &[CanonicalInterval], dimension: Dimension) -> Vec<(String, f64)> {
-    totals_by(intervals, dimension)
+    report_totals(intervals, dimension)
         .into_iter()
         .map(|(name, seconds, _)| (name, seconds))
         .collect()
 }
 
 fn summary_items(intervals: &[CanonicalInterval], dimension: Dimension) -> Vec<SummaryItem> {
-    totals_by(intervals, dimension)
+    report_totals(intervals, dimension)
         .into_iter()
         .map(|(name, total_seconds, heartbeats)| SummaryItem {
             name,

@@ -148,6 +148,8 @@ pub async fn today(
     let user_id = auth::require_scoped_user(&state, &headers, "read_stats").await?;
     let owner_id = queue_owner_id(user_id);
     let requested_timezone = requested_timezone(params.timezone.as_deref(), &headers);
+    let requested_timezone =
+        crate::model::date_range::report_timezone(requested_timezone.as_deref());
     let date = ResolvedRange::today_date_string(requested_timezone.as_deref())
         .map_err(|error| app_error(StatusCode::BAD_REQUEST, &error.to_string()))?;
     let range = ResolvedRange::parse(&date, &date, requested_timezone.as_deref())
@@ -258,7 +260,7 @@ pub fn queue_owner_id(user_id: Uuid) -> String {
 }
 
 /// An explicit `?timezone=` is validated (and may 400). The `Timezone` header is
-/// best-effort: an unknown zone falls back to UTC instead of breaking the status bar.
+/// best-effort: an unknown zone uses the report default instead of breaking the status bar.
 fn requested_timezone(query: Option<&str>, headers: &HeaderMap) -> Option<String> {
     if let Some(query) = query {
         return Some(query.to_string());

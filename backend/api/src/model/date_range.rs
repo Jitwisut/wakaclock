@@ -190,6 +190,23 @@ impl ResolvedRange {
     }
 }
 
+/// Opt-in for a personal server. Shared deployments keep UTC and explicit
+/// client zones always win. Keep internal jobs and historical reports unchanged.
+pub(crate) fn report_timezone(requested: Option<&str>) -> Option<String> {
+    let configured = std::env::var("ATOAXIS_REPORT_TIMEZONE").ok();
+    select_report_timezone(requested, configured.as_deref()).map(str::to_owned)
+}
+
+fn select_report_timezone<'a>(
+    requested: Option<&'a str>,
+    configured: Option<&'a str>,
+) -> Option<&'a str> {
+    requested
+        .map(str::trim)
+        .filter(|zone| !zone.is_empty())
+        .or_else(|| configured.map(str::trim).filter(|zone| !zone.is_empty()))
+}
+
 fn parse_timezone(timezone: Option<&str>) -> Result<Tz, RangeError> {
     let value = timezone
         .map(str::trim)
@@ -203,6 +220,16 @@ fn parse_timezone(timezone: Option<&str>) -> Result<Tz, RangeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_zone_is_opt_in_and_does_not_override_clients() {
+        let local = Some("Asia/Bangkok");
+        assert_eq!(select_report_timezone(None, None), None);
+        assert_eq!(select_report_timezone(None, local), local);
+        assert_eq!(select_report_timezone(Some(" "), local), local);
+        assert_eq!(select_report_timezone(Some("UTC"), local), Some("UTC"));
+        assert!(parse_timezone(select_report_timezone(Some("invalid"), local)).is_err());
+    }
 
     #[test]
     fn parses_a_valid_range_with_an_iana_timezone() {

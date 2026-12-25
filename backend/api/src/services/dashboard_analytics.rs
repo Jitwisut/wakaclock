@@ -22,8 +22,7 @@ use crate::model::dashboard_analytics::{
 use crate::model::date_range::ResolvedRange;
 use crate::model::metrics::{format_duration, Breakdown, DailyAverages, Metric, PeriodComparison};
 use crate::services::activity_timeline::{
-    totals_by, totals_by_language_labelling_ai_sessions, ActivityTimelineService, BridgeConfig,
-    Dimension,
+    report_totals, ActivityTimelineService, BridgeConfig, CanonicalInterval, Dimension,
 };
 
 /// Weekday order the chart always renders, including days with no activity, so the axis
@@ -52,6 +51,7 @@ struct DurationMetrics {
 }
 
 struct DailyTotalsResult {
+    intervals: Vec<CanonicalInterval>,
     rows: Vec<DailyTotalRow>,
     metrics: DurationMetrics,
     browsing: DashboardBrowsing,
@@ -108,14 +108,15 @@ impl DashboardAnalyticsService {
 
         let daily_values: Vec<i64> = daily.iter().map(|row| row.total).collect();
 
-        let (models, editors, languages, operating_systems, machines) = (
-            self.model_breakdown(user_id, range).await?,
-            self.duration_breakdown(user_id, range, "editor").await?,
-            self.duration_breakdown(user_id, range, "language").await?,
-            self.duration_breakdown(user_id, range, "operating_system")
-                .await?,
-            self.duration_breakdown(user_id, range, "machine").await?,
-        );
+        // All duration bars share the exact snapshot used for the headline.
+        let models = self.model_breakdown(user_id, range).await?;
+        let breakdown = |dimension| {
+            Self::duration_breakdown(&current_totals.intervals, dimension, current_total)
+        };
+        let editors = breakdown(Dimension::Editor);
+        let languages = breakdown(Dimension::Language);
+        let operating_systems = breakdown(Dimension::OperatingSystem);
+        let machines = breakdown(Dimension::Machine);
 
         let attribution = attribution_coverage(&daily_attribution);
 
@@ -227,6 +228,7 @@ impl DashboardAnalyticsService {
             .map(|(day, total)| DailyTotalRow { day, total })
             .collect::<Vec<_>>();
         Ok(DailyTotalsResult {
+            intervals: timeline.bridged,
             rows: zero_fill_totals(rows, range),
             browsing: browsing_summary(&timeline.browsing, range),
             metrics: DurationMetrics {
@@ -337,78 +339,41 @@ impl DashboardAnalyticsService {
         Ok((row.usage_events > 0).then_some(row))
     }
 
-    /// Duration share for one heartbeat dimension. `column` is never interpolated from
-    /// user input — the handler maps a closed set of names onto these calls, matching
-    /// how `InsightsService` already guards its dimension selection (plan.md 9.14).
-    async fn duration_breakdown(
-        &self,
-        user_id: Uuid,
-        range: &ResolvedRange,
-        column: &str,
-    ) -> Result<Breakdown> {
-        let (start_epoch, end_epoch) = range.unix_bounds();
-        // Dimensions available on the canonical interval projection must use the same
-        // overlap union and idle policy as the headline. The old aggregate-table path
-        // summed raw active_seconds and made dashboard bars disagree with the total.
-        if let Some(dimension) = match column {
-            "editor" => Some(Dimension::Editor),
-            "language" => Some(Dimension::Language),
-            "operating_system" => Some(Dimension::OperatingSystem),
-            "machine" => Some(Dimension::Machine),
-            "category" => Some(Dimension::Category),
-            "project" => Some(Dimension::Project),
-            "branch" => Some(Dimension::Branch),
-            _ => None,
-        } {
-            let timeline = ActivityTimelineService::new(self.clickhouse.clone(), self.bridge);
-            let canonical = timeline
-                .build_timeline(user_id, start_epoch, end_epoch)
-                .await?
-                .bridged;
-            let totals = if matches!(dimension, Dimension::Language) {
-                totals_by_language_labelling_ai_sessions(&canonical)
-            } else {
-                totals_by(&canonical, dimension)
-            };
-            let rows = totals
-                .into_iter()
-                .take(20)
-                .map(|(name, seconds, _)| (name, seconds.round() as i64))
-                .collect();
-            return Ok(Breakdown::new(Metric::ActiveDuration, rows));
+    /// Rank the display dimension from the same clipped intervals as the daily totals.
+    fn duration_breakdown(
+        intervals: &[CanonicalInterval],
+        dimension: Dimension,
+        total: i64,
+    ) -> Breakdown {
+        Self::rounded_breakdown(report_totals(intervals, dimension), total)
+    }
+
+    // Daily totals are rounded independently. Apportion their sum by duration
+    // using largest remainders, keeping original rank as a deterministic tie break.
+    fn rounded_breakdown(totals: Vec<(String, f64, u64)>, total: i64) -> Breakdown {
+        let seconds: f64 = totals.iter().map(|row| row.1).sum();
+        let mut remaining = total;
+        let mut fractions = Vec::with_capacity(totals.len());
+        let mut rows: Vec<_> = totals
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, value, _))| {
+                let share = if seconds > 0.0 {
+                    value / seconds * total as f64
+                } else {
+                    0.0
+                };
+                let whole = share.floor() as i64;
+                remaining -= whole;
+                fractions.push((index, share.fract()));
+                (name, whole)
+            })
+            .collect();
+        fractions.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (index, _) in fractions.into_iter().take(remaining.max(0) as usize) {
+            rows[index].1 += 1;
         }
-
-        let name_expression = normalized_dimension(column);
-        let sql = format!(
-            "
-            SELECT {name_expression} AS name,
-                   toInt64(round(sum(ifNull(active_seconds, 0.0)))) AS total
-            FROM wakaclock.heartbeats_canonical
-            WHERE user_id = ? AND time >= ? AND time < ?
-            GROUP BY name
-            HAVING total > 0
-            ORDER BY total DESC, name ASC
-            LIMIT 20
-            "
-        );
-
-        let rows = self
-            .clickhouse
-            .get_client()
-            .query(&sql)
-            .bind(user_id)
-            .bind(start_epoch)
-            .bind(end_epoch)
-            .fetch_all::<NamedTotalRow>()
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("ClickHouse dashboard {column} query error: {error}")
-            })?;
-
-        Ok(Breakdown::new(
-            Metric::ActiveDuration,
-            rows.into_iter().map(|row| (row.name, row.total)).collect(),
-        ))
+        Breakdown::new(Metric::ActiveDuration, rows)
     }
 
     /// Models are counted in AI lines changed, not seconds: a model does not spend time
@@ -450,17 +415,6 @@ impl DashboardAnalyticsService {
             rows.into_iter().map(|row| (row.name, row.total)).collect(),
         ))
     }
-}
-
-/// Collapse both NULL and the empty string to a concrete `String` value.
-///
-/// `if(empty(ifNull(column, '')), 'Unknown', column)` looks equivalent but ClickHouse
-/// keeps the result typed as `Nullable(String)` because its final branch is nullable.
-/// Decoding that into `NamedTotalRow { name: String }` then fails with "not enough
-/// data" as soon as the query returns its first real row. `ifNull(nullIf(...))`
-/// deliberately removes the nullable wrapper from the result type.
-fn normalized_dimension(column: &str) -> String {
-    format!("ifNull(nullIf({column}, ''), 'Unknown')")
 }
 
 fn normalized_ai_model_dimension() -> &'static str {
@@ -775,15 +729,27 @@ mod tests {
     }
 
     #[test]
-    fn nullable_dimensions_are_normalized_to_a_non_nullable_string_expression() {
-        assert_eq!(
-            normalized_dimension("ai_model"),
-            "ifNull(nullIf(ai_model, ''), 'Unknown')"
+    fn all_duration_rows_reconcile_with_the_displayed_daily_sum() {
+        let totals = (0..25).map(|i| (i.to_string(), 1.4, 1)).collect();
+        let bars = DashboardAnalyticsService::rounded_breakdown(totals, 35);
+        assert_eq!(bars.items.len(), 25);
+        assert_eq!(bars.total, 35);
+        assert_eq!(bars.items[9].value, 2);
+        assert_eq!(bars.items[10].value, 1);
+        let days = DashboardAnalyticsService::rounded_breakdown(
+            vec![("A".into(), 5.2, 1), ("B".into(), 3.8, 1)],
+            8,
         );
-        assert_eq!(
-            normalized_dimension("language"),
-            "ifNull(nullIf(language, ''), 'Unknown')"
-        );
+        assert_eq!(days.total, 8);
+        assert_eq!(days.items[0].value, 5);
+        assert_eq!(days.items[1].value, 3);
+    }
+
+    #[test]
+    fn empty_snapshot_has_no_duration_bars() {
+        let bars = DashboardAnalyticsService::duration_breakdown(&[], Dimension::Language, 0);
+        assert!(bars.items.is_empty());
+        assert_eq!(bars.total, 0);
     }
 
     #[test]

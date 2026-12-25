@@ -1796,8 +1796,10 @@ async fn run_command(
             // refusal must never describe this one (and a pre-scope record never does).
             let delivery_record = api_client.delivery_failure();
             let delivery_failure = delivery_record.clone().map(delivery_failure_json);
-            let queued_segments =
-                queue.queued_segments_for_day_scoped(timezone.as_deref(), &queue_scope)?;
+            let queued_segments = queue.queued_segments_for_day_scoped(
+                snapshot.timezone.as_deref().or(timezone.as_deref()),
+                &queue_scope,
+            )?;
             let queued_heartbeats = queue.len_scoped(&queue_scope).unwrap_or(0);
             // Rows under another credential/origin that this scope cannot deliver.
             // Never deleted: a same-account proof rebinds them (API-key rotation).
@@ -1902,13 +1904,41 @@ async fn run_command(
                 if let Some(error) = server_error {
                     println!("Server error: {error}");
                 }
-                println!("Today: {}", snapshot.human_readable);
+                // Keep the editor JSON contract measured-first. The dashboard comparison
+                // is server-confirmed and must not include unacknowledged local rows.
+                let zone = snapshot
+                    .timezone
+                    .as_deref()
+                    .or(timezone.as_deref())
+                    .unwrap_or("UTC");
+                if let Some(seconds) = snapshot.wakatime_compatible_seconds {
+                    println!("Today: {} (dashboard, {zone})", format_duration(seconds));
+                } else {
+                    println!("Today: dashboard total unavailable ({zone})");
+                }
+                if active_primary {
+                    println!(
+                        "Measured activity (including queue): {}",
+                        snapshot.human_readable
+                    );
+                } else {
+                    println!("Measured activity: unavailable");
+                    println!(
+                        "Activity estimate (including queue): {}",
+                        snapshot.human_readable
+                    );
+                }
                 if let Some(state) = connection["state"].as_str() {
                     println!("Connection: {state}");
                 }
-                println!("Total seconds: {}", snapshot.total_seconds);
-                println!("Confirmed seconds: {}", confirmed_seconds);
-                println!("Queued seconds: {}", displayed_queued_seconds);
+                let metric = if active_primary {
+                    "Measured"
+                } else {
+                    "Estimated"
+                };
+                println!("{metric} seconds: {}", snapshot.total_seconds);
+                println!("{metric} confirmed seconds: {}", confirmed_seconds);
+                println!("{metric} queued seconds: {}", displayed_queued_seconds);
                 println!("Heartbeats: {}", snapshot.heartbeat_count);
                 // The whole point of the lines below: an expired entitlement and a broken
                 // hook look identical from the dashboard. Say which one it is.

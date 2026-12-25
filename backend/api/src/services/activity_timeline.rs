@@ -1592,27 +1592,97 @@ pub fn totals_by(intervals: &[CanonicalInterval], dimension: Dimension) -> Vec<(
 /// Bucket for AI-tool time that names no file, such as a Codex desktop session.
 pub const AI_SESSION_LANGUAGE_LABEL: &str = "AI session (no file)";
 
-/// [`totals_by`] for `Dimension::Language`, with file-less AI-tool time split out of
-/// "Unknown". Same intervals and same seconds, so the rows still sum to the total;
-/// only the label differs. Kept apart from `Dimension::value_of` on purpose: the v1
-/// stats, goals and insights surfaces share that and must keep their current names.
-///
-/// "File-less" means the entity is not a path (a Codex app session reports the bare
-/// name `codex`). An AI edit to a real file whose extension has no language, such as
-/// `part.dxf`, keeps "Unknown": it did touch a file, so "no file" would be wrong.
+/// Display-only attribution. Keep stored identities and the dimensions used for
+/// filtering, goals and stats unchanged. Never infer ownership from an adjacent event.
+pub(crate) fn report_totals(
+    intervals: &[CanonicalInterval],
+    dimension: Dimension,
+) -> Vec<(String, f64, u64)> {
+    match dimension {
+        Dimension::Language => totals_by_language_labelling_ai_sessions(intervals),
+        Dimension::Project => {
+            // Only reuse an unambiguous name for the same stable identity.
+            let mut names = HashMap::new();
+            for interval in intervals {
+                if let (Some(id), Some(name)) = (interval.project_id, interval.project.as_deref()) {
+                    if !id.is_nil() && !name.trim().is_empty() && name != "Unknown" {
+                        let entry = names.entry(id).or_insert(Some(name));
+                        if *entry != Some(name) {
+                            *entry = None;
+                        }
+                    }
+                }
+            }
+            totals_grouped(intervals, |interval| {
+                let name = dimension.value_of(interval);
+                if name != "Unknown" {
+                    return name;
+                }
+                if let Some(Some(name)) = interval.project_id.and_then(|id| names.get(&id)) {
+                    return (*name).to_owned();
+                }
+                let path = interval.entity.as_str();
+                if [
+                    "/tmp/",
+                    "/private/tmp/",
+                    "/var/folders/",
+                    "/private/var/folders/",
+                ]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+                {
+                    return "Temporary files (unassigned)".to_owned();
+                }
+                name
+            })
+        }
+        _ => totals_by(intervals, dimension),
+    }
+}
+
+/// Only fill gaps. A file with an unrecognised suffix is not a file-less AI session.
 pub fn totals_by_language_labelling_ai_sessions(
     intervals: &[CanonicalInterval],
 ) -> Vec<(String, f64, u64)> {
     totals_grouped(intervals, |interval| {
         let name = Dimension::Language.value_of(interval);
-        if name == "Unknown"
-            && matches!(interval.source.as_str(), "ai" | "ai_tool_v1")
-            && !interval.entity.contains(['/', '\\'])
+        if name != "Unknown"
+            || !matches!(
+                interval.source.as_str(),
+                "ai" | "ai_tool_v1" | "editor" | "editor_active_v1"
+            )
         {
-            AI_SESSION_LANGUAGE_LABEL.to_string()
-        } else {
-            name
+            return name;
         }
+        let entity = interval.entity.as_str();
+        let file = entity.rsplit(['/', '\\']).next().unwrap_or_default();
+        let Some((_, ext)) = file.rsplit_once('.') else {
+            if matches!(interval.source.as_str(), "ai" | "ai_tool_v1")
+                && !entity.contains(['/', '\\'])
+            {
+                return AI_SESSION_LANGUAGE_LABEL.to_owned();
+            }
+            return name;
+        };
+        match ext.to_ascii_lowercase().as_str() {
+            "luau" => "Luau",
+            "lua" => "Lua",
+            "rs" => "Rust",
+            "py" => "Python",
+            "js" | "mjs" | "cjs" => "JavaScript",
+            "ts" => "TypeScript",
+            "tsx" => "TSX",
+            "jsx" => "JSX",
+            "json" | "jsonc" => "JSON",
+            "md" | "markdown" => "Markdown",
+            "png" | "jpg" | "jpeg" | "webp" | "gif" => "Images (non-code)",
+            "rbxlx" | "rbxl" | "rbxm" | "rbxmx" | "glb" | "blend" => "3D assets (non-code)",
+            "log" => "Logs (non-code)",
+            "mov" | "mp4" | "wav" => "Audio/video (non-code)",
+            "pyc" => "Python bytecode",
+            _ => return name,
+        }
+        .to_owned()
     })
 }
 
@@ -2468,6 +2538,37 @@ mod tests {
     /// The dashboard splits file-less AI time out of "Unknown" without moving a single
     /// second: both groupings must sum to the day, and the shared `value_of` that the
     /// v1 stats/goals/insights surfaces use must keep calling that time "Unknown".
+    #[test]
+    fn report_labels_preserve_evidence_and_unassigned_time() {
+        let mut row = canonicalize(&[interval("a", "ai", 0.0, 30.0)]).remove(0);
+        row.entity = "/private/tmp/a.JPG".into();
+        let mut code = canonicalize(&[interval("b", "ai", 30.0, 60.0)]).remove(0);
+        code.entity = "script.luau".into();
+        let mut rows = vec![row, code];
+        let languages = report_totals(&rows, Dimension::Language);
+        assert_eq!(
+            languages,
+            vec![
+                ("Images (non-code)".into(), 30.0, 1),
+                ("Luau".into(), 30.0, 1)
+            ]
+        );
+        assert_eq!(
+            report_totals(&rows, Dimension::Project)[0].0,
+            "Temporary files (unassigned)"
+        );
+        rows[0].language = Some("Explicit".into());
+        assert_eq!(report_totals(&rows, Dimension::Language)[0].0, "Explicit");
+        rows[1].project = Some("Game".into());
+        rows[1].project_id = Some(Uuid::new_v4());
+        assert_eq!(report_totals(&rows, Dimension::Project).len(), 2);
+        rows[0].project_id = rows[1].project_id;
+        assert_eq!(
+            report_totals(&rows, Dimension::Project),
+            vec![("Game".into(), 60.0, 2)]
+        );
+    }
+
     #[test]
     fn dashboard_language_labels_ai_sessions_without_changing_totals() {
         let intervals = vec![
