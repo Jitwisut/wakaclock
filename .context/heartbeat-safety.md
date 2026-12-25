@@ -56,6 +56,11 @@ AtoAxis 3h 6m เทียบกับ WakaTime 3h 4m จากการใช�
 
 ## Approval gate — ต้องถามก่อนแก้
 
+2026-12-26 owner approved standard API estimates for new usage, documented
+event-time rates, optional cache retention evidence and replay compatibility,
+with tests. Back up and install local CLI/server, reload services and verify
+all three agents. No historical rewrites, synthetic billing or push.
+
 2026-12-25 — Owner approved local reporting timezone, today display, evidence-based
 language/project labels, dashboard timeline reuse, backed-up Claude boundary
 conflict recovery and three-agent live verification on a branch from main.

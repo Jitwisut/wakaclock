@@ -568,6 +568,8 @@ fn validate_ai_usage_payload_shape(payload: &serde_json::Value) -> Infrastructur
         "output_tokens",
         "cache_read_tokens",
         "cache_write_tokens",
+        "cache_write_1h_tokens",
+        "collector_id",
         "token_source",
         "project_hint",
     ];
@@ -1125,6 +1127,7 @@ mod tests {
             output_tokens: Some(5),
             cache_read_tokens: None,
             cache_write_tokens: None,
+            cache_write_1h_tokens: None,
             token_source: wakaclock_core::ai::TokenSource::Transcript,
             project_hint: None,
         };

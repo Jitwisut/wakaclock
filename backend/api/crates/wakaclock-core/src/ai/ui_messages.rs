@@ -220,6 +220,7 @@ impl UiMessagesParser {
             output_tokens: output.map(u64::from),
             cache_read_tokens: count_at(&request, &["cacheReads"]).map(u64::from),
             cache_write_tokens: count_at(&request, &["cacheWrites"]).map(u64::from),
+            cache_write_1h_tokens: None,
             token_source: TokenSource::Transcript,
             project_hint: None,
         })

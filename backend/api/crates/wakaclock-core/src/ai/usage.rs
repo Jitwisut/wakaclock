@@ -56,6 +56,9 @@ pub struct AiUsageRecord {
     pub output_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
+    /// Verified one-hour subset of Claude cache writes. Absence preserves legacy bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u64>,
     /// How the figures were obtained, and how far they can be trusted. Carried per row so the 36
     /// ambiguous records in a real transcript stay auditable and re-interpretable later without a
     /// migration — see [`TokenSource`].
@@ -215,6 +218,8 @@ struct TranscriptUsage {
     output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation: serde_json::Value,
     #[serde(default)]
     iterations: Vec<TranscriptIteration>,
 }
@@ -403,6 +408,7 @@ fn parse_codex_rollout_usage(contents: &str) -> Vec<AiUsageRecord> {
             output_tokens: output,
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
+            cache_write_1h_tokens: None,
             token_source: TokenSource::Transcript,
             project_hint: project.clone(),
         });
@@ -566,6 +572,7 @@ fn parse_generic_usage_str(
             output_tokens: output,
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
+            cache_write_1h_tokens: None,
             token_source: TokenSource::Transcript,
             project_hint: first_string_value(&value, &["project", "project_name", "projectName"])
                 .and_then(|value| sanitize_project_hint(&value))
@@ -718,6 +725,17 @@ pub fn parse_claude_usage_str(contents: &str) -> Vec<AiUsageRecord> {
             output_tokens: usage.output_tokens,
             cache_read_tokens: usage.cache_read_input_tokens,
             cache_write_tokens: usage.cache_creation_input_tokens,
+            cache_write_1h_tokens: usage.cache_creation_input_tokens.and_then(|total| {
+                let short = usage
+                    .cache_creation
+                    .get("ephemeral_5m_input_tokens")?
+                    .as_u64()?;
+                let long = usage
+                    .cache_creation
+                    .get("ephemeral_1h_input_tokens")?
+                    .as_u64()?;
+                (total > 0 && short.checked_add(long)? == total).then_some(long)
+            }),
             token_source,
             project_hint: record.cwd.as_deref().and_then(sanitize_project_hint),
         });
@@ -985,6 +1003,27 @@ mod tests {
             1,
             "transcripts are appended to live, so the last line can be half-written"
         );
+    }
+
+    #[test]
+    fn cache_retention_requires_both_counts_and_matching_total() {
+        for (total, expected) in [(12, Some(7)), (13, None)] {
+            let line = record(
+                "msg_cache",
+                &format!(
+                    r#""input_tokens":10,"cache_creation_input_tokens":{total},"cache_creation":{{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":7}}"#
+                ),
+            );
+            let row = parse_claude_usage_str(&line).remove(0);
+            assert_eq!(row.cache_write_1h_tokens, expected);
+            assert_eq!(
+                serde_json::to_value(row)
+                    .unwrap()
+                    .get("cache_write_1h_tokens")
+                    .is_some(),
+                expected.is_some()
+            );
+        }
     }
 
     #[test]

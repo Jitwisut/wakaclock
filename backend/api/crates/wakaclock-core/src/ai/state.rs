@@ -632,7 +632,14 @@ impl AiAttributionState {
                  UNION ALL SELECT record_json FROM usage_dead_letters WHERE usage_event_id = ?1 LIMIT 1",
                 [&record.usage_event_id], |row| row.get(0)).optional()?;
             record.collector_id = match existing {
-                Some(Some(json)) => serde_json::from_str::<AiUsageRecord>(&json)?.collector_id,
+                Some(Some(json)) => {
+                    let prior = serde_json::from_str::<AiUsageRecord>(&json)?;
+                    // A legacy replay must not acquire a new field and change its payload hash.
+                    if prior.cache_write_1h_tokens.is_none() {
+                        record.cache_write_1h_tokens = None;
+                    }
+                    prior.collector_id
+                }
                 Some(None) => None,
                 None => Some(collector.to_string()),
             };
@@ -1628,6 +1635,7 @@ mod tests {
             output_tokens: Some(5),
             cache_read_tokens: None,
             cache_write_tokens: None,
+            cache_write_1h_tokens: None,
             token_source: crate::ai::usage::TokenSource::Transcript,
             project_hint: Some("wakaclock".to_string()),
         }
@@ -1792,10 +1800,12 @@ mod tests {
     fn collector_attachment_preserves_legacy_replay_and_new_retry_identity() {
         let path = temp_db_path("collector-upgrade");
         let state = AiAttributionState::open_at(&path).unwrap();
-        let legacy = sample_usage("legacy");
+        let mut legacy = sample_usage("legacy");
+        legacy.cache_write_tokens = Some(8);
         state
             .enqueue_pending_usage(std::slice::from_ref(&legacy))
             .unwrap();
+        legacy.cache_write_1h_tokens = Some(8);
         let fresh = sample_usage("fresh");
         let collector = uuid::Uuid::new_v4().to_string();
         state
