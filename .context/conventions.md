@@ -17,7 +17,8 @@ services are plain structs with `new(...)`, constructed once in
 [../backend/api/src/infrastructure/app/init.rs](../backend/api/src/infrastructure/app/init.rs).
 
 **Errors.** `anyhow::Result` + `.context("...")` internally; handlers convert to
-`(StatusCode, Json<serde_json::Value>)` with a local `app_error`. No shared
+`(StatusCode, Json<serde_json::Value>)` with a local `app_error`,
+or `handlers::failure` for 5xx so internal text stays in the log. No shared
 `IntoResponse` error type exists. See [backend/overview.md](backend/overview.md).
 
 **Dependencies.** Pinned once in `[workspace.dependencies]` of

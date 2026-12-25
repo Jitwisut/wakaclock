@@ -65,7 +65,7 @@ pub async fn list(
 ) -> Result<Json<MyResponse>, (StatusCode, Json<serde_json::Value>)> {
     let user_id = auth::resolve_user_id(&state, &headers).ok_or_else(auth::unauthorized)?;
     let response = state.my_service.do_thing(user_id, &params).await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
     Ok(Json(response))
 }
 ```

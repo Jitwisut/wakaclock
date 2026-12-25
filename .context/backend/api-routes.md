@@ -78,13 +78,9 @@ pub async fn list(
         .summary_service
         .get_range(user_id, &params.start, &params.end)
         .await
-        .map_err(|e| app_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(failure::internal)?;
 
     Ok(Json(response))
-}
-
-fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg })))
 }
 ```
 
@@ -95,7 +91,8 @@ The five fixed elements:
 3. A `#[derive(Deserialize)]` query/body struct in the same file.
 4. `auth::resolve_user_id(...).ok_or_else(auth::unauthorized)?` as the first
    statement.
-5. Exactly one service call; errors mapped through a local `app_error`.
+5. Exactly one service call; failures mapped through
+   `handlers::failure`, 4xx messages through a local `app_error`.
 
 ## Validation — Existing Convention
 
