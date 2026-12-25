@@ -56,6 +56,11 @@ AtoAxis 3h 6m เทียบกับ WakaTime 3h 4m จากการใช�
 
 ## Approval gate — ต้องถามก่อนแก้
 
+2026-12-26 owner approved daily official API price sync, dated local history
+and ingestion lookup. Keep unresolved changes unpriced. Test, back up and
+install the local updater/server, commit and push the task branch only.
+No usage replay or changes to tokens, timestamps or counting.
+
 2026-12-26 owner approved standard API estimates for new usage, documented
 event-time rates, optional cache retention evidence and replay compatibility,
 with tests. Back up and install local CLI/server, reload services and verify

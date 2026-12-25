@@ -1,3 +1,4 @@
+mod history;
 mod pricing;
 
 use anyhow::{Context, Result};
@@ -546,10 +547,11 @@ impl AiUsageService {
             .context("AI usage identity reservation failed")?;
         }
 
-        // Price once per model rather than once per event — a batch is overwhelmingly one or two
-        // models, and the catalog is small enough to hold for the duration of the call.
+        let history = history::History::load().await;
+        // The offline snapshot is authoritative when configured. Only legacy
+        // installations need the per-model database lookups.
         let mut pricing_cache: HashMap<(String, String), Vec<AiModelPricingRow>> = HashMap::new();
-        for record in &deduped {
+        for record in deduped.iter().filter(|_| history.is_none()) {
             if let (Some(provider), Some(model)) =
                 (record.provider.as_deref(), record.model.as_deref())
             {
@@ -588,7 +590,10 @@ impl AiUsageService {
                 .and_then(|key| pricing_cache.get(&key))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let priced = pricing::quote(record, windows);
+            let priced = match &history {
+                Some(snapshot) => snapshot.quote(record),
+                None => pricing::quote(record, windows),
+            };
 
             if priced.is_none() {
                 unpriced += 1;
@@ -1082,6 +1087,10 @@ mod tests {
         let path = |name| {
             std::path::PathBuf::from(std::env::var_os(name).expect("missing transcript path"))
         };
+        let live =
+            std::env::var_os("ATOAXIS_AI_PRICING_HISTORY").map(|path| std::fs::read(path).unwrap());
+        let snapshot: Option<history::History> =
+            live.as_deref().map(|b| serde_json::from_slice(b).unwrap());
         for (agent, records) in [
             ("codex", parse_codex_usage(&path("WAKA_CODEX")).unwrap()),
             (
@@ -1100,7 +1109,11 @@ mod tests {
             for r in &records {
                 assert_eq!(r.agent, agent);
                 let hash = ai_usage_payload_hash(r).unwrap();
-                if let Some((_, version)) = pricing::quote(r, &[]) {
+                let result = match &snapshot {
+                    Some(h) => h.quote(r),
+                    None => pricing::quote(r, &[]),
+                };
+                if let Some((_, version)) = result {
                     assert!(version.starts_with("api-standard-estimate-"));
                     priced += 1;
                     hourly += usize::from(r.cache_write_1h_tokens.unwrap_or_default() > 0);

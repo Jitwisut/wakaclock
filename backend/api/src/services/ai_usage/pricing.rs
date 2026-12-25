@@ -12,9 +12,7 @@ fn openai(model: &str, day: u32) -> Option<(u32, [u64; 3])> {
         "gpt-5.6-luna" => (20260730, [200, 20, 1200]),
         "gpt-5.6-terra" => (20260730, [2000, 200, 12000]),
         "gpt-5.6-sol" if day <= 20261121 => (20260821, [4000, 400, 20000]),
-        // Standard price confirmed again on the model page. Leave transition days open.
-        // https://developers.openai.com/api/docs/models/gpt-5.6-sol
-        "gpt-5.6-sol" => (20261226, [5000, 500, 30000]),
+        // The current model page alone cannot date the end of the promotion.
         "gpt-6-astra" => (20260903, [10000, 1000, 50000]),
         "gpt-6-sol" => (20260922, [2000, 200, 10000]),
         "gpt-6-luna" => (20260922, [100, 10, 500]),
@@ -30,12 +28,15 @@ fn openai(model: &str, day: u32) -> Option<(u32, [u64; 3])> {
 // https://antigravity.google/docs/models/
 // https://ai.google.dev/gemini-api/docs/changelog
 // https://ai.google.dev/gemini-api/docs/pricing
-fn gemini(model: &str) -> Option<(u32, [u64; 3])> {
-    let base = match model.rsplit_once('-') {
+pub(super) fn gemini_base(model: &str) -> &str {
+    match model.rsplit_once('-') {
         Some((base, "low" | "medium" | "high" | "xhigh")) => base,
         _ => model,
-    };
-    match base {
+    }
+}
+
+fn gemini(model: &str) -> Option<(u32, [u64; 3])> {
+    match gemini_base(model) {
         "gemini-4-neon" => Some((20261118, [3000, 150, 15000])),
         "gemini-helium" => Some((20261218, [1500, 75, 7500])),
         _ => None,
