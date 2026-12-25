@@ -286,9 +286,10 @@ fn handoff_pending(
         h.revision = store.wire_revision(scope, &event.event_id, event.revision)?;
         h.enforce_attribution_policy();
         h.validate().map_err(std::io::Error::other)?;
-        queue.push_scoped(&serde_json::to_value(&h)?, &api.queue_scope())?;
+        let inserted =
+            queue.push_activity_unless_received(&serde_json::to_value(&h)?, &api.queue_scope())?;
         store.mark_handed_off(scope, &event.event_id, event.revision)?;
-        queued += 1;
+        queued += u32::from(inserted);
     }
     Ok(queued)
 }

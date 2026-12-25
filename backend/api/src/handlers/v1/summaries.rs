@@ -54,7 +54,7 @@ pub async fn list(
             user_id,
             &params.start,
             &params.end,
-            params.timezone.as_deref(),
+            crate::model::date_range::report_timezone(params.timezone.as_deref()).as_deref(),
         )
         .await
         .map_err(|error| app_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))?;

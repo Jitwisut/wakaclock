@@ -1265,6 +1265,7 @@ pub fn parse_copilot_usage_str(contents: &str) -> Vec<AiUsageRecord> {
             output_tokens: output.map(u64::from),
             cache_read_tokens: cache_read.map(u64::from),
             cache_write_tokens: cache_write.map(u64::from),
+            cache_write_1h_tokens: None,
             token_source: TokenSource::Transcript,
             project_hint: None,
         });

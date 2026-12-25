@@ -320,6 +320,8 @@ pub(super) enum DoctorTarget {
 #[derive(Subcommand)]
 pub(super) enum OnDemandAction {
     Run,
+    /// Reconcile local work and retry due deliveries once, even after an idle restart.
+    Recover,
 }
 
 #[derive(Subcommand)]

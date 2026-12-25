@@ -188,6 +188,19 @@ impl AiAttributionState {
                 created_at     INTEGER NOT NULL
             );
 
+            -- Only new events enter this ledger. Acknowledged events keep
+            -- their sanitized original in delivered_usage for exact readback.
+            CREATE TABLE IF NOT EXISTS usage_receipts (
+                usage_event_id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                result TEXT NOT NULL DEFAULT 'queued',
+                due INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS usage_receipts_due ON usage_receipts(scope, due);
+            CREATE TABLE IF NOT EXISTS usage_health_reports (
+                scope TEXT PRIMARY KEY, last_report INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS usage_dead_letters (
                 usage_event_id TEXT PRIMARY KEY,
                 record_json    TEXT NOT NULL,
@@ -605,6 +618,8 @@ impl AiAttributionState {
                 params![usage_event_id, pending_record, now],
             )?;
             tx.execute(
+                "UPDATE usage_receipts SET result='awaiting' WHERE usage_event_id=?1 AND result='queued'",[usage_event_id])?;
+            tx.execute(
                 "DELETE FROM pending_usage WHERE usage_event_id = ?1",
                 params![usage_event_id],
             )?;
@@ -624,6 +639,15 @@ impl AiAttributionState {
         records: &[AiUsageRecord],
         collector: &str,
     ) -> Result<usize, AppError> {
+        self.enqueue_scoped_usage(records, collector, "")
+    }
+
+    pub fn enqueue_scoped_usage(
+        &self,
+        records: &[AiUsageRecord],
+        collector: &str,
+        scope: &str,
+    ) -> Result<usize, AppError> {
         let mut scoped = records.to_vec();
         for record in &mut scoped {
             let existing: Option<Option<String>> = self.conn.query_row(
@@ -632,7 +656,20 @@ impl AiAttributionState {
                  UNION ALL SELECT record_json FROM usage_dead_letters WHERE usage_event_id = ?1 LIMIT 1",
                 [&record.usage_event_id], |row| row.get(0)).optional()?;
             record.collector_id = match existing {
-                Some(Some(json)) => serde_json::from_str::<AiUsageRecord>(&json)?.collector_id,
+                Some(Some(json)) => {
+                    let prior = serde_json::from_str::<AiUsageRecord>(&json)?;
+                    // A legacy replay must not acquire a new field and change its payload hash.
+                    if prior.cache_write_1h_tokens.is_none() {
+                        record.cache_write_1h_tokens = None;
+                    }
+                    if prior.agent == "codex" && prior.model.is_none() {
+                        record.model = None;
+                    }
+                    if prior.agent == "antigravity" && prior.cache_write_tokens.is_none() {
+                        record.cache_write_tokens = None;
+                    }
+                    prior.collector_id
+                }
                 Some(None) => None,
                 None => Some(collector.to_string()),
             };
@@ -644,10 +681,14 @@ impl AiAttributionState {
                 );
             }
         }
-        self.enqueue_pending_usage(&scoped)
+        self.persist_usage(&scoped, scope)
     }
 
     pub fn enqueue_pending_usage(&self, records: &[AiUsageRecord]) -> Result<usize, AppError> {
+        self.persist_usage(records, "")
+    }
+
+    fn persist_usage(&self, records: &[AiUsageRecord], scope: &str) -> Result<usize, AppError> {
         let now = chrono::Utc::now().timestamp();
         // Validate and insert the complete batch under one SQLite transaction.
         // Conflicting records are quarantined in the same transaction, so an
@@ -721,12 +762,19 @@ impl AiAttributionState {
                 }
                 continue;
             }
-            inserted += tx.execute(
+            let added = tx.execute(
                 "INSERT OR IGNORE INTO pending_usage
                  (usage_event_id, record_json, next_retry_at, attempt, error_code, created_at)
                  VALUES (?1, ?2, 0, 0, NULL, ?3)",
                 params![&record.usage_event_id, record_json, now],
             )?;
+            if added == 1 && !scope.is_empty() {
+                tx.execute(
+                    "INSERT INTO usage_receipts(usage_event_id,scope,agent) VALUES(?1,?2,?3)",
+                    params![record.usage_event_id, scope, record.agent],
+                )?;
+            }
+            inserted += added;
         }
         tx.commit()?;
         Ok(inserted)
@@ -759,13 +807,22 @@ impl AiAttributionState {
     /// Return only records whose retry timer has elapsed. Ordering by creation
     /// and ID makes batch retries deterministic across watcher restarts.
     pub fn pending_usage_due(&self, now: i64) -> Result<Vec<PendingUsage>, AppError> {
+        self.pending_for_scope(now, None)
+    }
+
+    pub fn pending_for_scope(
+        &self,
+        now: i64,
+        scope: Option<&str>,
+    ) -> Result<Vec<PendingUsage>, AppError> {
         let mut statement = self.conn.prepare(
             "SELECT record_json, attempt, next_retry_at
              FROM pending_usage
-             WHERE next_retry_at <= ?1
+             WHERE next_retry_at <= ?1 AND (?2 IS NULL OR EXISTS (
+               SELECT 1 FROM usage_receipts r WHERE r.usage_event_id=pending_usage.usage_event_id AND r.scope=?2))
              ORDER BY created_at, usage_event_id",
         )?;
-        let rows = statement.query_map(params![now], |row| {
+        let rows = statement.query_map(params![now, scope], |row| {
             let record_json: String = row.get(0)?;
             let record = serde_json::from_str::<AiUsageRecord>(&record_json).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -781,6 +838,87 @@ impl AiAttributionState {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    /// Only records acknowledged after enabling the ledger can be checked.
+    /// A check never moves a row back to pending_usage or replays a heartbeat.
+    pub fn usage_check(
+        &self,
+        scope: &str,
+        now: i64,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        let mut q = self.conn.prepare(
+            "SELECT d.record_json FROM usage_receipts r
+            JOIN delivered_usage d USING(usage_event_id)
+            WHERE r.scope=?1 AND r.due<=?2 AND r.result IN ('awaiting','missing','unpriced','deferred')
+            ORDER BY r.due, r.usage_event_id LIMIT 128",
+        )?;
+        let data = q
+            .query_map(params![scope, now], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let last: i64 = self.conn.query_row(
+            "SELECT coalesce(max(last_report),0) FROM usage_health_reports WHERE scope=?1",
+            [scope],
+            |r| r.get(0),
+        )?;
+        if data.is_empty() && now - last < 300 {
+            return Ok(None);
+        }
+        let records = data
+            .iter()
+            .map(|s| serde_json::from_str::<AiUsageRecord>(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut metrics = Vec::new();
+        for agent in ["codex", "claude-code", "antigravity"] {
+            let counts=self.conn.query_row("SELECT
+                (SELECT count(*) FROM pending_usage p JOIN usage_receipts r USING(usage_event_id) WHERE scope=?1 AND agent=?2),
+                (SELECT count(*) FROM pending_usage p JOIN usage_receipts r USING(usage_event_id) WHERE scope=?1 AND agent=?2 AND created_at<=?3-600),
+                (SELECT count(*) FROM usage_dead_letters d JOIN usage_receipts r USING(usage_event_id) WHERE scope=?1 AND agent=?2),
+                (SELECT count(*) FROM usage_conflicts c JOIN usage_receipts r USING(usage_event_id) WHERE scope=?1 AND agent=?2),
+                (SELECT count(*) FROM usage_receipts WHERE scope=?1 AND agent=?2 AND result IN ('missing','mismatch')),
+                (SELECT count(*) FROM ai_sync_events WHERE parser_id=?2 AND at>=?3-86400 AND kind IN ('parser_panic','schema_unknown')),
+                (SELECT count(*) FROM usage_receipts WHERE scope=?1 AND agent=?2 AND result='awaiting')",
+                params![scope,agent,now],|r|Ok([r.get::<_,u64>(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?]))?;
+            metrics.push(serde_json::json!({"agent":agent,"pending":counts[0],"stale":counts[1],"failed":counts[2],"conflicts":counts[3],"unconfirmed":counts[4],"schema_errors":counts[5],"awaiting":counts[6]}));
+        }
+        Ok(Some(
+            serde_json::json!({"records":records,"metrics":metrics}),
+        ))
+    }
+
+    pub fn finish_usage_check(
+        &self,
+        scope: &str,
+        now: i64,
+        request: &serde_json::Value,
+        results: &[(String, String)],
+    ) -> Result<(), AppError> {
+        let records = request["records"]
+            .as_array()
+            .ok_or_else(|| AppError::Protocol("missing receipt request".into()))?;
+        if results.len() != records.len() {
+            return Err(AppError::Protocol("incomplete usage receipts".into()));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for ((id, status), record) in results.iter().zip(records) {
+            if record["usage_event_id"].as_str() != Some(id.as_str()) {
+                return Err(AppError::Protocol("unexpected receipt id".into()));
+            }
+            let delay = match status.as_str() {
+                "verified" | "mismatch" => 0,
+                "missing" => 600,
+                "unpriced" => 86400,
+                "deferred" => 60,
+                _ => return Err(AppError::Protocol("unknown receipt status".into())),
+            };
+            tx.execute("UPDATE usage_receipts SET result=?3,due=?4 WHERE scope=?1 AND usage_event_id=?2 AND result IN ('awaiting','missing','unpriced','deferred')",params![scope,id,status,now+delay])?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO usage_health_reports(scope,last_report) VALUES(?1,?2)",
+            params![scope, if records.is_empty() { now } else { 0 }],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Read the usage queue counters in one SQLite statement for the on-demand
@@ -1628,6 +1766,7 @@ mod tests {
             output_tokens: Some(5),
             cache_read_tokens: None,
             cache_write_tokens: None,
+            cache_write_1h_tokens: None,
             token_source: crate::ai::usage::TokenSource::Transcript,
             project_hint: Some("wakaclock".to_string()),
         }
@@ -1789,13 +1928,83 @@ mod tests {
     }
 
     #[test]
+    fn receipts_survive_restart_and_never_requeue_an_acknowledged_event() {
+        let path = temp_db_path("receipts");
+        let mut state = AiAttributionState::open_at(&path).unwrap();
+        let records = [sample_usage("a"), sample_usage("b")];
+        state
+            .enqueue_scoped_usage(&records, "12345678-1234-4234-9234-123456789abc", "owner")
+            .unwrap();
+        assert!(state
+            .pending_for_scope(10, Some("other"))
+            .unwrap()
+            .is_empty());
+        assert_eq!(state.pending_for_scope(10, Some("owner")).unwrap().len(), 2);
+        state.mark_usage_retry(&["a".into()], 200, "auth").unwrap();
+        drop(state);
+        state = AiAttributionState::open_at(&path).unwrap();
+        assert_eq!(
+            state.pending_for_scope(100, Some("owner")).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            state.pending_for_scope(201, Some("owner")).unwrap().len(),
+            2
+        );
+        state
+            .mark_usage_delivered(&["a".into(), "b".into()])
+            .unwrap();
+        let req = state.usage_check("owner", 500).unwrap().unwrap();
+        assert_eq!(req["records"].as_array().unwrap().len(), 2);
+        assert!(state
+            .finish_usage_check(
+                "owner",
+                500,
+                &req,
+                &[
+                    ("a".into(), "verified".into()),
+                    ("wrong".into(), "verified".into())
+                ]
+            )
+            .is_err());
+        assert_eq!(state.usage_check("owner", 500).unwrap().unwrap(), req);
+        state
+            .finish_usage_check(
+                "owner",
+                500,
+                &req,
+                &[
+                    ("a".into(), "verified".into()),
+                    ("b".into(), "unpriced".into()),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            state
+                .enqueue_scoped_usage(&records, "collector", "owner")
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            state.usage_check("owner", 90000).unwrap().unwrap()["records"][0]["usage_event_id"],
+            "b"
+        );
+        assert_eq!(
+            state.usage_check("other", 90000).unwrap().unwrap()["records"],
+            serde_json::json!([])
+        );
+        assert!(state.pending_usage_due(i64::MAX).unwrap().is_empty());
+    }
+    #[test]
     fn collector_attachment_preserves_legacy_replay_and_new_retry_identity() {
         let path = temp_db_path("collector-upgrade");
         let state = AiAttributionState::open_at(&path).unwrap();
-        let legacy = sample_usage("legacy");
+        let mut legacy = sample_usage("legacy");
+        legacy.cache_write_tokens = Some(8);
         state
             .enqueue_pending_usage(std::slice::from_ref(&legacy))
             .unwrap();
+        legacy.cache_write_1h_tokens = Some(8);
         let fresh = sample_usage("fresh");
         let collector = uuid::Uuid::new_v4().to_string();
         state

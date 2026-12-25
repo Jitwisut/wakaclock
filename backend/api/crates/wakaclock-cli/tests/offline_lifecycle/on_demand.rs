@@ -846,3 +846,128 @@ async fn a_removed_home_is_never_recreated() {
     .await;
     assert!(!state.join("on-demand").exists());
 }
+
+async fn recovery_tick(home: &TempHome, api: &MockApi, key: &str) {
+    let result = command(home, &api.url, key, &["on-demand", "recover"])
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timer_resumes_an_abandoned_claim_without_an_activity_trigger() {
+    let home = TempHome::new("offline-claim");
+    let api = MockApi::start(&[(KEY_A, "account-1"), (KEY_C, "account-2")]).await;
+    api.set_online(false).await;
+    assert_queued(
+        &heartbeat(&home, &api.url, KEY_A, "recover-me", now() - 5.0).await,
+        1,
+    );
+    trigger(&home, &api.url, KEY_A).await;
+    settled(&home).await;
+    let claim = scopes(&home)[0].join("claimed");
+    fs::write(&claim, "").unwrap();
+    api.set_online(true).await;
+    let db = Connection::open(home.queue_db()).unwrap();
+    db.execute(
+        "UPDATE heartbeat_queue SET next_retry_at=strftime('%s','now')+3600",
+        [],
+    )
+    .unwrap();
+    recovery_tick(&home, &api, KEY_A).await;
+    assert!(!claim.exists());
+    assert!(api.received_ids().await.is_empty());
+    db.execute("UPDATE heartbeat_queue SET next_retry_at=0", [])
+        .unwrap();
+    recovery_tick(&home, &api, KEY_C).await;
+    assert!(api.received_ids().await.is_empty());
+    recovery_tick(&home, &api, KEY_A).await;
+    recovery_tick(&home, &api, KEY_A).await;
+    assert_eq!(api.received_ids().await, sorted(&["recover-me"]));
+    assert!(queue_rows(&home).is_empty());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM heartbeat_readback_pending", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timer_recovers_three_agents_after_outage_without_new_transcript_bytes() {
+    let home = TempHome::new("offline-three");
+    let api = MockApi::start(&[(KEY_A, "account-1")]).await;
+    api.state.lock().await.capture_versions = vec![2, 3];
+    let workspace = home.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let session = "6f1f5c3e-0000-4000-8000-000000000001";
+    let logs = home
+        .path()
+        .join(".gemini/antigravity-ide/brain")
+        .join(session)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let edits = |from: i64, at: chrono::DateTime<chrono::Utc>| -> String {
+        [
+            serde_json::json!({"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":from,
+                "created_at":at,"model":"gemini-4-neon-xhigh","input_tokens":12,"output_tokens":4,
+                "tool_calls":[{"name":"edit_file","args":{"Path":workspace.join(format!("{from}.rs")),
+                    "Target":"a","Replacement":"b"}}]}),
+            serde_json::json!({"type":"GENERIC","source":"MODEL","status":"DONE","step_index":from + 1,
+                "created_at":at + chrono::Duration::seconds(1)}),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect()
+    };
+    // The first sync of a source only records where it starts.
+    let transcript = logs.join("transcript.jsonl");
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    fs::write(&transcript, edits(1, start)).unwrap();
+    let sync = ["sync", "--agent", "antigravity", "--automatic", "--json"];
+    cli(&home, &api.url, KEY_A, &sync).await;
+    append(&transcript, &edits(3, start + chrono::Duration::minutes(1)));
+
+    api.state.lock().await.received.clear();
+    api.set_online(false).await;
+    let path = codex_transcript(&home, "restore", start);
+    append(&path, &codex_operation("test-op", start, 6));
+    claude_transcript(&home, start, 1);
+    recovery_tick(&home, &api, KEY_A).await;
+    assert!(api.received_ids().await.is_empty());
+    let db = Connection::open(home.path().join(".wakaclock/capture.db")).unwrap();
+    let pending = || {
+        db.query_row(
+            "SELECT count(*) FROM activity_inbox_v2 WHERE handed_off=0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert!(pending() > 0);
+    api.set_online(true).await;
+    for _ in 0..3 {
+        recovery_tick(&home, &api, KEY_A).await;
+    }
+    assert_eq!(pending(), 0);
+    let rows = received(&api).await;
+    for a in ["codex", "claude-code", "antigravity"] {
+        assert!(
+            rows.iter().any(|r| r["ai_agent"] == a),
+            "missing {a}: {:?}",
+            rows.iter().map(|r| &r["ai_agent"]).collect::<Vec<_>>()
+        );
+    }
+    let unique = rows
+        .iter()
+        .map(|r| (r["heartbeat_id"].to_string(), r["revision"].to_string()))
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(unique.len(), rows.len());
+    assert!(queue_rows(&home).is_empty());
+}

@@ -55,9 +55,8 @@ use wakaclock_core::{
         PRODUCER_CONTRACT_VERSION, REASON_CONFLICTING_EVIDENCE, REASON_INTERNAL_MARKER,
     },
     api_client::{
-        http_status_of, is_retryable_delivery_error, retry_after_seconds, AiIdentityCorrection,
-        AiIdentityRepairReport, AiIdentityRepairRequest, ApiClient, ConnectionState,
-        DeliveryFailureKind, SendReport,
+        http_status_of, retry_after_seconds, AiIdentityCorrection, AiIdentityRepairReport,
+        AiIdentityRepairRequest, ApiClient, ConnectionState, DeliveryFailureKind, SendReport,
     },
     broker::{scoped_storage_event_id, BrokerEventV1},
     config::Config,
@@ -1796,8 +1795,10 @@ async fn run_command(
             // refusal must never describe this one (and a pre-scope record never does).
             let delivery_record = api_client.delivery_failure();
             let delivery_failure = delivery_record.clone().map(delivery_failure_json);
-            let queued_segments =
-                queue.queued_segments_for_day_scoped(timezone.as_deref(), &queue_scope)?;
+            let queued_segments = queue.queued_segments_for_day_scoped(
+                snapshot.timezone.as_deref().or(timezone.as_deref()),
+                &queue_scope,
+            )?;
             let queued_heartbeats = queue.len_scoped(&queue_scope).unwrap_or(0);
             // Rows under another credential/origin that this scope cannot deliver.
             // Never deleted: a same-account proof rebinds them (API-key rotation).
@@ -1902,13 +1903,41 @@ async fn run_command(
                 if let Some(error) = server_error {
                     println!("Server error: {error}");
                 }
-                println!("Today: {}", snapshot.human_readable);
+                // Keep the editor JSON contract measured-first. The dashboard comparison
+                // is server-confirmed and must not include unacknowledged local rows.
+                let zone = snapshot
+                    .timezone
+                    .as_deref()
+                    .or(timezone.as_deref())
+                    .unwrap_or("UTC");
+                if let Some(seconds) = snapshot.wakatime_compatible_seconds {
+                    println!("Today: {} (dashboard, {zone})", format_duration(seconds));
+                } else {
+                    println!("Today: dashboard total unavailable ({zone})");
+                }
+                if active_primary {
+                    println!(
+                        "Measured activity (including queue): {}",
+                        snapshot.human_readable
+                    );
+                } else {
+                    println!("Measured activity: unavailable");
+                    println!(
+                        "Activity estimate (including queue): {}",
+                        snapshot.human_readable
+                    );
+                }
                 if let Some(state) = connection["state"].as_str() {
                     println!("Connection: {state}");
                 }
-                println!("Total seconds: {}", snapshot.total_seconds);
-                println!("Confirmed seconds: {}", confirmed_seconds);
-                println!("Queued seconds: {}", displayed_queued_seconds);
+                let metric = if active_primary {
+                    "Measured"
+                } else {
+                    "Estimated"
+                };
+                println!("{metric} seconds: {}", snapshot.total_seconds);
+                println!("{metric} confirmed seconds: {}", confirmed_seconds);
+                println!("{metric} queued seconds: {}", displayed_queued_seconds);
                 println!("Heartbeats: {}", snapshot.heartbeat_count);
                 // The whole point of the lines below: an expired entitlement and a broken
                 // hook look identical from the dashboard. Say which one it is.
@@ -2278,6 +2307,9 @@ async fn run_command(
             };
             println!("{}", report);
         }
+        Commands::OnDemand {
+            action: OnDemandAction::Recover,
+        } => println!("{}", on_demand::recover(&config, &api_client).await?),
         Commands::OnDemand {
             action: OnDemandAction::Run,
         } => println!("{}", on_demand::run(&config, &api_client).await?),
@@ -5721,6 +5753,7 @@ async fn run_ai_sync(
     let mut state = AiAttributionState::open()?;
     let context = ai_discovery_context()?;
     let mut first_delivery_error: Option<AppError> = None;
+    let scope = wakaclock_core::editor_health::scope_id(&api_client.queue_scope());
     let check_deadline = || -> Result<(), Box<dyn Error>> {
         if deadline.is_some_and(|limit| Instant::now() >= limit) {
             return Err("deadline_exceeded".into());
@@ -5901,11 +5934,11 @@ async fn run_ai_sync(
             }
             check_deadline()?;
             // Usage is parsed independently from file-edit events: one model response may edit
-            // several files, and copying its token count to each file would inflate totals. A
-            // usage-parse failure is non-fatal — keep the file-edit events, drop token counts.
+            // several files, and copying its token count to each file would inflate totals. Keep
+            // the cursor on failure so the next scan can recover both streams.
             let usage_budget = remaining();
             let usage_records =
-                if !usage_scan_needed(cursor_reused, cursor.byte_offset, file_len) {
+                match if !usage_scan_needed(cursor_reused, cursor.byte_offset, file_len) {
                     Ok(Vec::new())
                 } else if parser.source_kind() == wakaclock_core::ai::SourceKind::Sqlite
                     && usage_budget.is_some_and(|left| left < AUTO_SYNC_MIN_SLICE)
@@ -5920,20 +5953,24 @@ async fn run_ai_sync(
                         }
                         None => parser.parse_usage(&transcript_path, Some(&cursor)),
                     })
-                }
-                .unwrap_or_else(|error| {
-                    eprintln!(
-                        "  {id}: usage parse failed, continuing without token counts ({error})"
-                    );
-                    if !dry_run && error == PARSER_PANICKED {
-                        let _ = state.record_sync_event(
-                            id,
-                            SyncEventKind::ParserPanic,
-                            Utc::now().timestamp(),
-                        );
+                } {
+                    Ok(records) => records,
+                    Err(error) => {
+                        eprintln!("  {id}: usage parse failed, retaining cursor for retry");
+                        if !dry_run {
+                            state.record_sync_event(
+                                id,
+                                if error == PARSER_PANICKED {
+                                    SyncEventKind::ParserPanic
+                                } else {
+                                    SyncEventKind::SchemaUnknown
+                                },
+                                Utc::now().timestamp(),
+                            )?;
+                        }
+                        continue;
                     }
-                    Vec::new()
-                });
+                };
             // Log points are read only where they are used, so a tool that may not
             // send them costs a real run nothing.
             let send_points = !dry_run && ai_anchor::sends_points(id);
@@ -6045,9 +6082,10 @@ async fn run_ai_sync(
                 // Persist before the network call and before the next transcript
                 // rotation can hide the source bytes. INSERT is idempotent by the
                 // provider event id and stores only the sanitised record.
-                state.enqueue_pending_usage_with_collector(
+                state.enqueue_scoped_usage(
                     &usage_records,
                     &wakaclock_core::queue::Queue::open()?.device_id()?,
+                    &scope,
                 )?;
             }
 
@@ -6205,10 +6243,19 @@ async fn run_ai_sync(
         }
     }
 
-    if !dry_run {
-        if let Some(error) = flush_pending_usage(&mut state, api_client, verbose).await? {
-            if first_delivery_error.is_none() {
-                first_delivery_error = Some(error);
+    if !dry_run && first_delivery_error.is_none() {
+        first_delivery_error = flush_pending_usage(&mut state, api_client, verbose).await?;
+        if first_delivery_error.is_none() {
+            let now = Utc::now().timestamp();
+            if let Some(mut request) = state.usage_check(&scope, now)? {
+                request["collector_id"] =
+                    serde_json::json!(wakaclock_core::queue::Queue::open()?.device_id()?);
+                match api_client.check_ai_usage(&request).await {
+                    Ok(results) => state.finish_usage_check(&scope, now, &request, &results)?,
+                    Err(_) => {
+                        eprintln!("warning: AI usage verification unavailable, receipts retained")
+                    }
+                }
             }
         }
     }
@@ -6349,7 +6396,8 @@ async fn flush_pending_usage(
     api_client: &ApiClient,
     verbose: bool,
 ) -> Result<Option<AppError>, Box<dyn Error>> {
-    let pending = state.pending_usage_due(chrono::Utc::now().timestamp())?;
+    let scope = wakaclock_core::editor_health::scope_id(&api_client.queue_scope());
+    let pending = state.pending_for_scope(chrono::Utc::now().timestamp(), Some(&scope))?;
     for batch in pending.chunks(2_000) {
         if let Some(error) = flush_pending_usage_batch(state, api_client, batch, verbose).await? {
             return Ok(Some(error));
@@ -6411,19 +6459,18 @@ async fn flush_pending_usage_batch(
                     );
                 }
             }
-            Err(error) if is_retryable_delivery_error(&error) => {
-                let max_attempt = current.iter().map(|item| item.attempt).max().unwrap_or(0);
-                let delay_seconds = retry_after_seconds(&error)
-                    .unwrap_or_else(|| 2_u64.saturating_pow(max_attempt.min(11)));
-                let next_retry_at =
-                    chrono::Utc::now().timestamp() + delay_seconds.min(3_600) as i64;
-                state.mark_usage_retry(&ids, next_retry_at, "delivery_retry")?;
-                if verbose {
-                    eprintln!("warning: usage upload will retry: {error}");
-                }
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
+            Err(error) if !isolatable_usage_status(http_status_of(&error)) => {
+                let attempt = current.iter().map(|item| item.attempt).max().unwrap_or(0);
+                let auth = matches!(http_status_of(&error), Some(401..=403));
+                let delay = retry_after_seconds(&error)
+                    .unwrap_or_else(|| 2_u64.saturating_pow(attempt.min(11)))
+                    .clamp(if auth { 60 } else { 1 }, 3600);
+                state.mark_usage_retry(
+                    &ids,
+                    chrono::Utc::now().timestamp() + delay as i64,
+                    if auth { "auth" } else { "delivery_retry" },
+                )?;
+                return Ok(Some(error));
             }
             Err(error) if current.len() > 1 => {
                 let split = current.len() / 2;
@@ -6493,8 +6540,28 @@ fn validate_ai_usage_ack(
     Ok(())
 }
 
+fn isolatable_usage_status(status: Option<u16>) -> bool {
+    matches!(status, Some(400 | 409 | 413 | 422))
+}
+
 #[cfg(test)]
 mod ai_usage_ack_tests {
+    #[test]
+    fn outages_and_auth_never_isolate_usage() {
+        for status in [
+            None,
+            Some(401),
+            Some(402),
+            Some(403),
+            Some(408),
+            Some(429),
+            Some(503),
+            Some(404),
+        ] {
+            assert!(!super::isolatable_usage_status(status));
+        }
+        assert!(super::isolatable_usage_status(Some(409)));
+    }
     use super::*;
     use wakaclock_core::ai::{AiUsageIngestReportV2, AiUsageProcessingState};
 

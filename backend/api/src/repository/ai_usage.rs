@@ -60,6 +60,15 @@ impl AiUsageRepository {
     /// `IF NOT EXISTS` and the seed is idempotent.
     pub async fn migrate(&self) -> Result<()> {
         let statements = [
+("ai_usage_health", "CREATE TABLE IF NOT EXISTS wakaclock.ai_usage_health (
+ user_id UUID, collector_id UUID, reported_at UInt64, metrics String
+ ) ENGINE=MergeTree ORDER BY (user_id,collector_id,reported_at)
+ TTL toDateTime(intDiv(reported_at,1000)) + INTERVAL 7 DAY"),
+("ai_usage_price_reviews", "CREATE TABLE IF NOT EXISTS wakaclock.ai_usage_price_reviews (
+ user_id UUID, usage_event_id String, event_payload_hash String, version UInt64, received_at UInt32,
+ old_cost Nullable(UInt64), old_pricing Nullable(String), proposed_cost UInt64, proposed_pricing String,
+ reviewed_at DateTime DEFAULT now()
+ ) ENGINE=MergeTree ORDER BY (user_id, usage_event_id, reviewed_at)"),
             (
                 "ai_usage_events",
                 r#"
@@ -924,6 +933,99 @@ fn seed_pricing_rows(now: u32) -> Vec<AiModelPricingRow> {
             50_000_000,
         ),
     ]
+}
+
+#[derive(serde::Deserialize, clickhouse::Row, Debug)]
+pub(crate) struct Receipt {
+    pub usage_event_id: String,
+    pub event_payload_hash: Option<String>,
+    pub estimated_cost_microusd: Option<u64>,
+    pub pricing_version: Option<String>,
+    pub received_at: u32,
+    pub version: u64,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, clickhouse::Row)]
+pub(crate) struct Coverage {
+    agent: String,
+    events: u64,
+    distinct_ids: u64,
+    missing_model: u64,
+    unpriced: u64,
+    incomplete_tokens: u64,
+    latest: u32,
+}
+
+#[derive(serde::Deserialize, clickhouse::Row)]
+pub(crate) struct Report {
+    pub reported_at: u64,
+    pub metrics: String,
+}
+
+impl AiUsageRepository {
+    pub(crate) async fn receipts(&self, user: Uuid, ids: &[String]) -> Result<Vec<Receipt>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(self.client.get_client().query("SELECT usage_event_id,event_payload_hash,estimated_cost_microusd,pricing_version,received_at,version
+        FROM wakaclock.ai_usage_events FINAL WHERE user_id=? AND usage_event_id IN ?")
+        .bind(user).bind(ids).fetch_all::<Receipt>().await?)
+    }
+
+    // The audit must be durable before the conditional mutation. A retry after a lost
+    // response cannot overwrite a price or change a later version of the event.
+    pub(crate) async fn fill_price(
+        &self,
+        user: Uuid,
+        row: &Receipt,
+        cost: u64,
+        pricing: &str,
+    ) -> Result<()> {
+        let hash = row
+            .event_payload_hash
+            .as_deref()
+            .context("missing receipt hash")?;
+        let client = self.client.get_client();
+        client.query("INSERT INTO wakaclock.ai_usage_price_reviews
+         (user_id,usage_event_id,event_payload_hash,version,received_at,old_cost,old_pricing,proposed_cost,proposed_pricing)
+         VALUES (?,?,?,?,?,NULL,NULL,?,?)")
+        .bind(user).bind(&row.usage_event_id).bind(hash).bind(row.version).bind(row.received_at).bind(cost).bind(pricing).execute().await?;
+        client.query("ALTER TABLE wakaclock.ai_usage_events UPDATE estimated_cost_microusd=?,pricing_version=?
+        WHERE user_id=? AND usage_event_id=? AND event_payload_hash=? AND version=? AND received_at=?
+        AND estimated_cost_microusd IS NULL AND pricing_version IS NULL SETTINGS mutations_sync=1")
+        .bind(cost).bind(pricing).bind(user).bind(&row.usage_event_id).bind(hash).bind(row.version).bind(row.received_at).execute().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn report_health(
+        &self,
+        user: Uuid,
+        collector: Uuid,
+        metrics: &str,
+    ) -> Result<()> {
+        self.client.get_client().query("INSERT INTO wakaclock.ai_usage_health (user_id,collector_id,reported_at,metrics) VALUES (?,?,?,?)")
+      .bind(user).bind(collector).bind(chrono::Utc::now().timestamp_millis() as u64).bind(metrics).execute().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn health_summary(&self, user: Uuid) -> Result<(Vec<Coverage>, Vec<Report>)> {
+        let client = self.client.get_client();
+        let coverage=client.query("SELECT ai_agent AS agent,count() AS events,uniqExact(usage_event_id) AS distinct_ids,
+        countIf(empty(ifNull(ai_model,''))) AS missing_model,countIf(isNull(estimated_cost_microusd)) AS unpriced,
+        countIf(isNull(input_tokens) OR isNull(output_tokens) OR token_source!='transcript') AS incomplete_tokens,
+        max(received_at) AS latest FROM wakaclock.ai_usage_events FINAL
+        WHERE user_id=? AND received_at>=toUnixTimestamp(now())-86400 AND ai_agent IN ('codex','claude-code','antigravity') GROUP BY ai_agent")
+        .bind(user).fetch_all::<Coverage>().await?;
+        let reports = client
+            .query(
+                "SELECT reported_at,metrics FROM wakaclock.ai_usage_health WHERE user_id=?
+        ORDER BY reported_at DESC LIMIT 1 BY collector_id",
+            )
+            .bind(user)
+            .fetch_all::<Report>()
+            .await?;
+        Ok((coverage, reports))
+    }
 }
 
 #[cfg(test)]

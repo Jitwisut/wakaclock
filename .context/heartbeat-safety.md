@@ -56,6 +56,58 @@ AtoAxis 3h 6m เทียบกับ WakaTime 3h 4m จากการใช�
 
 ## Approval gate — ต้องถามก่อนแก้
 
+2026-12-26 owner approved offline recovery on codex/consistent-activity-summary
+after backup. Scope includes the CLI timer, scoped inbox and queue reconciliation,
+read-only ID and revision checks, Capture Health in both Sync layouts, tests
+and the runbook. Install the 60-second local recovery LaunchAgent. Test local
+server downtime with a separate restart safeguard and isolated three-agent
+fixtures. Preserve backoff, account boundaries, time rules and existing history.
+No historical replay or synthetic traffic to the real account. The owner
+subsequently approved committing and pushing the offline recovery changes
+to `codex/consistent-activity-summary` only.
+
+2026-12-26 owner approved five-phase usage resilience work. Scope includes
+account-bound queue retries, request model evidence, receipt checks, health
+and pre-repair evidence tables, and filling verified null costs on new facts
+only. Back up and test local CLI/server with three agents and both Sync UIs.
+No heartbeat replay, changes to duration rules or historical recovery.
+The owner subsequently approved committing and pushing this work to
+`codex/consistent-activity-summary` only.
+
+2026-12-26 owner approved daily official API price sync, dated local history
+and ingestion lookup. Keep unresolved changes unpriced. Test, back up and
+install the local updater/server, commit and push the task branch only.
+No usage replay or changes to tokens, timestamps or counting.
+
+2026-12-26 owner approved standard API estimates for new usage, documented
+event-time rates, optional cache retention evidence and replay compatibility,
+with tests. Back up and install local CLI/server, reload services and verify
+all three agents. No historical rewrites, synthetic billing or push.
+
+2026-12-25 — Owner approved local reporting timezone, today display, evidence-based
+language/project labels, dashboard timeline reuse, backed-up Claude boundary
+conflict recovery and three-agent live verification on a branch from main.
+No counting baseline changes, historical replay, weakened conflict checks or push.
+2026-12-26 — Owner also approved evidence-bound historical reviews in the local
+broker and handling a reviewed before + abort pair in producer_boundary.rs.
+Owner approved all duration categories and largest-remainder display rounding
+to the existing daily total in dashboard_analytics.rs. Owner approved a five-row
+preview with a show-all toggle in phase-nine-dashboard.tsx and component tests.
+
+2026-12-26 — Owner approved one-time, backed-up local AI usage recovery via
+the authenticated API, checking the account, original IDs, acknowledgements
+and stored facts. Use the original queued Claude variant only for verified
+copies, remove the four unverified Claude IDs locally, retain uncertain Codex
+matches for review and send the legacy payload only where its hash matches
+the original reservation. Preserve the backup and avoid heartbeat replay.
+
+2026-12-26 owner approval for recovered usage pricing only. After backup,
+use private one-off scripts to set estimated_cost_microusd and pricing_version
+for this account at documented event-date standard API rates. Require direct
+event evidence for any missing ai_model. Leave unverifiable estimates and
+existing prices unchanged. Verify each batch and preserve rollback evidence.
+No changes to event identity, tokens, time, hooks or delivery.
+
 การอนุมัติ 2026-12-24 (ตรวจความคลาดเคลื่อนและกู้ข้อมูล): ผู้ใช้กำชับไม่ให้แก้สูตรนับเวลา อนุมัติแยก marker Antigravity ที่ workspacePaths ว่างใน native-producer-spool หลังสำรอง ตรวจ hash และบันทึก missing_snapshot เฉพาะคู่ที่พิสูจน์ได้ใน broker_boundary_reviews. อนุมัติแก้ common/activity-producer.py สำเนาปลั๊กอิน เทสต์และ manifest พร้อมติดตั้งเฉพาะสคริปต์นี้เพื่อเก็บ marker ว่างแยกไว้ตรวจ โดยไม่ขวาง file mutation ที่ยืนยันได้. อนุมัติกู้ token ผ่าน API ภายในเครื่องเฉพาะรายการที่พิสูจน์เจ้าของและไม่ซ้ำหลังสำรอง ตรวจ ACK และ ClickHouse ทุกชุด เก็บต้นฉบับและข้อขัดแย้งไว้. อนุมัติเทสต์ UI ของ hourly-rhythm, stat-tiles, work-session-replay, pipeline-health และย้าย declaration CLI กับ handler สมาชิกองค์กรเข้าโมดูลแยก. ไม่เปลี่ยน baseline 1–7 ไม่ backfill เวลา ไม่อนุมัติ commit หรือ push.
 
 การอนุมัติ 2026-12-24 (ตัวอ่านบันทึก Copilot, Cursor, Windsurf — ขั้นที่ 1 ปิดการส่ง): ผู้ใช้ตอบ “อนุมัติ เริ่มแก้”. ขอบเขต: `wakaclock-core/src/ai/{parser,mod,copilot,cursor,vscode_workspace}.rs`, `wakaclock-cli/src/{ai_anchor,main,on_demand}.rs`, เทสต์ และเอกสาร. การแก้: อ่านจุดเวลา (ส่งคำสั่ง, ตอบเสร็จ, อ่านไฟล์) และการแก้ไฟล์จากบันทึกของเครื่องมือ โดยรายการที่ไม่มีเวลาหรือหา path เต็มไม่ได้จะไม่ถูกนับ; worker อ่านบันทึก 3 ตัวนี้ด้วยงบเวลารวม 2 วินาทีต่อรอบ (ไฟล์ใหญ่ไฟล์เดียวอาจเกินได้) โดยไม่ยืดอายุ worker. ยังไม่ส่งเป็นเวลา: `POINT_AGENTS` ว่าง และ `emits_edit_heartbeats` ไม่เปลี่ยน (ส่งเฉพาะ token เหมือนเดิม). Baseline แถว 1–7, hook anchor ของ Claude Code และยอดเวลาไม่เปลี่ยน. การเปิดส่งแต่ละเครื่องมือต้องเทียบกับ session จริงและขออนุมัติใหม่ทีละตัว; ไม่รวม commit, push, ติดตั้ง หรือ backfill.

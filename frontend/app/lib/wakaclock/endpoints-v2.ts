@@ -1,5 +1,6 @@
 import type { PresenceHeatmapData } from '@/lib/presence/presence-heatmap';
 
+import { wakaclockClient } from './client';
 import { unwrapV2, wakaclockV2Client } from './client-v2';
 
 import type { AgentLiveResponse, AgentUniverseResponse } from './analytics';
@@ -604,4 +605,33 @@ export async function getAgentUniverse(params: { end: string; start: string; tim
 
 export async function getAgentLive() {
   return unwrapV2(await wakaclockV2Client.get<V2Envelope<AgentLiveResponse>>('/me/agents/live'));
+}
+
+export interface AiHealthMetric {
+  agent: string;
+  awaiting: number;
+  conflicts: number;
+  failed: number;
+  pending: number;
+  schema_errors: number;
+  stale: number;
+  unconfirmed: number;
+}
+export interface AiHealth {
+  coverage: Array<{
+    agent: string;
+    distinct_ids: number;
+    events: number;
+    incomplete_tokens: number;
+    latest: number;
+    missing_model: number;
+    unpriced: number;
+  }>;
+  now: number;
+  pricing: null | Record<string, { checked_at: number; pending: number }>;
+  reports: Array<{ metrics: AiHealthMetric[]; reported_at: number }>;
+}
+export async function getAiDataHealth(): Promise<AiHealth> {
+  const response = await wakaclockClient.get<AiHealth>('/ai/usage/health');
+  return response.data;
 }

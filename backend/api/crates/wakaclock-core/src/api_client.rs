@@ -555,6 +555,32 @@ impl ApiClient {
         std::mem::take(&mut *self.dead_lettered.lock().await)
     }
 
+    /// Check only receipt identities accepted by this destination and credential.
+    pub async fn reconcile_receipts(&self, queue: &Queue) -> AppResult<()> {
+        let scope = self.queue_scope();
+        let batch = queue.due_readbacks(&scope)?;
+        if batch.is_empty() || crate::runtime::paused("delivery") {
+            return Ok(());
+        }
+        let valid: Vec<_> = batch
+            .iter()
+            .filter(|(id, _)| {
+                !id.is_empty()
+                    && id.len() <= 256
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            })
+            .cloned()
+            .collect();
+        let body = if valid.is_empty() {
+            Value::Null
+        } else {
+            self.heartbeat_readback(&valid).await.unwrap_or(Value::Null)
+        };
+        queue.record_readbacks(&scope, &batch, &body)
+    }
+
     /// Bounded authenticated read-only lookup. Never drains or synthesizes data.
     pub async fn heartbeat_readback(
         &self,
@@ -1185,6 +1211,25 @@ impl ApiClient {
             unpriced: Some(legacy.unpriced),
             sessions_touched: Some(legacy.sessions_touched),
         })
+    }
+
+    /// Verify a bounded set of already acknowledged, sanitized records.
+    pub async fn check_ai_usage(&self, body: &Value) -> AppResult<Vec<(String, String)>> {
+        if crate::runtime::paused("delivery") {
+            return Err(AppError::RuntimePaused);
+        }
+        let response = self
+            .client
+            .post(format!("{}/api/v1/ai/usage/check", self.config.server_url))
+            .timeout(std::time::Duration::from_secs(10))
+            .json(body)
+            .send()
+            .await?;
+        Self::error_for_status_with_body(Self::reject_unauthorized(response)?)
+            .await?
+            .json()
+            .await
+            .map_err(|_| AppError::Protocol("invalid usage receipt".into()))
     }
 
     /// Upload a metadata-only AI diagnostics snapshot.  Diagnostics are optional
@@ -2488,6 +2533,13 @@ fn attach_capture_health(
                             if let Some(capture) = snapshot.capture.as_mut() {
                                 capture.pipeline =
                                     serde_json::from_value(value["pipeline"].clone()).ok();
+                                if let Some(stages) = capture.pipeline.as_mut() {
+                                    if let Ok(stage) =
+                                        Queue::open().and_then(|q| q.readback_health(&scope))
+                                    {
+                                        stages.push(stage);
+                                    }
+                                }
                             }
                         }
                         if capabilities

@@ -318,7 +318,8 @@ fn usage_record(value: &Value, session: &str, prompts: &mut u32) -> Option<AiUsa
         input_tokens: input,
         output_tokens: output,
         cache_read_tokens: cache_read,
-        cache_write_tokens: None,
+        cache_write_tokens: tokens("cache_write_tokens"),
+        cache_write_1h_tokens: None,
         token_source: TokenSource::Transcript,
         project_hint: None,
     })

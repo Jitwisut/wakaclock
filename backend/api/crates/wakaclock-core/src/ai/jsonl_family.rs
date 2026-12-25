@@ -462,6 +462,7 @@ impl JsonlFamilyParser {
                 ],
             )
             .map(u64::from),
+            cache_write_1h_tokens: None,
             token_source: TokenSource::Transcript,
             project_hint: None,
         })

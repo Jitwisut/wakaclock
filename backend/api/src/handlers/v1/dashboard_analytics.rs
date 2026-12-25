@@ -31,14 +31,17 @@ pub async fn overview(
     let user_id = auth::require_scoped_user(&state, &headers, "read_stats").await?;
     auth::check_analytics_rate_limit(&state, user_id)?;
 
-    let range = ResolvedRange::parse(&query.start, &query.end, query.timezone.as_deref()).map_err(
-        |error| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": error.to_string() })),
-            )
-        },
-    )?;
+    let range = ResolvedRange::parse(
+        &query.start,
+        &query.end,
+        crate::model::date_range::report_timezone(query.timezone.as_deref()).as_deref(),
+    )
+    .map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+    })?;
 
     let response = state
         .dashboard_analytics_service

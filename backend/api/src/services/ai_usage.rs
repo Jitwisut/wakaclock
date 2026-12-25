@@ -1,3 +1,7 @@
+pub mod health;
+mod history;
+mod pricing;
+
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{hash_map::Entry, HashMap, HashSet};
@@ -544,10 +548,11 @@ impl AiUsageService {
             .context("AI usage identity reservation failed")?;
         }
 
-        // Price once per model rather than once per event — a batch is overwhelmingly one or two
-        // models, and the catalog is small enough to hold for the duration of the call.
+        let history = history::History::load().await;
+        // The offline snapshot is authoritative when configured. Only legacy
+        // installations need the per-model database lookups.
         let mut pricing_cache: HashMap<(String, String), Vec<AiModelPricingRow>> = HashMap::new();
-        for record in &deduped {
+        for record in deduped.iter().filter(|_| history.is_none()) {
             if let (Some(provider), Some(model)) =
                 (record.provider.as_deref(), record.model.as_deref())
             {
@@ -578,14 +583,18 @@ impl AiUsageService {
 
         for record in &deduped {
             let event_time = record.occurred_at.timestamp().max(0) as u32;
-            let priced = record
+            let windows = record
                 .provider
                 .as_deref()
                 .zip(record.model.as_deref())
                 .map(|(provider, model)| (provider.to_string(), model.to_string()))
                 .and_then(|key| pricing_cache.get(&key))
-                .and_then(|windows| price_in_effect(windows, event_time))
-                .and_then(|window| estimate_cost(record, window).map(|cost| (cost, window)));
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let priced = match &history {
+                Some(snapshot) => snapshot.quote(record),
+                None => pricing::quote(record, windows),
+            };
 
             if priced.is_none() {
                 unpriced += 1;
@@ -641,8 +650,8 @@ impl AiUsageService {
                 output_tokens: record.output_tokens,
                 cache_read_tokens: record.cache_read_tokens,
                 cache_write_tokens: record.cache_write_tokens,
-                estimated_cost_microusd: priced.map(|(cost, _)| cost),
-                pricing_version: priced.map(|(_, window)| window.pricing_version.clone()),
+                estimated_cost_microusd: priced.as_ref().map(|(cost, _)| *cost),
+                pricing_version: priced.map(|(_, version)| version),
                 token_source: record.token_source.as_str().to_string(),
                 version,
                 received_at: now,
@@ -1063,9 +1072,124 @@ mod tests {
             output_tokens: output,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            cache_write_1h_tokens: None,
             token_source: TokenSource::Transcript,
             project_hint: None,
         }
+    }
+
+    /// Opt-in read-only smoke check. No uploads, database access or cursor changes.
+    #[test]
+    #[ignore = "requires local WAKA_CODEX, WAKA_CLAUDE and WAKA_ANTIGRAVITY transcript paths"]
+    fn local_transcript_prices() {
+        use wakaclock_core::ai::{
+            parse_claude_usage, parse_codex_usage, AiActivityParser, AntigravityParser,
+        };
+        let path = |name| {
+            std::path::PathBuf::from(std::env::var_os(name).expect("missing transcript path"))
+        };
+        let live =
+            std::env::var_os("ATOAXIS_AI_PRICING_HISTORY").map(|path| std::fs::read(path).unwrap());
+        let snapshot: Option<history::History> =
+            live.as_deref().map(|b| serde_json::from_slice(b).unwrap());
+        for (agent, records) in [
+            ("codex", parse_codex_usage(&path("WAKA_CODEX")).unwrap()),
+            (
+                "claude-code",
+                parse_claude_usage(&path("WAKA_CLAUDE")).unwrap(),
+            ),
+            (
+                "antigravity",
+                AntigravityParser::new()
+                    .parse_usage(&path("WAKA_ANTIGRAVITY"), None)
+                    .unwrap(),
+            ),
+        ] {
+            let mut priced = 0;
+            let mut hourly = 0;
+            for r in &records {
+                assert_eq!(r.agent, agent);
+                let hash = ai_usage_payload_hash(r).unwrap();
+                let result = match &snapshot {
+                    Some(h) => h.quote(r),
+                    None => pricing::quote(r, &[]),
+                };
+                if let Some((_, version)) = result {
+                    assert!(version.starts_with("api-standard-estimate-"));
+                    priced += 1;
+                    hourly += usize::from(r.cache_write_1h_tokens.unwrap_or_default() > 0);
+                }
+                assert_eq!(hash, ai_usage_payload_hash(r).unwrap());
+            }
+            println!(
+                "{agent} priced {priced}/{} with hourly writes {hourly}",
+                records.len()
+            );
+            assert!(priced > 0);
+            if agent == "claude-code" {
+                assert!(hourly > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn standard_api_prices_are_event_dated_and_fail_closed() {
+        let mut r = record(Some(100), Some(10));
+        r.cache_read_tokens = Some(100);
+        r.cache_write_tokens = Some(0);
+        r.occurred_at = "2026-12-25T02:00:00Z".parse().unwrap();
+        r.provider = Some("openai".into());
+        r.agent = "codex".into();
+        r.model = Some("gpt-6.3-astra".into());
+        let cost = |r: &AiUsageRecord| pricing::quote(r, &[]).map(|v| v.0);
+        assert_eq!(cost(&r), Some(1240));
+        r.input_tokens = Some(271900);
+        assert_eq!(cost(&r), Some(2175640));
+        r.input_tokens = Some(271901);
+        assert_eq!(cost(&r), Some(4351096));
+        r.input_tokens = Some(100);
+        r.model = Some("codex-auto-review".into());
+        assert_eq!(cost(&r), None);
+        r.model = Some("gpt-5.6-sol".into());
+        r.occurred_at = "2026-11-20T23:00:00Z".parse().unwrap();
+        assert_eq!(cost(&r), Some(640));
+        r.occurred_at = "2026-11-30T00:00:00Z".parse().unwrap();
+        assert_eq!(cost(&r), None);
+        r.agent = "antigravity".into();
+        r.provider = None;
+        r.cache_write_tokens = None;
+        r.model = Some("gemini-4-neon-xhigh".into());
+        assert_eq!(cost(&r), Some(465));
+        r.model = Some("gemini-4-neon-unknown".into());
+        assert_eq!(cost(&r), None);
+        r.model = Some("gemini-helium-medium".into());
+        assert_eq!(cost(&r), None);
+        r.occurred_at = "2026-12-25T00:00:00Z".parse().unwrap();
+        assert_eq!(cost(&r), Some(232));
+        r.input_tokens = None;
+        assert_eq!(cost(&r), None);
+    }
+
+    #[test]
+    fn claude_cache_requires_proof_and_includes_writes_in_context() {
+        let mut r = record(Some(100), Some(10));
+        r.cache_read_tokens = Some(100);
+        r.cache_write_tokens = Some(20);
+        r.occurred_at = "2026-12-25T00:00:00Z".parse().unwrap();
+        r.model = Some("claude-opus-5-6".into());
+        let cost = |r: &AiUsageRecord| pricing::quote(r, &[]).map(|v| v.0);
+        assert_eq!(cost(&r), None);
+        r.cache_write_1h_tokens = Some(21);
+        assert_eq!(cost(&r), None);
+        r.cache_write_1h_tokens = Some(10);
+        assert_eq!(cost(&r), Some(750));
+        r.model = Some("claude-haiku-5-5".into());
+        r.input_tokens = Some(99880);
+        assert_eq!(cost(&r), Some(9997));
+        r.input_tokens = Some(99881);
+        assert_eq!(cost(&r), Some(49986));
+        r.token_source = TokenSource::TranscriptAmbiguousIterations;
+        assert_eq!(cost(&r), None);
     }
 
     #[test]
