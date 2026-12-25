@@ -170,10 +170,14 @@ fn worker_locked(component: &str) -> Result<bool, Box<dyn Error>> {
     }
 }
 pub(crate) fn executable_hash() -> Result<String, Box<dyn Error>> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(fs::read(std::env::current_exe()?)?)
-    ))
+    // After an atomic upgrade Linux appends " (deleted)" to the path returned by
+    // current_exe(). Opening the proc link directly still reads the running image.
+    let read_path = || fs::read(std::env::current_exe()?);
+    #[cfg(target_os = "linux")]
+    let bytes = fs::read("/proc/self/exe").or_else(|_| read_path())?;
+    #[cfg(not(target_os = "linux"))]
+    let bytes = read_path()?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn legacy_manifest(component: &str, home: &Path, executable: &Path, probe: bool) -> String {
     let name = format!("com.atoaxis.wakaclock.{component}");
