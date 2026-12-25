@@ -9,6 +9,10 @@ No versioned copies, build output, archives or files over 5 MB. Stage explicit p
 never `git add -A`. Read [.context/repo-hygiene.md](.context/repo-hygiene.md) before
 adding files, assets or dependencies.
 
+## Local evidence and branch cleanup
+
+Read [.context/repo-hygiene.md](.context/repo-hygiene.md) before adding assets or dependencies. Keep local reports and business material out of Git. Check linked worktrees and compare rebased changes with `git cherry main <branch>` before removing a local branch.
+
 ## Build storage — owner preference recorded 2026-10-14
 
 The owner does not want build caches and abandoned worktrees to grow unchecked.

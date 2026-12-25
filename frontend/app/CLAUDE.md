@@ -52,9 +52,9 @@ npm run madge             # Circular dependency detection
 - `app/layout.tsx` — Root layout: ThemeProvider, ActiveThemeProvider, Toaster,
   analytics
 - `app/dashboard/(auth)/` — Authenticated pages with sidebar + header layout
-- `app/dashboard/(guest)/` — Guest pages (login, register, error pages) with no
-  layout wrapper
-- `proxy.ts` redirects `/dashboard` and `/` to `/dashboard/default`
+- `app/dashboard/(guest)/` — Password recovery and error pages
+- `app/(account)/` — Login, registration and device approval
+- `proxy.ts` redirects only `/dashboard` to `/dashboard/wakaclock`. The marketing homepage serves `/`.
 
 ### Component Organization
 
@@ -75,7 +75,7 @@ npm run madge             # Circular dependency detection
 
 - **MSW** (Mock Service Worker) — Storybook only
 - **axios** as HTTP client
-- Most dashboard data comes from local JSON files in feature directories
+- Product queries use TanStack Query and the API clients in `lib/wakaclock/`. Include the user ID in every query key.
 
 ### Theming
 
@@ -133,6 +133,4 @@ Storybook 10 with `@storybook/nextjs-vite` framework. A11y baseline in
 
 ## Environment
 
-Copy `.env.example` to `.env.local`. Key variables: `NEXT_PUBLIC_APP_URL`,
-`DATABASE_URL`, `AUTH_SECRET`, `ARCJET_KEY`, PostHog keys, GA measurement ID.
-Set `SKIP_ENV_VALIDATION=true` to bypass validation during builds.
+Set `NEXT_PUBLIC_WAKACLOCK_API_URL` in `.env.local` to override the default API origin `http://localhost:8080`. See `lib/env.ts` for optional analytics and server settings.

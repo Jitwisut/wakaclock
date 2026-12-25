@@ -79,8 +79,8 @@ IDs are **UUIDv7 supplied by the application**, not by a database extension, so
 inserts stay time-sortable. Generate them in Rust; do not add a `gen_random_uuid()`
 default.
 
-There is a `schema_migrations` table, but the current runtime applies the whole
-file idempotently rather than tracking versions — see [migrations.md](migrations.md).
+There is a `schema_migrations` table, but the current runtime applies the full
+sequence idempotently rather than tracking versions — see [migrations.md](migrations.md).
 
 ## Access rules
 

@@ -18,7 +18,7 @@ More: [.context/project-overview.md](.context/project-overview.md)
 - **Backend** — Rust 2021, axum 0.7, tokio, ClickHouse (primary), PostgreSQL
   (optional, Phase 10 org/billing state), utoipa for OpenAPI.
 - **Frontend** — Next.js (App Router) + React 19 + TypeScript, Tailwind v4,
-  shadcn/ui, TanStack Query, zustand, axios.
+  shadcn/ui, TanStack Query, React Context + useReducer, axios.
 - **Clients** — VS Code extension (TypeScript), browser extension, Rust CLI +
   language server, AI-agent hooks.
 - **Tooling** — Cargo workspace under `backend/api`, Makefile, docker-compose,
@@ -138,7 +138,7 @@ from verified repository state.
 | If the task involves | Read BEFORE starting |
 | --- | --- |
 | Adding or changing a dashboard panel or page | [.context/workflows/adding-dashboard-panel.md](.context/workflows/adding-dashboard-panel.md) |
-| Any file under `frontend/app/` | [.context/frontend/overview.md](.context/frontend/overview.md) — it lists where [frontend/app/CLAUDE.md](frontend/app/CLAUDE.md) is stale (zustand, env vars) |
+| Any file under `frontend/app/` | [.context/frontend/overview.md](.context/frontend/overview.md) — product routes, data sources and state conventions |
 | Data fetching, TanStack Query, the API client, session or login state | [.context/frontend/data-layer.md](.context/frontend/data-layer.md) |
 
 ### Cross-cutting triggers
@@ -181,6 +181,4 @@ click past.
 
 Nested agent docs exist at [frontend/app/CLAUDE.md](frontend/app/CLAUDE.md) and
 [frontend/app/AGENTS.md](frontend/app/AGENTS.md); Claude Code auto-loads the
-former in that subtree. They describe the **shadcn template layer** and are
-stale in places — [.context/frontend/overview.md](.context/frontend/overview.md)
-says where.
+former in that subtree. Use [.context/frontend/overview.md](.context/frontend/overview.md) for the product layer.

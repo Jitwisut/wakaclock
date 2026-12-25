@@ -53,8 +53,7 @@ not reachable until it is added to `AppState`.**
 
 [../backend/api/src/main.rs](../backend/api/src/main.rs) then, in order:
 1. loads `.env`, builds `AppState`;
-2. runs every repository's `migrate()` (ordering matters — see
-   [data/migrations.md](data/migrations.md));
+2. runs ClickHouse migrations when a writer needs them and PostgreSQL migrations when configured (see [data/migrations.md](data/migrations.md));
 3. warms `auth_cache` from ClickHouse and, if configured, PostgreSQL;
 4. mounts routers and applies global layers (trace, `Cache-Control:
    private, no-store`, `Vary: Authorization`, CORS);
