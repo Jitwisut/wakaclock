@@ -88,6 +88,11 @@ pub async fn run(once: bool) -> Result<Value, Box<dyn std::error::Error>> {
         let started = std::time::Instant::now();
         let result = api.drain_delivery_tick().await;
         let queue = Queue::open();
+        if let Ok(q) = &queue {
+            if let Err(error) = api.reconcile_receipts(q).await {
+                eprintln!("Warning: receipt verification deferred ({error})");
+            }
+        }
         let summary = queue
             .as_ref()
             .ok()

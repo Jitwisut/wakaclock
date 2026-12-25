@@ -2308,6 +2308,9 @@ async fn run_command(
             println!("{}", report);
         }
         Commands::OnDemand {
+            action: OnDemandAction::Recover,
+        } => println!("{}", on_demand::recover(&config, &api_client).await?),
+        Commands::OnDemand {
             action: OnDemandAction::Run,
         } => println!("{}", on_demand::run(&config, &api_client).await?),
         Commands::Capture { action } => {

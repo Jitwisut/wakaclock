@@ -9,6 +9,40 @@
 - [../storage.md](../storage.md) — กฎการใช้ `CARGO_TARGET_DIR` ร่วมกันและควบคุมขนาด build cache
 - [debugging.md](debugging.md) — การดีบัก API server, auth, CORS และ dashboard ทั่วไป
 
+### ตรวจคิวออฟไลน์บน macOS
+
+เครื่องที่เปิดใช้ `local.atoaxis-parity.recovery` เรียก `wakaclock on-demand recover` เมื่อเข้าสู่ระบบและทุก 60 วินาทีขณะตื่น แม้ไม่มีเหตุการณ์ใหม่ รอบที่พลาดช่วงพักเครื่องอาจรวมเป็นรอบเดียว ตรวจด้วย `launchctl print gui/$(id -u)/local.atoaxis-parity.recovery` และดู `runs` กับ `last exit code` หลังจบรอบ
+
+- ตัวตรวจใช้ lock ของ worker เดิม เมื่อ worker ทำงานอยู่จะปล่อยให้ worker จัดการไฟล์และตรวจเฉพาะการส่งด้วย lock ของ delivery ส่วนงานที่ไม่มี worker จะตรวจ spool, inbox, cursor และคิวของบัญชีปัจจุบัน กรณีปิด capture หรือพัก delivery ให้ตรวจสถานะการพักก่อน
+- รอบตรวจ 60 วินาทีไม่ใช่กำหนดว่าส่งเสร็จภายในหนึ่งนาที ตรวจ `next_retry_at`, Retry-After และเวลาหมด lease ก่อนวินิจฉัย ห้ามเร่งโดยแก้ฐานข้อมูลหรือรีเซ็ต cursor
+- หลัง ACK ระบบเก็บใบตอบรับพร้อมกับนำแถวออกจากคิว และตรวจรหัสกับ revision ผ่าน `/api/v2/me/heartbeats/readback` รอบละไม่เกิน 100 รายการ ผล missing หรือ unavailable ให้รอตรวจอีกครั้ง ผล conflict ต้องตรวจหลักฐาน อย่าส่ง heartbeat ซ้ำเพราะยังไม่พบข้อมูลปลายทาง
+- ในหน้า Sync ให้แยกไฟล์ hook ที่รออ่าน เหตุการณ์ที่รอส่งต่อ heartbeat ที่รอส่ง และรหัสที่รอตรวจ รายการเหล่านี้อาจมาจากงานเดียวกัน ห้ามนำมาบวกเป็นจำนวนไฟล์ โหมด offline แสดงข้อมูลล่าสุดที่รายงานได้
+- การถอดตัวตรวจใช้ `launchctl bootout gui/$(id -u)/local.atoaxis-parity.recovery` แล้วเก็บ plist ไว้นอก LaunchAgents ก่อนคืน CLI และโปรไฟล์ hook จากสำเนาที่ตรวจแล้ว ห้ามเขียนทับฐานข้อมูลปัจจุบันด้วยสำเนาก่อนทดสอบ
+
+ตัวอย่างติดตั้งครั้งแรกหลังสำรองข้อมูลและติดตั้ง CLI รุ่นที่มีคำสั่งนี้แล้ว ห้ามวางทับ plist ที่ผู้ใช้ตั้งค่าไว้ และอย่าใส่ API key ใน plist
+
+```sh
+(
+  set -eu
+  umask 077
+  label=local.atoaxis-parity.recovery
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  "$HOME/.local/bin/wakaclock" on-demand recover --help >/dev/null
+  test ! -e "$plist"
+  plutil -create xml1 "$plist"
+  plutil -insert Label -string "$label" "$plist"
+  plutil -insert ProgramArguments -json '["","on-demand","recover"]' "$plist"
+  plutil -replace ProgramArguments.0 -string "$HOME/.local/bin/wakaclock" "$plist"
+  plutil -insert StartInterval -integer 60 "$plist"
+  plutil -insert RunAtLoad -bool YES "$plist"
+  plutil -insert LowPriorityIO -bool YES "$plist"
+  plutil -insert ProcessType -string Background "$plist"
+  plutil -insert EnvironmentVariables -json '{"PATH":"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}' "$plist"
+  plutil -lint "$plist"
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+)
+```
+
 **โหมด on-demand (2026-12-22):** CLI เก็บและส่งข้อมูลได้โดยไม่ต้องมี LaunchAgents. กิจกรรมแต่ละครั้งเปิด worker ชั่วคราวที่รอ 120 วินาที ทำงาน แล้วปิดตัว (`wakaclock-cli/src/on_demand.rs`).
 - `capture status` = `idle` หมายถึงรอบล่าสุดสะอาดและไม่มีคำขอค้าง; `request_overdue: true` หมายถึงมีคำขอค้างเกิน 10 นาที (ค้างจริง); `gap` หมายถึงมี session ที่อยู่นอกช่วง 24 ชั่วโมงและยังไม่เคยถูกอ่าน ให้กู้ด้วย `wakaclock capture run --date YYYY-MM-DD`
 - Dashboard แสดง “Up to date as of …” เมื่อ snapshot ล่าสุดสะอาด และ “Collecting recent activity” ช่วง 2–3 นาทีแรกหลังกลับมาทำงาน; ดูโหมดจาก pipeline `version` ที่ลงท้าย `.on-demand`

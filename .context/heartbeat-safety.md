@@ -56,6 +56,16 @@ AtoAxis 3h 6m เทียบกับ WakaTime 3h 4m จากการใช�
 
 ## Approval gate — ต้องถามก่อนแก้
 
+2026-12-26 owner approved offline recovery on codex/consistent-activity-summary
+after backup. Scope includes the CLI timer, scoped inbox and queue reconciliation,
+read-only ID and revision checks, Capture Health in both Sync layouts, tests
+and the runbook. Install the 60-second local recovery LaunchAgent. Test local
+server downtime with a separate restart safeguard and isolated three-agent
+fixtures. Preserve backoff, account boundaries, time rules and existing history.
+No historical replay or synthetic traffic to the real account. The owner
+subsequently approved committing and pushing the offline recovery changes
+to `codex/consistent-activity-summary` only.
+
 2026-12-26 owner approved five-phase usage resilience work. Scope includes
 account-bound queue retries, request model evidence, receipt checks, health
 and pre-repair evidence tables, and filling verified null costs on new facts

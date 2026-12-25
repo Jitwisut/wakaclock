@@ -327,6 +327,15 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
                     reply => error_reply(reply),
                 }
             }
+            ("POST", "/api/v2/me/heartbeats/readback", Some(_)) => {
+                let input:Value=serde_json::from_slice(body).unwrap();
+                let rows:Vec<_>=input["records"].as_array().unwrap().iter().map(|r|{
+                    let seen=state.received.iter().any(|m|m.bearer==bearer && r["heartbeat_id"]==m.heartbeat_id && m.payload["revision"].as_u64().unwrap_or(0)==r["revision"].as_u64().unwrap());
+                    serde_json::json!({"heartbeat_id":r["heartbeat_id"],"requested_revision":r["revision"],
+                        "canonical_revision":seen.then_some(&r["revision"]),"status":if seen{"found"}else{"missing"}})
+                }).collect();
+                (200,None,serde_json::json!({"data":{"results":rows}}).to_string())
+            }
             ("POST", "/api/v2/me/delivery-status", Some(_)) => {
                 let snapshot = serde_json::from_slice(body).unwrap_or(Value::Null);
                 state.status_snapshots.push(snapshot);

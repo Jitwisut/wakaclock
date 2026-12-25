@@ -223,6 +223,77 @@ fn spawn_worker(program: &Path) -> Outcome<()> {
     Ok(())
 }
 
+/// External timer entry point. No synthetic activity, clock changes, or forced
+/// retries. A missed wakeup (including a killed worker or a missing request)
+/// is recoverable from the stores, independently of the last process's exit.
+pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
+    if config
+        .api_key
+        .as_deref()
+        .is_none_or(|key| key.trim().is_empty())
+        || std::env::var(MODE_ENV).is_ok_and(|v| v == "off")
+    {
+        return Ok(json!({"status":"disabled"}));
+    }
+    let directory = scope_directory(&api.queue_scope())?;
+    fs::create_dir_all(&directory)?;
+    let worker = open_lock(&directory)?;
+    let began = Instant::now();
+    let request = directory.join(REQUEST);
+    let claimed = directory.join(CLAIMED);
+    let owns_worker = match worker.try_lock_exclusive() {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(err) => return Err(err.into()),
+    };
+    let enabled =
+        !fs::read_to_string(wakaclock_core::runtime::directory()?.join("capture-enabled"))
+            .is_ok_and(|s| s.trim() == "0")
+            && !wakaclock_core::runtime::paused("capture");
+    // A busy worker owns its request and scan. The independent delivery lock
+    // still permits the timer to service already queued rows during its wait.
+    let scan = if owns_worker && enabled {
+        if request.try_exists()? && !claimed.try_exists()? {
+            fs::rename(&request, &claimed)?;
+        }
+        let result = collect(api, began).await;
+        if result.is_ok() {
+            for agent in ["codex", "claude-code"] {
+                crate::run_bounded_agent_sync(config, api, agent, Duration::from_secs(3)).await;
+            }
+            // Antigravity is read by collect. Resume the other tools too when
+            // recovering an abandoned request, before releasing its marker.
+            if claimed.try_exists()? {
+                read_tool_logs(config, api, began).await;
+            }
+        }
+        result
+    } else {
+        Ok(false)
+    };
+    // A corrupt source must not stop an unrelated durable queue draining.
+    if !wakaclock_core::runtime::paused("delivery") {
+        deliver(api, Instant::now()).await?;
+    }
+    scan?;
+    if owns_worker && enabled && claimed.try_exists()? {
+        fs::remove_file(&claimed)?;
+    }
+    let scope = api.queue_scope();
+    let queue = Queue::open()?;
+    let status = queue.status_scoped(&scope)?;
+    let details = queue.delivery_details_scoped(&scope)?;
+    Ok(
+        json!({"status":if wakaclock_core::runtime::paused("delivery") {"paused_by_user"}
+        else if status.dead_letter>0 {"needs_attention"}
+        else if status.pending>0 {"waiting"}
+        else {"queue_empty"},
+        "capture_checked":owns_worker && enabled,
+        "pending":status.pending,"dead_letter":status.dead_letter,
+        "details":details}),
+    )
+}
+
 /// The worker. Returns when there is nothing left to do.
 pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
     let program = Program::current()?;

@@ -457,6 +457,23 @@ impl Queue {
                 revision INTEGER NOT NULL, accepted_at INTEGER NOT NULL,
                 PRIMARY KEY(destination,owner_scope,heartbeat_id,revision));
 
+            -- Only newly acknowledged identities enter the read-only verification
+            -- queue. The original server_handoff_receipts always remain intact.
+            CREATE TABLE IF NOT EXISTS heartbeat_readback_pending (
+                destination TEXT NOT NULL, owner_scope TEXT NOT NULL, heartbeat_id TEXT NOT NULL,
+                revision INTEGER NOT NULL, accepted_at INTEGER NOT NULL, due INTEGER NOT NULL,
+                result TEXT NOT NULL DEFAULT 'waiting',
+                PRIMARY KEY(destination,owner_scope,heartbeat_id,revision));
+            CREATE INDEX IF NOT EXISTS heartbeat_readback_due
+                ON heartbeat_readback_pending(destination,owner_scope,due);
+            CREATE TRIGGER IF NOT EXISTS schedule_heartbeat_readback
+                AFTER INSERT ON server_handoff_receipts BEGIN
+                INSERT OR IGNORE INTO heartbeat_readback_pending
+                    (destination,owner_scope,heartbeat_id,revision,accepted_at,due)
+                    VALUES(NEW.destination,NEW.owner_scope,NEW.heartbeat_id,NEW.revision,
+                        NEW.accepted_at,NEW.accepted_at);
+            END;
+
             CREATE TABLE IF NOT EXISTS line_measurement_outbox (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 destination TEXT NOT NULL,
@@ -917,6 +934,39 @@ impl Queue {
         Ok(!duplicate)
     }
 
+    /// Capture commits its cursor in a different SQLite database. If the process
+    /// dies after delivery but before marking the inbox, reconcile its immutable
+    /// activity ID and wire revision under the same writer lock as enqueue.
+    pub fn push_activity_unless_received(
+        &self,
+        payload: &serde_json::Value,
+        scope: &QueueScope,
+    ) -> Result<bool, AppError> {
+        let id = payload["heartbeat_id"]
+            .as_str()
+            .filter(|id| id.starts_with("ai-activity:"))
+            .ok_or_else(|| AppError::Validation("activity identity required".into()))?;
+        let revision = payload["revision"].as_i64().unwrap_or(0);
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(AppError::Queue)?;
+        let received: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM server_handoff_receipts
+            WHERE destination=?1 AND owner_scope=?2 AND heartbeat_id=?3 AND revision=?4)",
+                params![scope.destination, scope.owner, id, revision],
+                |row| row.get(0),
+            )
+            .map_err(AppError::Queue)?;
+        if !received {
+            self.push_scoped(payload, scope)?;
+        }
+        tx.commit().map_err(AppError::Queue)?;
+        Ok(!received)
+    }
+
     /// Queue a payload that is not eligible for delivery yet.
     ///
     /// A server that answers 429/503 with `Retry-After` is asking for that delay on
@@ -1354,6 +1404,91 @@ impl Queue {
         Ok(())
     }
 
+    pub fn due_readbacks(&self, scope: &QueueScope) -> Result<Vec<(String, u32)>, AppError> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT heartbeat_id,revision FROM heartbeat_readback_pending
+            WHERE destination=?1 AND owner_scope=?2 AND due<=strftime('%s','now')
+            ORDER BY due,accepted_at LIMIT 100",
+            )
+            .map_err(AppError::Queue)?;
+        let rows = query
+            .query_map(params![scope.destination, scope.owner], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(AppError::Queue)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::Queue)
+    }
+
+    /// Identifiers returned by the server are never used as update keys.
+    /// A missing result (including ingestion lag) is reason to check, not resend.
+    pub fn record_readbacks(
+        &self,
+        scope: &QueueScope,
+        requested: &[(String, u32)],
+        body: &serde_json::Value,
+    ) -> Result<(), AppError> {
+        let rows = body["data"]["results"].as_array();
+        let tx = self.conn.unchecked_transaction().map_err(AppError::Queue)?;
+        for (id, rev) in requested {
+            let mut matches = rows.into_iter().flatten().filter(|row| {
+                row["heartbeat_id"].as_str() == Some(id.as_str())
+                    && row["requested_revision"].as_u64() == Some(u64::from(*rev))
+            });
+            let result = match (matches.next(), matches.next()) {
+                (Some(row), None) => {
+                    match (row["status"].as_str(), row["canonical_revision"].as_u64()) {
+                        (Some("found"), Some(n)) if n == u64::from(*rev) => "found",
+                        (Some("superseded"), Some(n)) if n > u64::from(*rev) => "superseded",
+                        (Some("conflict"), _) => "conflict",
+                        (Some("missing"), _) => "missing",
+                        _ => "unavailable",
+                    }
+                }
+                _ => "unavailable",
+            };
+            if matches!(result, "found" | "superseded") {
+                tx.execute("DELETE FROM heartbeat_readback_pending WHERE destination=?1 AND owner_scope=?2 AND heartbeat_id=?3 AND revision=?4",
+                    params![scope.destination,scope.owner,id,rev]).map_err(AppError::Queue)?;
+            } else {
+                tx.execute("UPDATE heartbeat_readback_pending SET result=?5,due=strftime('%s','now')+
+                    CASE WHEN ?5='conflict' OR accepted_at<strftime('%s','now')-3600 THEN 3600 ELSE 60 END
+                    WHERE destination=?1 AND owner_scope=?2 AND heartbeat_id=?3 AND revision=?4",
+                    params![scope.destination,scope.owner,id,rev,result]).map_err(AppError::Queue)?;
+            }
+        }
+        tx.commit().map_err(AppError::Queue)
+    }
+
+    pub fn readback_health(&self, scope: &QueueScope) -> Result<PipelineStageHealth, AppError> {
+        let (pending,conflicts,oldest,unavailable):(u32,u32,Option<i64>,bool)=self.conn.query_row(
+            "SELECT count(*),count(CASE WHEN result='conflict' THEN 1 END),min(accepted_at),
+            count(CASE WHEN result='unavailable' THEN 1 END)>0 FROM heartbeat_readback_pending WHERE destination=?1 AND owner_scope=?2",
+            params![scope.destination,scope.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(AppError::Queue)?;
+        Ok(PipelineStageHealth {
+            adapter_id: "all".into(),
+            execution_surface: "unknown".into(),
+            stage: "server_delivery".into(),
+            status: if conflicts > 0 {
+                "unresolved"
+            } else if unavailable {
+                "unavailable"
+            } else if pending > 0 {
+                "pending"
+            } else {
+                "observed"
+            }
+            .into(),
+            pending: Some(pending),
+            failure_count: conflicts,
+            last_observed_at: Some(Utc::now()),
+            oldest_pending_at: oldest.and_then(|t| DateTime::from_timestamp(t, 0)),
+            error_code: None,
+            version: env!("CARGO_PKG_VERSION").into(),
+        })
+    }
+
     pub fn inspect_server_receipts_at(
         path: &std::path::Path,
         scope: &QueueScope,
@@ -1432,7 +1567,12 @@ impl Queue {
             ON CONFLICT(destination,owner_scope,heartbeat_id,revision) DO NOTHING",params![id, lease_owner, payload]).map_err(AppError::Queue)?;
         let removed = tx
             .execute(
-                "DELETE FROM heartbeat_queue WHERE id=?1 AND lease_owner=?2 AND payload=?3",
+                "DELETE FROM heartbeat_queue WHERE id=?1 AND lease_owner=?2 AND payload=?3
+                 AND (heartbeat_id IS NULL OR EXISTS (
+                    SELECT 1 FROM server_handoff_receipts r
+                    WHERE r.destination=heartbeat_queue.destination AND r.owner_scope=heartbeat_queue.owner_scope
+                    AND r.heartbeat_id=heartbeat_queue.heartbeat_id
+                    AND r.revision=COALESCE(json_extract(heartbeat_queue.payload,'$.revision'),0)))",
                 params![id, lease_owner, payload],
             )
             .map_err(AppError::Queue)?;
@@ -2645,6 +2785,37 @@ mod tests {
                 [0]["server_ack"],
             "unconfirmed"
         );
+    }
+
+    #[test]
+    fn recovery_matches_only_the_acknowledged_scope_identity_and_revision() {
+        let temp = TempQueue::new();
+        let q = &temp.queue;
+        let owner = scope("https://server.test", "a");
+        let other = scope("https://server.test", "b");
+        let mut event = serde_json::json!({"heartbeat_id":"ai-activity:s","revision":1});
+        assert!(q.push_activity_unless_received(&event, &owner).unwrap());
+        let row = q.claim_batch_scoped(&owner, "lease").unwrap()[0].0;
+        assert!(q
+            .acknowledge_server_and_remove(row, "lease", &event)
+            .unwrap());
+        assert!(!q.push_activity_unless_received(&event, &owner).unwrap());
+        assert!(q.due_readbacks(&other).unwrap().is_empty());
+        let batch = q.due_readbacks(&owner).unwrap();
+        assert_eq!(batch.len(), 1);
+        for status in ["missing", "unavailable", "conflict", "found"] {
+            let bad = serde_json::json!({"data":{"results":[{"heartbeat_id":"ai-activity:s","requested_revision":1,"canonical_revision":0,"status":status}]}});
+            q.record_readbacks(&owner, &batch, &bad).unwrap();
+            assert_eq!(q.readback_health(&owner).unwrap().pending, Some(1));
+            assert_eq!(q.len_scoped(&owner).unwrap(), 0);
+        }
+        let ok = serde_json::json!({"data":{"results":[{"heartbeat_id":"ai-activity:s","requested_revision":1,"canonical_revision":1,"status":"found"}]}});
+        q.record_readbacks(&owner, &batch, &ok).unwrap();
+        assert_eq!(q.readback_health(&owner).unwrap().pending, Some(0));
+        assert!(!q.push_activity_unless_received(&event, &owner).unwrap());
+        assert!(q.push_activity_unless_received(&event, &other).unwrap());
+        event["revision"] = serde_json::json!(2);
+        assert!(q.push_activity_unless_received(&event, &owner).unwrap());
     }
 
     #[test]

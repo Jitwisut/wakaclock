@@ -555,6 +555,32 @@ impl ApiClient {
         std::mem::take(&mut *self.dead_lettered.lock().await)
     }
 
+    /// Check only receipt identities accepted by this destination and credential.
+    pub async fn reconcile_receipts(&self, queue: &Queue) -> AppResult<()> {
+        let scope = self.queue_scope();
+        let batch = queue.due_readbacks(&scope)?;
+        if batch.is_empty() || crate::runtime::paused("delivery") {
+            return Ok(());
+        }
+        let valid: Vec<_> = batch
+            .iter()
+            .filter(|(id, _)| {
+                !id.is_empty()
+                    && id.len() <= 256
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            })
+            .cloned()
+            .collect();
+        let body = if valid.is_empty() {
+            Value::Null
+        } else {
+            self.heartbeat_readback(&valid).await.unwrap_or(Value::Null)
+        };
+        queue.record_readbacks(&scope, &batch, &body)
+    }
+
     /// Bounded authenticated read-only lookup. Never drains or synthesizes data.
     pub async fn heartbeat_readback(
         &self,
@@ -2507,6 +2533,13 @@ fn attach_capture_health(
                             if let Some(capture) = snapshot.capture.as_mut() {
                                 capture.pipeline =
                                     serde_json::from_value(value["pipeline"].clone()).ok();
+                                if let Some(stages) = capture.pipeline.as_mut() {
+                                    if let Ok(stage) =
+                                        Queue::open().and_then(|q| q.readback_health(&scope))
+                                    {
+                                        stages.push(stage);
+                                    }
+                                }
                             }
                         }
                         if capabilities

@@ -16,6 +16,7 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import { AiDataHealth } from './ai-data-health';
+import { CaptureHealth } from './capture-health';
 
 const when = (iso: null | string | undefined) =>
   iso
@@ -108,6 +109,7 @@ export function SyncStatusPanel() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                <CaptureHealth device={device} />
                 <Collapsible>
                   <CollapsibleTrigger className="text-muted-foreground hover:text-foreground group flex items-center gap-1 text-xs font-medium">
                     Technical details

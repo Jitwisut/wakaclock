@@ -16,6 +16,7 @@ import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { useWakaclockUserStore } from '@/lib/wakaclock/user-store';
 
 import { AiDataHealth } from './ai-data-health';
+import { CaptureHealth } from './capture-health';
 import { QueueBar, QueueOverview } from './sync-visuals';
 import styles from './sync-visuals.module.css';
 
@@ -156,6 +157,7 @@ export function SyncStatusPanel() {
                         />
                       </CollapsibleTrigger>
                     </div>
+                    <CaptureHealth device={device} />
                     <CollapsibleContent className="pt-3 [overflow-wrap:anywhere]">
                       <DeliveryDiagnostics device={device} />
                     </CollapsibleContent>
