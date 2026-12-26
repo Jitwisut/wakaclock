@@ -901,7 +901,44 @@ async fn timer_resumes_an_abandoned_claim_without_an_activity_trigger() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timer_recovers_three_agents_after_outage_without_new_transcript_bytes() {
+    three_agent_outage(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editor_only_recovers_three_agents_without_hooks_timer_or_detached_worker() {
+    three_agent_outage(true).await;
+}
+
+async fn three_agent_outage(editor: bool) {
+    async fn pass(home: &TempHome, api: &MockApi, editor: bool) {
+        if !editor {
+            recovery_tick(home, api, KEY_A).await;
+            return;
+        }
+        let run = command(home, &api.url, KEY_A, &["on-demand", "editor"])
+            .env("WAKACLOCK_EDITOR_ONCE", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(report["capture_checked"], true);
+        assert!(scopes(home)
+            .iter()
+            .all(|p| !p.join("request").exists() && !worker_running(p)));
+    }
     let home = TempHome::new("offline-three");
+    if editor {
+        let dir = home.path().join(".wakaclock");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("editor-only"), "1").unwrap();
+    }
     let api = MockApi::start(&[(KEY_A, "account-1")]).await;
     api.state.lock().await.capture_versions = vec![2, 3];
     let workspace = home.path().join("workspace");
@@ -939,7 +976,7 @@ async fn timer_recovers_three_agents_after_outage_without_new_transcript_bytes()
     let path = codex_transcript(&home, "restore", start);
     append(&path, &codex_operation("test-op", start, 6));
     claude_transcript(&home, start, 1);
-    recovery_tick(&home, &api, KEY_A).await;
+    pass(&home, &api, editor).await;
     assert!(api.received_ids().await.is_empty());
     let db = Connection::open(home.path().join(".wakaclock/capture.db")).unwrap();
     let pending = || {
@@ -951,9 +988,15 @@ async fn timer_recovers_three_agents_after_outage_without_new_transcript_bytes()
         .unwrap()
     };
     assert!(pending() > 0);
+    if editor {
+        api.set_online(true).await;
+        recovery_tick(&home, &api, KEY_A).await;
+        assert!(api.received_ids().await.is_empty());
+        assert!(pending() > 0);
+    }
     api.set_online(true).await;
     for _ in 0..3 {
-        recovery_tick(&home, &api, KEY_A).await;
+        pass(&home, &api, editor).await;
     }
     assert_eq!(pending(), 0);
     let rows = received(&api).await;
@@ -970,4 +1013,36 @@ async fn timer_recovers_three_agents_after_outage_without_new_transcript_bytes()
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(unique.len(), rows.len());
     assert!(queue_rows(&home).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_checks_multiple_batches_without_replaying_missing_receipts() {
+    let home = TempHome::new("readback-burst");
+    let api = MockApi::start(&[(KEY_A, "account-1")]).await;
+    api.set_online(false).await;
+    assert_queued(
+        &heartbeat(&home, &api.url, KEY_A, "scope-example", now() - 5.0).await,
+        1,
+    );
+    let db = Connection::open(home.queue_db()).unwrap();
+    db.execute(
+        "UPDATE heartbeat_queue SET next_retry_at=strftime('%s','now')+3600",
+        [],
+    )
+    .unwrap();
+    db.execute("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<324)
+        INSERT INTO server_handoff_receipts(destination,owner_scope,heartbeat_id,revision,accepted_at)
+        SELECT destination,owner_scope,'check-'||n,0,strftime('%s','now')-600 FROM heartbeat_queue CROSS JOIN ids", []).unwrap();
+    api.set_online(true).await;
+    recovery_tick(&home, &api, KEY_A).await;
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM heartbeat_readback_pending WHERE result='missing'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 324);
+    assert!(api.received_ids().await.is_empty());
+    assert_eq!(queue_rows(&home).len(), 1);
 }

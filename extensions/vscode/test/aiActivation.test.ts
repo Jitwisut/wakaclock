@@ -211,3 +211,42 @@ describe("focus sync", () => {
     expect(debug).toHaveBeenCalledWith("on-demand AI sync on window focus was deferred", { error: "busy" });
   });
 });
+
+describe("extension-owned capture", () => {
+  it("handles bursts, a write during capture, and disposal without an idle poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const {activation, cliService} = setup();
+      let finish!: () => void;
+      cliService.syncAiActivity.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({stdout:'{"retry":false}'});
+      }));
+      activation.keyVerified("wcl_test");
+      for (let i = 0; i < 10; i++) activation.activityChanged();
+      await vi.advanceTimersByTimeAsync(3001);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(1);
+      finish();
+      await vi.advanceTimersByTimeAsync(3001);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(600_000);
+      activation.activityChanged();
+      activation.dispose();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+  it("retries pending work without a new edit, then stops on identity change", async () => {
+    vi.useFakeTimers();
+    try {
+      const {activation, cliService} = setup();
+      cliService.syncAiActivity.mockResolvedValue({stdout:'{"retry":true}'});
+      activation.keyVerified("wcl_test");
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+      activation.invalidate();
+      activation.activityChanged();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+});

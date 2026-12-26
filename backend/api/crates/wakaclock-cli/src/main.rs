@@ -2311,6 +2311,9 @@ async fn run_command(
             action: OnDemandAction::Recover,
         } => println!("{}", on_demand::recover(&config, &api_client).await?),
         Commands::OnDemand {
+            action: OnDemandAction::Editor,
+        } => println!("{}", on_demand::editor(&config, &api_client).await?),
+        Commands::OnDemand {
             action: OnDemandAction::Run,
         } => println!("{}", on_demand::run(&config, &api_client).await?),
         Commands::Capture { action } => {
@@ -7755,6 +7758,11 @@ fn auto_sync_rotation(
 /// arrive. A timeout/error leaves the ordinary heartbeat path untouched and the
 /// transcript cursor replayable on the next event-triggered call.
 pub(crate) async fn run_bounded_ai_sync(config: &Config, api_client: &ApiClient) {
+    // Editor batches have a dedicated sync pass. Other clients must not wake
+    // Codex discovery after VS Code has closed.
+    if on_demand::editor_invocation() || on_demand::editor_only() {
+        return;
+    }
     // One lock for the whole pass: if another sync holds it, this pass has nothing to do.
     let _lock = match AiSyncLock::acquire() {
         Ok(Some(lock)) => lock,
@@ -7798,21 +7806,23 @@ pub(crate) async fn run_bounded_agent_sync(
     api_client: &ApiClient,
     agent: &str,
     budget: Duration,
-) {
+) -> bool {
     if budget < AUTO_SYNC_MIN_SLICE {
-        return;
+        return false;
     }
     let _lock = match AiSyncLock::acquire() {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             record_sync_event(agent, SyncEventKind::SyncLockSkip);
-            return;
+            return false;
         }
-        Err(_) => return,
+        Err(_) => return false,
     };
     let state = AiAttributionState::open().ok();
     if source_turned_on(state.as_ref(), agent) {
-        bounded_ai_sync_pass(config, api_client, agent, budget).await;
+        bounded_ai_sync_pass(config, api_client, agent, budget).await
+    } else {
+        true
     }
 }
 
@@ -7821,7 +7831,7 @@ async fn bounded_ai_sync_pass(
     api_client: &ApiClient,
     agent: &str,
     budget: Duration,
-) {
+) -> bool {
     match tokio::time::timeout(
         budget,
         run_ai_sync(
@@ -7840,7 +7850,7 @@ async fn bounded_ai_sync_pass(
     )
     .await
     {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => return true,
         Ok(Err(error)) => {
             if error.to_string() == "deadline_exceeded" {
                 record_slot_budget_hit(agent);
@@ -7855,6 +7865,7 @@ async fn bounded_ai_sync_pass(
             )
         }
     }
+    false
 }
 
 /// A file parser that used up its automatic slot. Database parsers are left out: they

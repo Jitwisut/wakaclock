@@ -14,7 +14,7 @@ use wakaclock_core::{
             is_activity_revision_conflict, opaque, parse_shared_activity_bounded, ActivityBatch,
             ActivityCursor, ActivityKind, ActivityStore, BrokerActivityEventV2,
         },
-        state::{AiAttributionState, SourceSwitches},
+        state::{recent_codex_hook_failures, AiAttributionState, SourceSwitches},
         AdapterRegistry, AiActivityParser, ClaudeCodeParser, CodexParser, DiscoveryContext,
         DiscoveryState,
     },
@@ -1128,6 +1128,7 @@ async fn run_inner(
         if !dry_run
             && date.is_none()
             && config.api_key.is_some()
+            && !crate::on_demand::editor_invocation()
             && began.elapsed() < Duration::from_secs(10)
         {
             // Retry local evidence after handoff, outside the heartbeat budgets.
@@ -1187,6 +1188,18 @@ async fn run_inner(
                     .as_str()
                     .unwrap_or("unconfirmed"),
             ));
+        }
+        if !dry_run
+            && date.is_none()
+            && !crate::on_demand::editor_only()
+            && !crate::on_demand::editor_invocation()
+        {
+            if let Some(home) = dirs::home_dir() {
+                let log = home.join(".codex/logs_2.sqlite");
+                if let Some(failed) = recent_codex_hook_failures(&log, now.timestamp()) {
+                    tool_boundaries["codex_hook_failures"] = json!(failed);
+                }
+            }
         }
         pipeline.push(tool_boundaries_stage(&tool_boundaries, now, &build_version));
         pipeline.push(stage("spool", &json!({"pending":producer_spool["pending"],"failure_count":producer_spool["failure_count"],"last_observed_at":producer_spool["last_scan_success_at"],"error_code":producer_spool["error_code"]}), producer_spool["status"].as_str().unwrap_or("unconfirmed")));
@@ -1357,12 +1370,20 @@ fn context_is_unconfigured(context: &Value) -> bool {
     context["error_code"].as_str() == Some("context_configuration_missing")
 }
 
+fn boundary_alerts(value: &Value) -> u64 {
+    value["overdue_unpaired"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(value["codex_hook_failures"].as_u64().unwrap_or(0))
+}
+
 fn tool_boundaries_incomplete(tool_boundaries: &Value) -> bool {
     let actionable = tool_boundaries["ready"]
         .as_u64()
         .unwrap_or(0)
         .saturating_add(tool_boundaries["retry_pending"].as_u64().unwrap_or(0));
-    tool_boundaries["status"] == "unavailable"
+    boundary_alerts(tool_boundaries) > 0
+        || tool_boundaries["status"] == "unavailable"
         || tool_boundaries["unavailable"].as_u64().unwrap_or(0) > 0
         || tool_boundaries["clock_unconfirmed"].as_u64().unwrap_or(0) > 0
         || actionable > 0
@@ -1379,15 +1400,16 @@ fn tool_boundaries_stage(
         .saturating_add(tool_boundaries["retry_pending"].as_u64().unwrap_or(0));
     let unavailable = tool_boundaries["unavailable"].as_u64().unwrap_or(0);
     let clock_unconfirmed = tool_boundaries["clock_unconfirmed"].as_u64().unwrap_or(0);
-    let failures = unavailable.saturating_add(clock_unconfirmed);
-    let status =
-        if tool_boundaries["status"] == "unavailable" || unavailable > 0 || clock_unconfirmed > 0 {
-            "capture_failure"
-        } else if actionable > 0 {
-            "pending"
-        } else {
-            "observed"
-        };
+    let failures = unavailable
+        .saturating_add(clock_unconfirmed)
+        .saturating_add(boundary_alerts(tool_boundaries));
+    let status = if tool_boundaries["status"] == "unavailable" || failures > 0 {
+        "capture_failure"
+    } else if actionable > 0 {
+        "pending"
+    } else {
+        "observed"
+    };
     json!({
         "adapter_id": "all",
         "execution_surface": "unknown",
@@ -1406,6 +1428,30 @@ fn tool_boundaries_stage(
 mod tests {
     use super::*;
     use wakaclock_core::ai::activity::ActivityKind;
+
+    #[test]
+    fn hook_alerts_ignore_other_plugins_and_expire_without_inventing_events() {
+        let file = std::env::temp_dir().join(format!("hook-health-{}.db", std::process::id()));
+        let db = rusqlite::Connection::open(&file).unwrap();
+        db.execute_batch(r#"CREATE TABLE logs(id INTEGER PRIMARY KEY, ts INTEGER, target TEXT, feedback_log_body TEXT);
+            CREATE INDEX idx_logs_ts ON logs(ts);
+            INSERT INTO logs VALUES (1,1000,'codex_hook_timing','source="plugin" plugin="other" status=Failed failed=true'),
+            (2,1000,'codex_hook_timing','source="plugin" plugin="atoaxis-heartbeat" status=Failed failed=true');"#).unwrap();
+        assert_eq!(recent_codex_hook_failures(&file, 1000), Some(1));
+        assert_eq!(recent_codex_hook_failures(&file, 1301), None);
+        drop(db);
+        fs::remove_file(file).unwrap();
+        for v in [
+            json!({"overdue_unpaired":1}),
+            json!({"codex_hook_failures":1}),
+        ] {
+            assert!(tool_boundaries_incomplete(&v));
+            assert_eq!(
+                tool_boundaries_stage(&v, Utc::now(), "test")["status"],
+                "capture_failure"
+            );
+        }
+    }
 
     #[test]
     fn boundary_retention_requires_confirmed_marker_absence() {

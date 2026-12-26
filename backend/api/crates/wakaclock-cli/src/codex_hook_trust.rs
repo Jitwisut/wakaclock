@@ -109,6 +109,9 @@ impl CodexHookTrust {
 }
 
 pub(crate) fn check() -> CodexHookTrust {
+    if crate::on_demand::editor_only() || crate::on_demand::editor_invocation() {
+        return CodexHookTrust::new(HookTrustState::Disabled);
+    }
     let Some(home) = dirs::home_dir() else {
         return CodexHookTrust::unknown("home_unavailable");
     };

@@ -711,7 +711,17 @@ export class WakaclockCliService {
     }
 
     /** Run a bounded transcript reconciliation pass and exit. */
-    public async syncAiActivity(agent?: string): Promise<CliResult> {
+    public async syncAiActivity(agent?: string, expectedKey?: string): Promise<CliResult> {
+        if (!agent) {
+            const url = this.getConfig().serverUrl;
+            return this.scheduler.schedule(async () => {
+                const current = await this.getApiKey();
+                if (!current || current !== expectedKey || this.getConfig().serverUrl !== url) {
+                    throw new Error("Editor identity changed before capture");
+                }
+                return this.executeCli(["on-demand", "editor"], undefined, current);
+            });
+        }
         const args = ["sync", "--automatic", "--json"];
         if (agent) {
             args.splice(2, 0, "--agent", agent);
@@ -799,6 +809,7 @@ export class WakaclockCliService {
                 env: {
                     ...process.env,
                     WAKACLOCK_EDITOR: this.editorId,
+                    WAKACLOCK_EDITOR_ONCE: "1",
                     ...this.topologyEnvironment(),
                     WAKACLOCK_TOPOLOGY_AUTO: process.env.WAKACLOCK_TOPOLOGY_AUTO ?? "1",
                     WAKACLOCK_SERVER_URL:

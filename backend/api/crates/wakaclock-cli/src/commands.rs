@@ -322,6 +322,8 @@ pub(super) enum OnDemandAction {
     Run,
     /// Reconcile local work and retry due deliveries once, even after an idle restart.
     Recover,
+    /// Run one capture, usage and delivery pass owned by the editor. Never detach.
+    Editor,
 }
 
 #[derive(Subcommand)]

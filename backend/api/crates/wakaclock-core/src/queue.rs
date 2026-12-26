@@ -1462,15 +1462,17 @@ impl Queue {
     }
 
     pub fn readback_health(&self, scope: &QueueScope) -> Result<PipelineStageHealth, AppError> {
-        let (pending,conflicts,oldest,unavailable):(u32,u32,Option<i64>,bool)=self.conn.query_row(
-            "SELECT count(*),count(CASE WHEN result='conflict' THEN 1 END),min(accepted_at),
+        let (pending,unresolved,oldest,unavailable):(u32,u32,Option<i64>,bool)=self.conn.query_row(
+            "SELECT count(*),count(CASE WHEN result='conflict' OR
+                (result='missing' AND accepted_at <= strftime('%s','now')-300)
+                THEN 1 END),min(accepted_at),
             count(CASE WHEN result='unavailable' THEN 1 END)>0 FROM heartbeat_readback_pending WHERE destination=?1 AND owner_scope=?2",
             params![scope.destination,scope.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(AppError::Queue)?;
         Ok(PipelineStageHealth {
             adapter_id: "all".into(),
             execution_surface: "unknown".into(),
             stage: "server_delivery".into(),
-            status: if conflicts > 0 {
+            status: if unresolved > 0 {
                 "unresolved"
             } else if unavailable {
                 "unavailable"
@@ -1481,7 +1483,7 @@ impl Queue {
             }
             .into(),
             pending: Some(pending),
-            failure_count: conflicts,
+            failure_count: unresolved,
             last_observed_at: Some(Utc::now()),
             oldest_pending_at: oldest.and_then(|t| DateTime::from_timestamp(t, 0)),
             error_code: None,
@@ -2807,6 +2809,19 @@ mod tests {
             let bad = serde_json::json!({"data":{"results":[{"heartbeat_id":"ai-activity:s","requested_revision":1,"canonical_revision":0,"status":status}]}});
             q.record_readbacks(&owner, &batch, &bad).unwrap();
             assert_eq!(q.readback_health(&owner).unwrap().pending, Some(1));
+            if status == "missing" {
+                assert_eq!(q.readback_health(&owner).unwrap().status, "pending");
+                q.conn
+                    .execute(
+                        "UPDATE heartbeat_readback_pending SET accepted_at=accepted_at-301",
+                        [],
+                    )
+                    .unwrap();
+                let health = q.readback_health(&owner).unwrap();
+                assert_eq!(health.status, "unresolved");
+                assert_eq!(health.failure_count, 1);
+                assert!(!q.push_activity_unless_received(&event, &owner).unwrap());
+            }
             assert_eq!(q.len_scoped(&owner).unwrap(), 0);
         }
         let ok = serde_json::json!({"data":{"results":[{"heartbeat_id":"ai-activity:s","requested_revision":1,"canonical_revision":1,"status":"found"}]}});

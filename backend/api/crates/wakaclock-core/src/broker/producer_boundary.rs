@@ -399,6 +399,9 @@ impl BrokerStore {
                 |r| r.get(0),
             )?)
         };
+        // SQLite CROSS JOIN pins the small outer set (reviews or pending
+        // pairs). Otherwise SQLite can walk every historical snapshot in a
+        // scope before filtering, starving the bounded transcript scanner.
         // A review is bound to an immutable set of observations, never to an
         // age cutoff. A late phase, changed hash or new error reopens the case.
         // Keep all rows eligible for the normal worker and replay paths.
@@ -407,7 +410,7 @@ impl BrokerStore {
         let tx = self.conn.unchecked_transaction()?;
         let mut query = tx.prepare(
             "SELECT r.disposition, COUNT(*) FROM broker_boundary_reviews r
-             JOIN broker_tool_pairs p USING(scope_id,pair_id)
+             CROSS JOIN broker_tool_pairs p USING(scope_id,pair_id)
              LEFT JOIN broker_tool_boundaries b ON b.scope_id=p.scope_id AND b.pair_id=p.pair_id AND b.phase='before'
              LEFT JOIN broker_tool_boundaries a ON a.scope_id=p.scope_id AND a.pair_id=p.pair_id AND a.phase IN ('after','abort')
              WHERE r.scope_id=?1 AND r.before_hash IS b.semantic_hash
@@ -431,7 +434,22 @@ impl BrokerStore {
                 _ => (),
             }
         }
+        // Alert only. Never infer a terminal phase from elapsed time. A matching
+        // review must describe the exact remaining side, including its hash.
+        let overdue:i64=tx.query_row(
+            "SELECT count(*) FROM broker_tool_pairs p
+             CROSS JOIN broker_tool_boundaries b USING(scope_id,pair_id)
+             WHERE p.scope_id=?1 AND p.status='pending' AND p.batch_json IS NULL
+               AND p.last_error_code IS NULL AND b.received_at <= strftime('%s','now')-21600
+               AND NOT EXISTS (SELECT 1 FROM broker_tool_boundaries x WHERE
+                 x.scope_id=p.scope_id AND x.pair_id=p.pair_id AND x.phase!=b.phase)
+               AND NOT EXISTS (SELECT 1 FROM broker_boundary_reviews r WHERE
+                 r.scope_id=p.scope_id AND r.pair_id=p.pair_id AND r.disposition='missing_phase'
+                 AND ((b.phase='before' AND r.before_hash=b.semantic_hash AND r.after_hash IS NULL)
+                   OR (b.phase='after' AND r.after_hash=b.semantic_hash AND r.before_hash IS NULL)))",
+            [scope], |row|row.get(0))?;
         let health = serde_json::json!({
+            "overdue_unpaired":overdue,
             "historical_missing_phase":missing_phase,
             "historical_missing_snapshot":missing_snapshot,
             "pending":count("status='pending'")? - missing_phase,
@@ -595,6 +613,25 @@ mod tests {
                 .unwrap();
         }
         store.conn.execute("INSERT INTO broker_boundary_reviews VALUES('a','pair','missing_phase','semantic',NULL,1,'test')",[]).unwrap();
+        assert_eq!(
+            store.tool_boundary_health("b").unwrap()["overdue_unpaired"],
+            0
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE broker_tool_boundaries SET received_at=strftime('%s','now')-21601",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.tool_boundary_health("a").unwrap()["overdue_unpaired"],
+            0
+        );
+        assert_eq!(
+            store.tool_boundary_health("b").unwrap()["overdue_unpaired"],
+            1
+        );
         let current = || store.tool_boundary_health("a").unwrap();
         assert_eq!(current()["historical_missing_phase"], 1);
         assert_eq!(current()["pending"], 0);
