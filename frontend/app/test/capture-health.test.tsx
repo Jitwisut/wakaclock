@@ -85,3 +85,72 @@ it('does not equate an ingress acknowledgement with canonical evidence', () => {
   expect(screen.getByText(/Conflicting server/)).toBeVisible();
   expect(screen.getByText(/Waiting to confirm/)).toBeVisible();
 });
+it.each([
+  [429, 'Server requested a delay'],
+  [403, 'Permission required'],
+  [500, 'Delivery interrupted'],
+] as const)('reports HTTP %i separately from capture failures', (http_status, reason) => {
+  render(
+    <CaptureHealth
+      device={{
+        ...device,
+        pending: 1,
+        oldest_pending_at: http_status === 500 ? 'invalid' : time,
+        details: {
+          eligible: 0,
+          leased: 0,
+          next_retry_at: null,
+          oldest_event_at: null,
+          accepted_total: 0,
+          backlog_error: {
+            kind: 'unrecognized',
+            failed_at: time,
+            http_status,
+            message_code: 'fixture',
+          },
+        },
+        capture: {
+          enabled: false,
+          status: 'paused_by_user',
+          last_scan_success_at: null,
+          pending: 0,
+          parser_errors: 2,
+          schema_version: 1,
+          captured_at: time,
+          producer_spool: {
+            accepted: 0,
+            paused_excluded: 0,
+            status: 'unavailable',
+            pending: null,
+            last_scan_success_at: null,
+            failure_count: 3,
+          },
+          pipeline: [
+            {
+              adapter_id: 'all',
+              execution_surface: 'unknown',
+              stage: 'server_delivery',
+              status: 'unavailable',
+              failure_count: 0,
+              last_observed_at: null,
+              oldest_pending_at: null,
+              pending: null,
+              error_code: null,
+              version: 'test',
+            },
+          ],
+        },
+      }}
+    />
+  );
+  for (const message of [
+    reason,
+    'Capture paused',
+    'Capture disabled',
+    'Hook file errors · 3',
+    'Parser errors · 2',
+    'Server verification unavailable',
+  ])
+    expect(screen.getByText(new RegExp(message))).toBeVisible();
+  expect(screen.queryByText(/<1 min/) !== null).toBe(http_status !== 500);
+});

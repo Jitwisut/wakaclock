@@ -103,6 +103,9 @@ it('requires an explicit fresh boundary confirmation and reads the original requ
   const button = await screen.findByText('Request period-end cancellation');
   expect(button).toBeDisabled();
   fireEvent.click(screen.getByLabelText('Confirm cancellation action'));
+  fireEvent.click(screen.getByLabelText('Confirm cancellation action'));
+  expect(screen.getByLabelText('Confirm cancellation action')).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText('Confirm cancellation action'));
   fireEvent.click(button);
   await waitFor(() =>
     expect(mocks.accept).toHaveBeenCalledWith('org', {
@@ -137,6 +140,9 @@ it('a lost response retains the original ID and terms for an explicitly confirme
   const retry = await screen.findByText('Retry original cancellation request');
   expect(retry).toBeDisabled();
   const first = mocks.accept.mock.calls[0][1];
+  fireEvent.click(screen.getByLabelText('Confirm original cancellation retry'));
+  fireEvent.click(screen.getByLabelText('Confirm original cancellation retry'));
+  expect(screen.getByLabelText('Confirm original cancellation retry')).not.toBeChecked();
   fireEvent.click(screen.getByLabelText('Confirm original cancellation retry'));
   fireEvent.click(retry);
   await waitFor(() => expect(mocks.accept).toHaveBeenCalledTimes(2));
@@ -213,4 +219,22 @@ it('reports a child permission denial and never sends a mutation from stale cach
   await waitFor(() => expect(mocks.denied).toHaveBeenCalled());
   expect(screen.queryByText('Request period-end cancellation')).not.toBeInTheDocument();
   expect(mocks.accept).not.toHaveBeenCalled();
+});
+it('shows stale provider evidence and an offline worker without attempting dispatch', async () => {
+  mocks.get.mockResolvedValue({
+    ...view(),
+    selection: null,
+    operation: {
+      ...saved(),
+      reason: 'provider_observation_stale',
+      worker_configured: false,
+      last_error_code: 'provider_unavailable',
+    },
+  });
+  mount();
+  fireEvent.click(screen.getByText('Cancel at period end (Owner)'));
+  expect(await screen.findByText(/Provider evidence is stale/)).toBeVisible();
+  expect(screen.getByText(/Automatic checks are disabled/)).toBeVisible();
+  expect(mocks.accept).not.toHaveBeenCalled();
+  expect(mocks.recover).not.toHaveBeenCalled();
 });

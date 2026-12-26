@@ -14,7 +14,7 @@ import {
 import { Figures, StoryProjector, figureHeads } from '@/components/marketing/time/editor/figures';
 import { RouteHearts } from '@/components/marketing/time/editor/hearts';
 import { ScenePicker, clickIsForScene } from '@/components/marketing/time/editor/pick';
-import { resetDay } from '@/components/marketing/time/editor/play';
+import { endDay, resetDay } from '@/components/marketing/time/editor/play';
 import {
   CodeFile,
   Cursors,
@@ -24,7 +24,7 @@ import {
 import { Dust, Heartbeats } from '@/components/marketing/time/scene/heartbeats';
 import { TimeRig } from '@/components/marketing/time/scene/time-rig';
 import { generateDemoDays } from '@/components/marketing/time/time-data';
-import { resetTimeUi, timeMotion } from '@/components/marketing/time/time-store';
+import { resetTimeUi, setTimeUi, timeMotion } from '@/components/marketing/time/time-store';
 import { PlaceEffects } from '@/components/marketing/time/voyage/place-fx';
 import { Dolphins, Gulls, Route, Whale } from '@/components/marketing/time/voyage/sea-life';
 import { resetVoyage, voyage } from '@/components/marketing/time/voyage/state';
@@ -144,5 +144,68 @@ it('paints the three ship surfaces and tiles the hull along its length', () => {
     expect(painted).toBeGreaterThan(0);
     painted = 0;
     texture.dispose();
+  }
+});
+
+it('projects both speakers while switching between portrait tour, chart and daylight views', async () => {
+  const context = {
+    fillRect: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    stroke: vi.fn(),
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    context as unknown as CanvasRenderingContext2D
+  );
+  const host = document.createElement('div');
+  host.innerHTML =
+    '<div class="tx-story-bubble"></div><div class="tx-world-card"></div><div class="tx-world-compass"></div>';
+  document.body.append(host);
+  const bubble = host.querySelector<HTMLElement>('.tx-story-bubble')!;
+  setTimeUi({ sceneStatus: 'ready' });
+  const renderer = await ReactThreeTestRenderer.create(
+    <>
+      <color attach="background" args={['white']} />
+      <fog attach="fog" args={['white', 1, 100]} />
+      <TimeRig parallax={false} />
+      <RoomLight stops={TOUR.length} />
+      <Desk />
+      <Monitor />
+      <Figures />
+      <StoryProjector />
+      <Whale />
+      <Dolphins />
+      <Gulls />
+    </>,
+    { width: 390, height: 844 }
+  );
+  try {
+    expect(context.fillRect).toHaveBeenCalled();
+    for (const [i, place] of TOUR.entries()) {
+      bubble.dataset.speaker = i % 2 ? 'bot' : 'dev';
+      Object.assign(timeMotion, {
+        world: true,
+        tour: i + 1,
+        tourTarget: i + 1,
+        at: place,
+        place,
+        chart: i === 0,
+      });
+      voyage.time = i * 26 + (i % 3) * 3;
+      await renderer.advanceFrames(2, 0.05);
+      for (const variable of ['--sx', '--sy', '--tail'])
+        expect(bubble.style.getPropertyValue(variable)).toMatch(/^-?[\d.]+px$/);
+      if (!i)
+        for (const element of Array.from(host.children).slice(1))
+          vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 0, 150, 100));
+    }
+    endDay();
+    Object.assign(timeMotion, { world: false, dayCurrent: 0.8, dayTarget: 1 });
+    await renderer.advanceFrames(2, 0.05);
+    expect(timeMotion.dayCurrent).toBeGreaterThan(0.8);
+  } finally {
+    await renderer.unmount();
+    host.remove();
   }
 });

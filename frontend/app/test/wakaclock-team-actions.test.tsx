@@ -53,27 +53,25 @@ beforeEach(() => {
   mocks.save.mockReset().mockResolvedValue(action);
   mocks.remove.mockReset().mockResolvedValue({ id: 'a', revision: 3, deleted: true });
   mocks.history.mockReset().mockResolvedValue({ changes: [action], next_revision: null });
-  mocks.comparison
-    .mockReset()
-    .mockResolvedValue({
-      action_id: 'a',
-      action_revision: 2,
-      report: {
-        baseline: { week_start: '2026-09-28', timezone: 'Asia/Bangkok' },
-        followup: { week_start: '2026-10-05', timezone: 'Asia/Bangkok' },
-        changes: [
-          {
-            metric: 'estimated_ai_cost',
-            unit: 'micro_usd',
-            baseline_value: '0',
-            followup_value: null,
-            difference: null,
-            baseline_coverage: 1,
-            followup_coverage: null,
-          },
-        ],
-      },
-    });
+  mocks.comparison.mockReset().mockResolvedValue({
+    action_id: 'a',
+    action_revision: 2,
+    report: {
+      baseline: { week_start: '2026-09-28', timezone: 'Asia/Bangkok' },
+      followup: { week_start: '2026-10-05', timezone: 'Asia/Bangkok' },
+      changes: [
+        {
+          metric: 'estimated_ai_cost',
+          unit: 'micro_usd',
+          baseline_value: '0',
+          followup_value: null,
+          difference: null,
+          baseline_coverage: 1,
+          followup_coverage: null,
+        },
+      ],
+    },
+  });
   mocks.teams.mockReset().mockResolvedValue([{ id: 't', name: 'Team A' }]);
   mocks.members
     .mockReset()
@@ -176,4 +174,35 @@ it('withholds a comparison if the action revision changes during the request', a
   fireEvent.click(screen.getByText('Compare weeks'));
   await screen.findByText(/Comparison unavailable/);
   expect(screen.queryByRole('region', { name: 'Action comparison' })).not.toBeInTheDocument();
+});
+it('paginates actions within a team and recovers the first page', async () => {
+  mocks.list.mockResolvedValue({ actions: [action], can_manage: true, next_cursor: 'second' });
+  mount();
+  await screen.findByRole('option', { name: 'Team A' });
+  fireEvent.change(screen.getByLabelText('Action team'), { target: { value: 't' } });
+  await screen.findByText('Next actions');
+  mocks.list.mockResolvedValueOnce({ actions: [], can_manage: true, next_cursor: null });
+  fireEvent.click(screen.getByText('Next actions'));
+  expect(await screen.findByText(/No readable actions/)).toBeVisible();
+  fireEvent.click(screen.getByText('First actions'));
+  expect(await screen.findByText('Next actions')).toBeVisible();
+  expect(mocks.members).toHaveBeenCalledWith('org', 't');
+});
+it('reports failed history pagination and unconfirmed deletion independently', async () => {
+  mocks.history
+    .mockResolvedValueOnce({ changes: [action], next_revision: 2 })
+    .mockRejectedValue(new Error('expired'));
+  mocks.remove.mockRejectedValue(new Error('offline'));
+  mount();
+  fireEvent.click(await screen.findByText('History'));
+  fireEvent.click(await screen.findByText('Older changes'));
+  expect(await screen.findByText(/History unavailable/)).toBeVisible();
+  fireEvent.click(screen.getByText('Delete action'));
+  fireEvent.click(screen.getByText('Confirm delete'));
+  expect(await screen.findByText(/Deletion unconfirmed/)).toBeVisible();
+});
+it('warns when the owner list is unavailable', async () => {
+  mocks.members.mockRejectedValue(new Error('offline'));
+  mount();
+  expect(await screen.findByText(/Owner details unavailable/)).toBeVisible();
 });

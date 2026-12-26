@@ -3,7 +3,7 @@ import { PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { generateDemoDays } from '@/components/marketing/time/time-data';
-import { resetTimeUi, timeMotion } from '@/components/marketing/time/time-store';
+import { requestPlay, resetTimeUi, timeMotion } from '@/components/marketing/time/time-store';
 import {
   chipLogMarkers,
   DROP_OFFSET,
@@ -647,4 +647,96 @@ describe('place effects', () => {
     expect(ringPhase(1, 2, 0, 4)).toBeCloseTo(0.5);
     expect(ringPhase(-0.5, 2, 0, 4)).toBeCloseTo(0.75);
   });
+});
+
+it('localizes tour links and leaves editing, zoom and horizontal gestures alone', () => {
+  const site = homepage();
+  site.lang = 'th';
+  const input = document.createElement('input');
+  site.append(input);
+  const { container } = render(<WorldMode rootId="tx-experience" />);
+  expect(container.querySelector('[data-hotspot="far-docs"] a')).toHaveAttribute(
+    'href',
+    '/th/docs'
+  );
+  const key = (key: string, target: EventTarget = window, ctrlKey = false) =>
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true }));
+    });
+  key('ArrowDown', input);
+  key('PageDown', window, true);
+  act(() => {
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 1200, ctrlKey: true }));
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 90, deltaX: 100 }));
+    window.dispatchEvent(new TouchEvent('touchstart', { touches: [] }));
+    window.dispatchEvent(new TouchEvent('touchmove', { touches: [] }));
+  });
+  expect(timeMotion.tourTarget).toBe(0);
+  key('PageDown');
+  expect(timeMotion.tourTarget).toBe(1);
+  key('ArrowUp');
+  expect(timeMotion.tourTarget).toBe(0);
+  key('End');
+  key('PageDown');
+  expect(timeMotion.tourTarget).toBe(TOUR.length);
+});
+
+it('opens a deep link, keeps keyboard reading inside its panel and restores navigation', () => {
+  vi.useFakeTimers();
+  try {
+    const site = homepage();
+    window.history.replaceState(null, '', '#faq-answer');
+    const answer = site.querySelector<HTMLElement>('#faq-answer')!;
+    answer.scrollIntoView = vi.fn();
+    const { container } = render(<WorldMode rootId="tx-experience" />);
+    const press = (key: string) =>
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+      });
+    const arrive = () =>
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    arrive();
+    expect(answer.scrollIntoView).toHaveBeenCalled();
+    const target = timeMotion.tourTarget;
+    press('PageDown');
+    expect(timeMotion.tourTarget).toBe(target);
+    press('Escape');
+    expect(timeMotion.place).toBe('');
+    act(() => site.querySelector<HTMLAnchorElement>('a[href="#faq"]')!.click());
+    arrive();
+    expect(window.location.hash).toBe('#faq');
+    expect(timeMotion.place).not.toBe('');
+    press('Escape');
+    act(() => container.querySelector<HTMLButtonElement>('.tx-world-compass-chart')!.click());
+    press('Escape');
+    expect(timeMotion.chart).toBe(false);
+    act(() => requestPlay());
+    expect(timeMotion.tourTarget).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('allows scrolling back after the final stop with line-based wheels', () => {
+  vi.useFakeTimers();
+  try {
+    homepage();
+    render(<WorldMode rootId="tx-experience" />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
+    });
+    timeMotion.tour = TOUR.length;
+    const move = (deltaY: number) =>
+      act(() => {
+        window.dispatchEvent(new WheelEvent('wheel', { deltaY, deltaMode: 1 }));
+        vi.advanceTimersByTime(400);
+      });
+    move(80);
+    expect(timeMotion.tourTarget).toBe(TOUR.length);
+    move(-80);
+    expect(timeMotion.tourTarget).toBe(TOUR.length - 1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

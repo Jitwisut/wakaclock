@@ -60,7 +60,10 @@ async function openReplay() {
   fireEvent.click(await screen.findByRole('button', { name: 'Replay session' }));
   return within(screen.getByRole('region', { name: 'Session replay' }));
 }
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   vi.mocked(getWorkSession).mockResolvedValue(structuredClone(receiptFixture));
   vi.mocked(getSessionEvidence).mockResolvedValue({
     operations: [],
@@ -362,14 +365,12 @@ describe('work session receipt', () => {
   });
 
   it('recovers failed evidence independently of the receipt', async () => {
-    vi.mocked(getSessionEvidence)
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValue({
-        operations: [],
-        has_more: false,
-        next_cursor: null,
-        date_basis: 'whole_native_session',
-      });
+    vi.mocked(getSessionEvidence).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      operations: [],
+      has_more: false,
+      next_cursor: null,
+      date_basis: 'whole_native_session',
+    });
     renderReceipt();
     fireEvent.click(await screen.findByRole('button', { name: 'Reload evidence' }));
     await waitFor(() =>

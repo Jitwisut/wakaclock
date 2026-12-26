@@ -93,3 +93,36 @@ it('finds a real nested route and filters unsupported entries', async () => {
     expect(state.push).toHaveBeenCalledWith('/dashboard/wakaclock/analytics/heatmap')
   );
 });
+
+it.each([
+  [0, 'Trial ended'],
+  [1, 'Trial ends in 1 day'],
+  [3, 'Trial ends in 3 days'],
+] as const)('shows a %i day trial notice and caps invitations', async (days, label) => {
+  const client = new QueryClient();
+  client.setQueryData(wakaclockKeys.currentUser('a'), {
+    data: {
+      id: 'a',
+      subscription_status: 'trialing',
+      trial_ends_at: Math.floor(Date.now() / 1000) + days * 86400,
+    },
+  });
+  state.invites.mockResolvedValue(
+    Array.from({ length: 11 }, (_, i) => ({
+      id: String(i),
+      organization_name: 'Org ' + i,
+      role: 'member',
+    }))
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <Notifications />
+    </QueryClientProvider>
+  );
+  await userEvent.click(screen.getByTestId('header-notifications-trigger'));
+  expect(await screen.findByText(label)).toHaveAttribute('href', '/dashboard/wakaclock/settings');
+  expect(await screen.findByText('9+')).toBeInTheDocument();
+  expect(screen.getAllByText(/^Org /)).toHaveLength(5);
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByText(label)).toBeNull();
+});

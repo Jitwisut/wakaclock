@@ -3,14 +3,7 @@ name: AtoAxis CI
 on:
   pull_request:
   push:
-    branches:
-      - main
-      - "feature/**"
-      - "features/**"
-      - "phase3/**"
-      - "phase4/**"
-      - "phase7/**"
-      - "fix/**"
+    branches: ["**"]
 
 permissions:
   contents: read
@@ -182,6 +175,8 @@ jobs:
         run: python3 scripts/duration-audit/golden.py
       - name: Verify legacy boolean is compatibility-only
         run: python3 scripts/duration-audit/verify_actor_migration.py
+      - name: Check certification date boundaries
+        run: python3 -m unittest discover -s scripts/duration-audit -p test_certify_live.py
       - name: Validate sanitized release certification
         run: python3 scripts/duration-audit/verify_certification.py
 
@@ -333,6 +328,8 @@ jobs:
           RABBITMQ_TEST_URL: amqp://guest:guest@127.0.0.1:5672/%2f
         # The broker-restart test runs `docker restart` on a named container; CI's
         # service container cannot be restarted from inside the job, so it is skipped.
+        # The local pricing smoke test needs private transcripts from three
+        # installed agents. Keep those files off CI. Pricing fixtures run in unit tests.
         # Suites with a dedicated database run in the steps below.
         run: |
           skips=()
@@ -340,7 +337,7 @@ jobs:
             skips+=(--skip "$prefix")
           done
           cargo test -p wakaclock-server -- --ignored --test-threads=1 \
-            --skip survive_a_broker_restart "${skips[@]}"
+            --skip survive_a_broker_restart --skip services::ai_usage::tests::local_transcript_prices "${skips[@]}"
       - name: Build Team financial guard operator CLI for its database tests
         # Each suite below is independent: run every one even after a failure, so one
         # red suite cannot hide the state of the others.

@@ -2,13 +2,15 @@
   "actor_filter_error_seconds": 0.0,
   "actor_partition_error_seconds": 0.0,
   "actor_totals_seconds": {
-    "ai_inferred": 6208.055000305176,
-    "ai_verified": 17246.141000270844,
-    "human": 17678.08499979973,
-    "unknown": 13155.893999576569
+    "ai_inferred": 20521.263003110886,
+    "ai_verified": 122362.21198797226,
+    "human": 14.038000345230103,
+    "unknown": 3896.373008966446
   },
-  "checked_at_utc": "2026-08-30T19:01:30+00:00",
+  "checked_at_utc": "2026-12-26T15:36:43+00:00",
   "duration_surface_error_seconds": 0.0,
+  "evidence_kind": "internal_api_replay_consistency",
+  "external_wakatime_verified": false,
   "limits": {
     "max_actor_filter_error_seconds": 0.5,
     "max_actor_partition_error_seconds": 0.5,
@@ -17,18 +19,20 @@
     "max_total_error": 0.01,
     "min_daily_seconds": 60.0
   },
-  "max_eligible_daily_error": 0.02859548897507166,
+  "max_eligible_daily_error": 0.007102231743325042,
   "range": {
-    "end": "2026-08-29",
-    "start": "2026-08-12"
+    "end": "2026-12-25",
+    "start": "2026-12-19"
   },
+  "reference_source": "local_wakatime_algorithm_on_wakaclock_export",
   "schema_version": 2,
   "status": "pass",
-  "tested_commit_sha": "5d310ae5f2b76452c166d560e0412e0f282a4683",
+  "tested_commit_sha": "ce0c3e10ab762abf45c7a1cd913099e0633c4035",
   "total": {
-    "api_seconds": 54288.174999952316,
-    "relative_error": 0.004304855419725816,
-    "wakatime_seconds": 54055.47399973869
+    "algorithm_reference_seconds": 146474.32600021362,
+    "api_seconds": 146793.88600039482,
+    "relative_error": 0.00218167926699135,
+    "wakatime_seconds": 146474.32600021362
   },
   "unknown_counted_as_human": false
 }

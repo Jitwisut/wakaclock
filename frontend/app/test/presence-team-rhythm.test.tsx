@@ -45,7 +45,10 @@ function heatmap(overrides: Partial<PresenceHeatmapData> = {}): PresenceHeatmapD
 const orgA = { id: 'org-a', name: 'Personal', slug: 'personal' };
 const orgB = { id: 'org-b', name: 'Team Org', slug: 'team-org' };
 
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   api.heatmap.mockReset();
   api.list.mockReset();
 });

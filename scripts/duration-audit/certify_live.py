@@ -11,6 +11,7 @@ import argparse
 import base64
 import datetime as dt
 import json
+import math
 import os
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from timeline import wakatime_durations  # noqa: E402
 def fetch(base: str, key: str, start: str, end: str) -> dict:
     token = base64.b64encode(key.encode()).decode()
     request = urllib.request.Request(
-        f"{base.rstrip('/')}/api/v1/users/current/summaries?start={start}&end={end}",
+        f"{base.rstrip('/')}/api/v1/users/current/summaries?start={start}&end={end}&timezone=UTC",
         headers={"Authorization": f"Basic {token}"},
     )
     return fetch_json(request)
@@ -37,7 +38,7 @@ def fetch(base: str, key: str, start: str, end: str) -> dict:
 def fetch_explorer(
     base: str, key: str, start: str, end: str, actor_type: str | None = None
 ) -> dict:
-    path = f"/api/v1/dashboard/explorer?start={start}&end={end}"
+    path = f"/api/v1/dashboard/explorer?start={start}&end={end}&timezone=UTC"
     if actor_type is not None:
         path += f"&actor_type={actor_type}"
     request = urllib.request.Request(
@@ -71,18 +72,18 @@ def fetch_json(request: urllib.request.Request) -> dict:
     raise AssertionError("unreachable")
 
 
+def seconds(value: object) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("expected non-negative finite seconds")
+    return float(value)
+
+
 def explorer_duration(payload: dict) -> dict[str, float]:
-    summary = payload.get("summary", {})
+    summary = payload["summary"]
     # The public explorer response exposes duration fields directly on summary;
     # accept the nested shape used by older local fixtures as well.
     duration = summary.get("duration", summary)
-    return {
-        "human": float(duration.get("human_seconds", 0.0)),
-        "ai_verified": float(duration.get("ai_verified_seconds", 0.0)),
-        "ai_inferred": float(duration.get("ai_inferred_seconds", 0.0)),
-        "unknown": float(duration.get("unknown_seconds", 0.0)),
-        "total": float(duration.get("total_seconds", 0.0)),
-    }
+    return {key: seconds(duration[f"{key}_seconds"]) for key in (*ACTOR_TYPES, "total")}
 
 
 def write_report(path: Path, report: dict) -> None:
@@ -127,7 +128,17 @@ def main() -> int:
         by_day.setdefault(day, []).append(heartbeat)
     start, end = min(by_day), max(by_day)
     response = fetch(args.base, args.key, start, end)
-    reported = {entry["date"]: entry for entry in response.get("days", [])}
+    # The export is partitioned by UTC day regardless of the server default.
+    if response.get("timezone") != "UTC":
+        raise ValueError("summary did not confirm UTC")
+    reported = {entry["date"]: entry for entry in response["days"]}
+    if len(reported) != len(response["days"]):
+        raise ValueError("summary repeated a day")
+    if not by_day.keys() <= reported.keys():
+        raise ValueError("summary omitted a day from the export")
+    for day in reported.keys() - by_day.keys():
+        if not start <= day <= end or seconds(reported[day]["grand_total"]["total_seconds"]):
+            raise ValueError("summary includes a day not accounted for by the export")
 
     daily = []
     actor_totals = {actor: 0.0 for actor in ACTOR_TYPES}
@@ -140,8 +151,7 @@ def main() -> int:
     }
     for day in sorted(by_day):
         reference, _ = wakatime_durations(by_day[day], 900.0)
-        entry = reported.get(day)
-        api_seconds = float((entry or {}).get("grand_total", {}).get("total_seconds", 0.0))
+        api_seconds = seconds(reported[day]["grand_total"]["total_seconds"])
         explorer = explorer_duration(fetch_explorer(args.base, args.key, day, day))
         for actor in ACTOR_TYPES:
             actor_totals[actor] += explorer[actor]
@@ -217,7 +227,10 @@ def main() -> int:
             "max_duration_surface_error_seconds": 0.5,
         },
     }
-    write_report(args.output, report)
+    # Failed checks still report diagnostics and exit non-zero. Never publish
+    # a failed comparison over the last successful certification.
+    if status == "pass" or args.output.resolve() != (HERE / "certifications/latest.json").resolve():
+        write_report(args.output, report)
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if status == "pass" else 1
 

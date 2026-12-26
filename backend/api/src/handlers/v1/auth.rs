@@ -111,9 +111,18 @@ fn app_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Val
 /// Only a taken name is the caller's to fix. An outage must not read as a bad request,
 /// nor show which store failed.
 fn register_error(error: anyhow::Error) -> (StatusCode, Json<serde_json::Value>) {
-    let message = error.to_string();
-    if message == "username already taken" {
-        app_error(StatusCode::BAD_REQUEST, &message)
+    // Two replicas may both pass the initial lookup. Only the exact users
+    // constraint represents the same outcome as an already reserved name.
+    let name_conflict = error
+        .downcast_ref::<tokio_postgres::Error>()
+        .and_then(tokio_postgres::Error::as_db_error)
+        .is_some_and(|db| {
+            db.code() == &tokio_postgres::error::SqlState::UNIQUE_VIOLATION
+                && db.table() == Some("users")
+                && db.constraint() == Some("users_username_key")
+        });
+    if name_conflict || error.to_string() == "username already taken" {
+        app_error(StatusCode::BAD_REQUEST, "username already taken")
     } else {
         failure::unavailable(error)
     }
@@ -142,6 +151,14 @@ mod tests {
         let outage = register_error(anyhow::anyhow!("PostgreSQL connection unavailable"));
         assert_eq!(outage.0, StatusCode::SERVICE_UNAVAILABLE);
         assert!(!outage.1.to_string().contains("PostgreSQL"));
+    }
+    #[test]
+    fn registration_never_classifies_unstructured_database_messages_as_name_conflicts() {
+        let response = register_error(anyhow::anyhow!(
+            "duplicate key value violates unique constraint users_username_key"
+        ));
+        assert_eq!(response.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response.1.to_string().contains("users_username_key"));
     }
     #[test]
     fn login_outage_is_not_bad_credentials() {

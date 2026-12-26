@@ -1,12 +1,19 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { wakaclockKeys } from '@/lib/wakaclock/query-keys';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import {
+  OrganizationActivity,
   WorkChart,
   WeekBars,
 } from '@/app/dashboard/(auth)/wakaclock/teams/components/team-activity.native';
 import type { TeamWorkItem, TeamWeeklyComparison } from '@/lib/wakaclock/team-types';
 
+const api = vi.hoisted(() => ({ list: vi.fn(), work: vi.fn() }));
+vi.mock('@/lib/wakaclock/endpoints-v2', () => ({ listOrganizationTeams: api.list }));
+vi.mock('@/lib/wakaclock/team-endpoints', () => ({ getTeamWorkItems: api.work }));
+vi.mock('@/lib/wakaclock/user-store', () => ({ useWakaclockUserStore: () => 'user' }));
 const pr: TeamWorkItem = {
   kind: 'pull_request',
   repository_id: 'a',
@@ -54,6 +61,28 @@ it('compares each pair on one scale and hides bars for a withheld baseline', () 
   };
   const { container, rerender } = render(<WeekBars change={change} />);
   expect(container.querySelector('i')).toHaveStyle({ width: '50%' });
+  rerender(<WeekBars change={{ ...change, baseline_value: '0', followup_value: '0' }} />);
+  expect(container).toBeEmptyDOMElement();
   rerender(<WeekBars change={{ ...change, baseline_value: null }} />);
   expect(container).toBeEmptyDOMElement();
+});
+
+it('hides stale work when the selected team leaves the permission list', async () => {
+  const client = new QueryClient();
+  api.list.mockResolvedValue([{ id: 'one', name: 'First' }]);
+  api.work.mockResolvedValue([pr, issue]);
+  render(
+    <QueryClientProvider client={client}>
+      <OrganizationActivity org="org" />
+    </QueryClientProvider>
+  );
+  await screen.findByRole('option', { name: 'First' });
+  fireEvent.change(screen.getByLabelText('Activity team'), { target: { value: 'one' } });
+  await screen.findByText('Merged');
+  expect(api.work).toHaveBeenCalledWith('org', 'one');
+  client.setQueryData(wakaclockKeys.organizationTeams('user', 'org'), []);
+  expect(await screen.findByText(/Activity unavailable/)).toBeVisible();
+  expect(screen.queryByText('Merged')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Activity team'), { target: { value: '' } });
+  expect(await screen.findByText('Merged')).toBeVisible();
 });

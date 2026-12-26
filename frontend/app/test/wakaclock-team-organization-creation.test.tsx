@@ -20,7 +20,10 @@ vi.mock('@/lib/wakaclock/client-v2', () => ({
   wakaclockV2Client: { post: api.post, defaults: { transformRequest: [] } },
   unwrapV2: (response: { data: { data: unknown } }) => response.data.data,
 }));
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   localStorage.clear();
   api.post.mockReset();
   setCurrentToken('synthetic-owner-session');
@@ -231,4 +234,23 @@ it('an old account response cannot clear a new account form or pending operation
   });
   expect(readPendingOrganizationCreation('owner')).toEqual(original);
   expect(screen.getByLabelText('Organization name')).toHaveValue('');
+});
+it('refuses an invalid draft, changed host, or mismatched session at dispatch', async () => {
+  expect(() => prepareOrganizationCreation('', 'test')).toThrow();
+  expect(() => prepareOrganizationCreation('owner', ' ')).toThrow();
+  expect(() => prepareOrganizationCreation('owner', 'ก'.repeat(60))).toThrow();
+  const { original } = prepareOrganizationCreation('owner', 'test');
+  await expect(
+    postOrganizationCreation(
+      { ...original, origin: 'https://example.invalid' },
+      'synthetic-owner-session'
+    )
+  ).rejects.toThrow(/server changed/);
+  expect(api.post).not.toHaveBeenCalled();
+  api.post.mockImplementation((_url, body, config) =>
+    config.transformRequest[0](body, new Headers())
+  );
+  await expect(postOrganizationCreation(original, 'synthetic-owner-session')).rejects.toThrow(
+    /dispatch is unconfirmed/
+  );
 });

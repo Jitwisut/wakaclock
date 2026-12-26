@@ -1,3 +1,4 @@
+import { WakaclockError } from '@/lib/wakaclock/client';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -6,12 +7,15 @@ import { formatDurationShort } from '@/lib/wakaclock/format';
 import type { WakaTimeImportJob } from '@/lib/wakaclock/measurement-types';
 
 const api = vi.hoisted(() => ({
+  getProjects: vi.fn(),
+  getStatusBar: vi.fn(),
   startWakaTimeImport: vi.fn(),
   getWakaTimeImport: vi.fn(),
   previewWakaTimeImportChunk: vi.fn(),
   uploadWakaTimeImportChunk: vi.fn(),
   completeWakaTimeImport: vi.fn(),
 }));
+vi.mock('@/lib/wakaclock/endpoints', () => api);
 vi.mock('@/lib/wakaclock/endpoints-v2', () => api);
 vi.mock('@/lib/wakaclock/user-store', () => ({
   useWakaclockUserStore: (select: (s: { userId: string }) => unknown) => select({ userId: 'demo' }),
@@ -142,4 +146,62 @@ it('waits for explicit consent and keeps incompatible calculation warnings visib
   expect(screen.getByText('Account time · UTC').parentElement?.querySelectorAll('i')).toHaveLength(
     0
   );
+});
+
+it.each([404, 503, null])(
+  'only restarts a saved import after a confirmed 404 (status %s)',
+  async (status) => {
+    localStorage.setItem('atoaxis:wakatime-import:demo:01', 'saved');
+    api.getWakaTimeImport.mockRejectedValue(
+      status === null ? 'offline' : new WakaclockError('read failed', status)
+    );
+    start();
+    if (status === 404) {
+      await screen.findByText('Import complete');
+      expect(api.startWakaTimeImport).toHaveBeenCalledTimes(1);
+    } else {
+      await screen.findByText(status === null ? /Import failed. Select/ : /read failed/);
+      expect(api.startWakaTimeImport).not.toHaveBeenCalled();
+      expect(api.uploadWakaTimeImportChunk).not.toHaveBeenCalled();
+    }
+  }
+);
+
+it.each([true, false])('never uploads received chunks again (completed %s)', async (completed) => {
+  localStorage.setItem('atoaxis:wakatime-import:demo:01', 'saved');
+  const result = {
+    ...complete,
+    possible_legacy_duplicates: 3,
+    net_change_seconds: -30,
+    after_total_seconds: 3570,
+    issue_counts: { missing_time: 2 },
+  };
+  api.getWakaTimeImport.mockResolvedValue(completed ? result : full);
+  api.completeWakaTimeImport.mockResolvedValue(result);
+  start();
+  await screen.findByText('Import complete');
+  expect(screen.getByText(/Review this import/)).toBeVisible();
+  expect(screen.getByText('missing time: 2')).toBeVisible();
+  expect(api.completeWakaTimeImport).toHaveBeenCalledTimes(completed ? 0 : 1);
+  expect(api.uploadWakaTimeImportChunk).not.toHaveBeenCalled();
+  expect(api.previewWakaTimeImportChunk).not.toHaveBeenCalled();
+});
+
+it('reports missing data separately from connectivity failures and recovers on retry', async () => {
+  api.getStatusBar
+    .mockRejectedValueOnce('offline')
+    .mockRejectedValueOnce(new Error('retry later'))
+    .mockResolvedValueOnce({ heartbeat_count: 0 })
+    .mockResolvedValue({ heartbeat_count: 4, last_heartbeat_at: 12345 });
+  api.getProjects
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValue({ data: [{ name: 'First' }, { name: 'Second' }] });
+  render(<ImportPage />);
+  for (const text of ['Connection check failed.', 'retry later', 'none yet', 'First, Second']) {
+    fireEvent.click(screen.getByRole('button', { name: /Check heartbeat and project/ }));
+    expect(await screen.findByText(text)).toBeVisible();
+  }
+  expect(screen.queryByText('none yet')).toBeNull();
 });

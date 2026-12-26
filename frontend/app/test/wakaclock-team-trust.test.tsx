@@ -23,7 +23,11 @@ const health = (status: string) => ({
   },
   restore: state('observed'),
 });
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   vi.clearAllMocks();
   sessionStorage.clear();
   mocks.user = 'alice';

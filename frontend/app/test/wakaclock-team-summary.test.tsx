@@ -1,3 +1,4 @@
+import { TeamSurface } from '@/app/dashboard/(auth)/wakaclock/teams/components/team-visuals';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -78,7 +79,11 @@ const data = {
     },
   ],
 };
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   mocks.user = 'owner';
   mocks.token = 'session-a';
   mocks.summary.mockReset().mockResolvedValue(data);
@@ -98,7 +103,9 @@ function mount() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = (org = 'org') => (
     <QueryClientProvider client={cache}>
-      <TeamSummaryPanel organizationId={org} organizationTimezone="Asia/Bangkok" />
+      <TeamSurface>
+        <TeamSummaryPanel organizationId={org} organizationTimezone="Asia/Bangkok" />
+      </TeamSurface>
     </QueryClientProvider>
   );
   return { ...render(view()), view, cache };
@@ -222,5 +229,24 @@ it('cancels pending CSV after a same-account action page loses its projection', 
   await screen.findByRole('alert');
   resolve('old private export');
   await waitFor(() => expect(mocks.export.mock.calls[0][2].aborted).toBe(true));
+  expect(mocks.download).not.toHaveBeenCalled();
+});
+
+it('hides the selected team report after export is refused', async () => {
+  mocks.summary.mockResolvedValue({
+    ...data,
+    measurement_health: [],
+    actions: [],
+    action_snapshot_at: null,
+    cells: [{ ...data.cells[0], pricing_versions: ['2026-10'] }],
+  });
+  mocks.export.mockRejectedValue(new Error('scope changed'));
+  mount();
+  await screen.findByRole('option', { name: 'Team A' });
+  fireEvent.change(screen.getByLabelText('Summary team'), { target: { value: 'team' } });
+  expect(await screen.findByText(/No matching actions/)).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: /Export full/ }));
+  expect(await screen.findByText(/Export unavailable/)).toBeVisible();
+  expect(screen.queryByText(/18446744073709551615/)).toBeNull();
   expect(mocks.download).not.toHaveBeenCalled();
 });

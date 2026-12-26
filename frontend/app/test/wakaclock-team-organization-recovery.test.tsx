@@ -26,7 +26,11 @@ function offer(org = 'org'): OrganizationBirthRecovery {
     starts_trial: false,
   };
 }
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   api.inspect.mockReset().mockResolvedValue(offer());
   api.confirm.mockReset();
 });

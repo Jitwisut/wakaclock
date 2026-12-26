@@ -112,6 +112,9 @@ it('requires confirmation bound to the shown operation and revision', async () =
   const recover = await screen.findByText('Check existing customer');
   expect(recover).toBeDisabled();
   fireEvent.click(screen.getByLabelText('Confirm existing customer recovery'));
+  fireEvent.click(screen.getByLabelText('Confirm existing customer recovery'));
+  expect(screen.getByLabelText('Confirm existing customer recovery')).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText('Confirm existing customer recovery'));
   mocks.get.mockResolvedValue({
     ...pending,
     revision: 3,
@@ -285,4 +288,17 @@ it('does not let an older successful Owner reload clear a newer nested denial', 
   expect(screen.queryByText('View package price')).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('Reload billing status'));
   await screen.findByText(/Customer creation verified/);
+});
+it('shows a saved pending request and timestamp without repeating the setup', async () => {
+  mocks.get.mockResolvedValue({
+    ...pending,
+    disposition: 'pending',
+    lookup_only: false,
+    observed_at: '2026-10-15T00:00:00Z',
+  });
+  mount();
+  fireEvent.click(screen.getByText('Billing setup (Owner)'));
+  expect(await screen.findByText(/Customer request saved/)).toBeVisible();
+  expect(screen.getByText(/Last observation: 2026-10-15/)).toBeVisible();
+  expect(mocks.prepare).not.toHaveBeenCalled();
 });

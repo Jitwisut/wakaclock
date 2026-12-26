@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import {
+  BillingHeading,
   TeamMix,
   TeamSurface,
   TrialSeats,
@@ -47,4 +48,21 @@ it('leaves Classic panels without extra charts', () => {
   preset.mockReturnValueOnce('classic');
   render(metrics([0, 1]));
   expect(screen.queryByRole('figure')).toBeNull();
+});
+it('labels the two billing contexts and collects unexpected categories under Other', () => {
+  render(
+    <TeamSurface>
+      <BillingHeading trial />
+      <BillingHeading />
+      <TeamMix
+        title="Counts"
+        items={['unknown']}
+        group={(item) => item}
+        labels={{ known: 'Known' }}
+      />
+    </TeamSurface>
+  );
+  expect(screen.getByText('Trial & seats')).toBeVisible();
+  expect(screen.getByText('Billing account')).toBeVisible();
+  expect(screen.getByText('Other').nextElementSibling).toHaveTextContent('1');
 });
