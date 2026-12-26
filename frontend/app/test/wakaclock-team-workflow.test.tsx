@@ -51,7 +51,11 @@ const result = {
   calculation_version: 'v1',
   pricing_changed: null,
 };
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   mocks.user = 'owner';
   mocks.comparison.mockReset().mockResolvedValue(result);
   mocks.connection.mockReset().mockResolvedValue({
@@ -152,4 +156,38 @@ it('hides cached Copilot comparisons immediately when provider configuration is 
   mocks.user = 'reconfigured';
   ui.rerender(ui.view());
   await waitFor(() => expect(screen.queryByText('observed_cost · micro_usd')).toBeNull());
+});
+
+it('makes missing values and a pricing change visible for team comparisons', async () => {
+  mocks.comparison.mockResolvedValue({
+    ...result,
+    pricing_changed: true,
+    changes: [
+      {
+        ...result.changes[0],
+        baseline_value: null,
+        followup_value: null,
+        difference: null,
+        reason: 'withheld',
+      },
+      { ...result.changes[0], metric: 'time', percent_change: 12.56 },
+    ],
+  });
+  mount();
+  await screen.findByRole('option', { name: 'Team A' });
+  fireEvent.change(screen.getByLabelText('Comparison team'), { target: { value: 'team' } });
+  expect(await screen.findByText(/catalog changed/)).toBeVisible();
+  expect(screen.getByText('12.6%')).toBeVisible();
+  expect(screen.getAllByText(/withheld/).length).toBeGreaterThan(0);
+});
+it('reports connected accounts and both consent choices for a non-manager', async () => {
+  mocks.consent.mockResolvedValue({ share_aggregate: true, share_individual: true });
+  mocks.connection.mockResolvedValue({
+    identity: { login: 'demo' },
+    can_manage: false,
+    health: { status: 'observed' },
+  });
+  mount(true);
+  expect((await screen.findAllByText(/opt-in active/)).length).toBeGreaterThan(0);
+  expect(screen.getByText(/connected/i)).toBeVisible();
 });

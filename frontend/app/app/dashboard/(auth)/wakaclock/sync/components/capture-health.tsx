@@ -31,6 +31,12 @@ export function CaptureHealth({ device }: { device: Device }) {
     <section aria-label="Capture health" className="my-3 space-y-2 rounded-lg border p-3 text-sm">
       <h4 className="font-medium">Capture health</h4>
       {stale && <p role="status">Last known values only. Current status unavailable.</p>}
+      {stale && capture?.status !== 'paused_by_user' && capture?.enabled !== false && (
+        <p>
+          For editor-only capture, open VS Code to check for unread files. An empty queue only
+          covers activity already scanned.
+        </p>
+      )}
       <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {(
           [

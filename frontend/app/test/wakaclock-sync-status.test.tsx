@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import WakaclockSyncPage from '@/app/dashboard/(auth)/wakaclock/sync/page';
@@ -15,7 +15,10 @@ vi.mock('@/lib/wakaclock/user-store', () => ({
 vi.mock('@/components/wakaclock/require-user', () => ({
   RequireUser: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('@/lib/wakaclock/endpoints-v2', () => ({ getDeliveryStatus: vi.fn() }));
+vi.mock('@/lib/wakaclock/endpoints-v2', () => ({
+  getDeliveryStatus: vi.fn(),
+  getAiDataHealth: async () => ({ now: 1, reports: [], coverage: [], pricing: null }),
+}));
 
 const fresh = () => new Date().toISOString();
 function device(
@@ -98,7 +101,8 @@ it('summarises each device in plain language with the readout behind a toggle', 
   renderWithClient(<WakaclockSyncPage />);
   expect(await screen.findByRole('heading', { name: 'Sync status' })).toBeInTheDocument();
   expect(await screen.findByText("Can't reach the server")).toBeInTheDocument();
-  expect(screen.getByText('Unknown')).toBeInTheDocument();
+  const waiting = screen.getByText('Waiting on device');
+  expect(within(waiting.parentElement!.parentElement!).getByText('Unknown')).toBeInTheDocument();
   expect(screen.getByText('0 could not be sent')).toBeInTheDocument();
   expect(screen.getByText(/2128 waiting/)).toBeInTheDocument();
   expect(screen.getByText(/Queue size unknown/)).toBeInTheDocument();

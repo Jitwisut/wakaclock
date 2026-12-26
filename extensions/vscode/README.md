@@ -16,7 +16,7 @@ plugin can report to the same dashboard.
 
 - **Your time, per project.** Coding time broken down by project, language, branch and
   editor, with today's total in the status bar.
-- **AI lines kept apart from yours.** Opt-in, per-tool hooks for Claude Code, Codex CLI
+- **AI lines kept apart from yours.** Codex session logs and opt-in hooks for Claude Code
   and Gemini CLI (Kilo Code and Kimi Code CLI in Beta). An edit that cannot be tied to a
   tool is labelled *Unattributed* instead of being guessed.
 - **Keep your WakaTime setup.** Any editor with a WakaTime plugin can point its
@@ -130,11 +130,16 @@ never prompts, code or AI responses.
 Logs do not show everything. File changes made by a shell command have no line counts
 without a hook, and Gemini CLI logs give file edits but no tool run times.
 
-Reading starts when VS Code opens, after coding activity, and when you return to the
-window (at most once every two minutes). It runs as a short-lived process, so nothing
-stays in the background. Activity from while VS Code was closed is picked up the next
-time you open it; anything older than 24 hours by then has to be recovered with
-`wakaclock capture run --date`.
+After account verification, VS Code reads activity on startup, on changes to local
+agent logs, after coding activity and on return to the window. Codex uses session
+logs without an AtoAxis hook. Shell edits without line evidence stay unattributed.
+
+With the matching CLI and `~/.wakaclock/editor-only` marker, automatic recovery
+runs in short passes initiated by VS Code. Disable the separate recovery schedule
+and Codex AtoAxis plugin when switching. Queued items persist while VS Code is
+closed. Reopening resumes pending work, including retries subject to server backoff.
+New sessions last active over 24 hours ago may require manual review and recovery
+with `wakaclock capture run --date`. Keep the original logs until verified.
 
 Use `AtoAxis: Manage AI Log Sources` to turn a tool off. AtoAxis then stops reading its
 logs, for time, line counts and token usage, and does not read that period later. Line
@@ -144,10 +149,9 @@ been read yet when you turned it off stay uncounted.
 ### Optional hooks
 
 Hooks add before/after line evidence for file edits, and record activity while VS Code is
-closed. They are available for Claude Code, Codex, Gemini CLI, Kilo Code and Kimi Code CLI
+closed. They are available for Claude Code, Gemini CLI, Kilo Code and Kimi Code CLI
 on macOS and Linux, and need `bash` and `jq`. AtoAxis installs a hook only after you choose
-it, and turning off a log source does not remove a hook. Codex asks you to review new
-hooks yourself: open Codex, run `/hooks` and trust the AtoAxis hooks. Use
+it, and turning off a log source does not remove a hook. Use
 `wakaclock broker status --json` or `AtoAxis: Show AI Broker Status` to inspect
 pending/retry/dead-letter work.
 
@@ -221,7 +225,7 @@ advertisers, or used to train models. See the
 - Sends file activity only — no `app`, `domain` or `url` heartbeats
 - Tracks local files only: notebooks, untitled buffers and virtual or remote file
   systems (`vscode-vfs`, Git views) are not recorded
-- AI hooks currently cover Claude Code, Codex CLI, Gemini CLI, Kilo Code and Kimi Code
+- AI hooks currently cover Claude Code, Gemini CLI, Kilo Code and Kimi Code
   CLI; Cursor/Copilot need provider-specific adapters
 - Native binaries are bundled per platform-specific VSIX; unsupported platforms are
   rejected with a clear CLI-unavailable status rather than executing an unverified file

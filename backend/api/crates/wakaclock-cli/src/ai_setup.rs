@@ -177,6 +177,20 @@ pub(crate) fn run(
 
     let mut agents = Vec::with_capacity(selected.len());
     for id in selected {
+        if id == "codex"
+            && (crate::on_demand::editor_only() || crate::on_demand::editor_invocation())
+        {
+            agents.push(SetupAgentReport {
+                id,
+                status: "opted_out".into(),
+                outcome_code: "skipped_opted_out".into(),
+                executable: None,
+                verification_status: "transcript_only".into(),
+                suggested_action: None,
+                detail: Some("VS Code reads Codex transcripts directly.".into()),
+            });
+            continue;
+        }
         let manifest = registry
             .get(&id)
             .ok_or_else(|| format!("no adapter registered for '{id}'"))?;

@@ -558,27 +558,42 @@ impl ApiClient {
     /// Check only receipt identities accepted by this destination and credential.
     pub async fn reconcile_receipts(&self, queue: &Queue) -> AppResult<()> {
         let scope = self.queue_scope();
-        let batch = queue.due_readbacks(&scope)?;
-        if batch.is_empty() || crate::runtime::paused("delivery") {
-            return Ok(());
+        // Match burst delivery without unbounded work or a retry storm.
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            if started.elapsed() >= std::time::Duration::from_secs(3) {
+                break;
+            }
+            let batch = queue.due_readbacks(&scope)?;
+            if batch.is_empty() || crate::runtime::paused("delivery") {
+                return Ok(());
+            }
+            let valid: Vec<_> = batch
+                .iter()
+                .filter(|(id, _)| {
+                    !id.is_empty()
+                        && id.len() <= 256
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+                })
+                .cloned()
+                .collect();
+            let body = if valid.is_empty() {
+                Value::Null
+            } else {
+                let remaining = Duration::from_secs(3).saturating_sub(started.elapsed());
+                match tokio::time::timeout(remaining, self.heartbeat_readback(&valid)).await {
+                    Ok(result) => result.unwrap_or(Value::Null),
+                    Err(_) => break, // Leave unverified receipts due for the next tick.
+                }
+            };
+            queue.record_readbacks(&scope, &batch, &body)?;
+            if batch.len() < 100 || body.is_null() {
+                break;
+            }
         }
-        let valid: Vec<_> = batch
-            .iter()
-            .filter(|(id, _)| {
-                !id.is_empty()
-                    && id.len() <= 256
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-            })
-            .cloned()
-            .collect();
-        let body = if valid.is_empty() {
-            Value::Null
-        } else {
-            self.heartbeat_readback(&valid).await.unwrap_or(Value::Null)
-        };
-        queue.record_readbacks(&scope, &batch, &body)
+        Ok(())
     }
 
     /// Bounded authenticated read-only lookup. Never drains or synthesizes data.

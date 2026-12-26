@@ -44,7 +44,7 @@ function setup(state: Record<string, unknown> = {}) {
   const clock = { now: 1_000_000 };
   const stored: { key?: string } = { key: "wcl_test" };
   const cliService = {
-    syncAiActivity: vi.fn().mockResolvedValue({ stdout: "", stderr: "" }),
+    syncAiActivity: vi.fn().mockResolvedValue({ stdout: '{"retry":false}', stderr: "" }),
     listAiSources: vi.fn().mockResolvedValue([
       source("claude-code", 2),
       source("codex", 1, false),
@@ -210,4 +210,58 @@ describe("focus sync", () => {
 
     expect(debug).toHaveBeenCalledWith("on-demand AI sync on window focus was deferred", { error: "busy" });
   });
+});
+
+describe("extension-owned capture", () => {
+  it("handles bursts, a write during capture, and disposal without an idle poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const {activation, cliService} = setup();
+      let finish!: () => void;
+      cliService.syncAiActivity.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({stdout:'{"retry":false}'});
+      }));
+      activation.keyVerified("wcl_test");
+      for (let i = 0; i < 10; i++) activation.activityChanged();
+      await vi.advanceTimersByTimeAsync(3001);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(1);
+      finish();
+      await vi.advanceTimersByTimeAsync(3001);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(600_000);
+      activation.activityChanged();
+      activation.dispose();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+  it("retries pending work without a new edit, then stops on identity change", async () => {
+    vi.useFakeTimers();
+    try {
+      const {activation, cliService} = setup();
+      cliService.syncAiActivity.mockResolvedValue({stdout:'{"retry":true}'});
+      activation.keyVerified("wcl_test");
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+      activation.invalidate();
+      activation.activityChanged();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+it("rechecks an incomplete CLI response and stops after an explicit disabled result", async () => {
+  vi.useFakeTimers();
+  try {
+    const { activation, cliService } = setup();
+    cliService.syncAiActivity.mockResolvedValueOnce({ stdout: "{}" })
+      .mockResolvedValueOnce({ stdout: '{"status":"disabled"}' });
+    activation.keyVerified("wcl_test");
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    activation.dispose();
+  } finally { vi.useRealTimers(); }
 });

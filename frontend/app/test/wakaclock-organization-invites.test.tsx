@@ -56,7 +56,10 @@ function wrap(
   return { client, ...render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>) };
 }
 
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   store.userId = 'admin';
   Object.values(api).forEach((fn) => fn.mockReset());
 });

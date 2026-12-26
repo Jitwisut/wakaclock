@@ -141,3 +141,18 @@ it('hides organization numbers and drops export when an owner loses organization
   );
   expect(create).not.toHaveBeenCalled();
 });
+it('preserves feature names for selected teams and reports export failure', async () => {
+  state.csv.mockRejectedValue(new Error('denied'));
+  state.report.mockResolvedValue({ ...result, cells: [{ ...result.cells[0], feature: 'chat' }] });
+  mount();
+  await screen.findByRole('option', { name: 'Team A' });
+  fireEvent.change(screen.getByLabelText('Copilot report team'), { target: { value: 'team' } });
+  expect(await screen.findByText('chat')).toBeVisible();
+  fireEvent.click(screen.getByText('Export Copilot weekly CSV'));
+  expect(await screen.findByText(/Export unavailable/)).toBeVisible();
+});
+it('reports failures when team permissions cannot be verified', async () => {
+  state.teams.mockRejectedValue(new Error('denied'));
+  mount();
+  expect(await screen.findByText(/Could not load team permissions/)).toBeVisible();
+});

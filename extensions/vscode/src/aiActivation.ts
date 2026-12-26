@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type * as vscode from "vscode";
 import { startAiLogNotice } from "./aiLogNotice";
 import { maybeOfferAiSetup } from "./aiSetupPrompt";
@@ -40,15 +41,70 @@ export function createAiActivation(options: AiActivationOptions) {
   let verifiedKey: string | undefined;
   let noticeShownNow = false;
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let dirty = false;
+  let disposed = false;
+  let retryDelay = 15_000;
+  const schedule = () => {
+    if (disposed || !verifiedKey || timer) return;
+    // Do not reset the deadline on every append. A continuously growing rollout
+    // must still be read, with a trailing pass for bytes written during a scan.
+    timer = setTimeout(() => {
+      timer = undefined;
+      sync("after transcript change");
+    }, 3000);
+  };
   const sync = (when: string) => {
-    void cliService.syncAiActivity().catch((error) =>
-      logger.debug(`on-demand AI sync ${when} was deferred`, {
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    if (disposed || !verifiedKey) return;
+    if (running) { dirty = true; return; }
+    const key = verifiedKey;
+    running = true;
+    clearTimeout(retry);
+    let again = false;
+    const pass = async () => {
+      try {
+        const result = await cliService.syncAiActivity(undefined, key);
+        const report = JSON.parse(result.stdout || "{}");
+        // A missing or truncated CLI result cannot confirm a completed pass.
+        if (report.status !== "disabled" && typeof report.retry !== "boolean") {
+          throw new Error("Missing editor capture result");
+        }
+        again = report.retry === true;
+      } catch (error) {
+        again = true;
+        logger.debug(`on-demand AI sync ${when} was deferred`, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      running = false;
+      if (disposed) return;
+      if (dirty) { dirty = false; schedule(); }
+      if (again && key === verifiedKey) {
+        retry = setTimeout(() => sync("for outstanding work"), retryDelay);
+        retryDelay = Math.min(300_000, retryDelay * 2);
+      } else retryDelay = 15_000;
+    };
+    void pass();
   };
 
   return {
+    invalidate() {
+      verifiedKey = undefined;
+      dirty = false;
+      clearTimeout(timer);
+      timer = undefined;
+      clearTimeout(retry);
+      retryDelay = 15_000;
+    },
+    activityChanged: schedule,
+    dispose() {
+      disposed = true;
+      verifiedKey = undefined;
+      clearTimeout(timer);
+      clearTimeout(retry);
+    },
     /** Never waits for the user: neither notification may hold up sync or activation. */
     keyVerified(key: string): void {
       verifiedKey = key;
@@ -81,3 +137,24 @@ export function createAiActivation(options: AiActivationOptions) {
 }
 
 export type AiActivation = ReturnType<typeof createAiActivation>;
+
+export function watchAiActivity(
+  vscode: typeof import("vscode"),
+  home: string,
+  subscriptions: vscode.Disposable[],
+  onChange: () => void,
+): void {
+  // VS Code owns these subscriptions, including for files outside the workspace.
+  // Only notifications cross into JS. Parsing, offsets and dedup stay in the CLI.
+  for (const [root, glob] of [
+    [".codex/sessions", "**/rollout-*.jsonl"],
+    [".claude/projects", "**/*.jsonl"],
+    [".gemini", "*/brain/*/.system_generated/logs/transcript.jsonl"],
+    [".wakaclock", "native-producer-spool/*/*.json"],
+  ]) {
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(path.join(home, root), glob), false, false, true);
+    subscriptions.push(watcher, watcher.onDidCreate(onChange),
+      watcher.onDidChange(onChange));
+  }
+}

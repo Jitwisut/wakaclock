@@ -128,6 +128,30 @@ pub struct UsageQueueStatus {
     pub conflicts: usize,
 }
 
+/// Local host telemetry only. Never export log text, thread IDs or tool inputs.
+/// Missing diagnostics (including an unknown host schema) are not evidence
+/// of either success or failure. Bound the scan to recent hook timing records.
+pub fn recent_codex_hook_failures(path: &std::path::Path, now: i64) -> Option<u64> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(25)).ok()?;
+    db.query_row(
+        r#"SELECT sum(failed) FROM (
+            SELECT instr(feedback_log_body,'status=Failed failed=true')>0 AS failed
+            FROM logs INDEXED BY idx_logs_ts
+            WHERE ts BETWEEN ?1 AND ?2 AND target='codex_hook_timing'
+              AND instr(feedback_log_body,'source="plugin" plugin="atoaxis-heartbeat"')>0
+            ORDER BY ts DESC, id DESC LIMIT 32)"#,
+        [now - 300, now],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
 impl AiAttributionState {
     /// Opens `~/.wakaclock/ai-attribution.sqlite3`, creating it and its parent
     /// directory if needed.

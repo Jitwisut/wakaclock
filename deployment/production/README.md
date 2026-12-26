@@ -2,12 +2,67 @@
 
 ไฟล์ในโฟลเดอร์นี้กำหนดให้ production ใช้ Kafka และ RabbitMQ เสมอ โดย **ไม่เปลี่ยนค่า default ในโค้ด**
 (`direct` / `sync` / `disabled`) ซึ่ง dev, test และ CI ยังใช้อยู่ ค่าที่ทำให้ broker เปิดตลอดอยู่ใน `.env`
-ของ production และทุก deploy อ่านไฟล์เดียวกัน จึงไม่มีขั้นตอนที่ต้องเปิดด้วยมือ
+ของ production และทุก deploy อ่านไฟล์เดียวกัน โดยให้ผู้ดูแลอนุมัติการเปลี่ยนโหมดแต่ละครั้ง
 
 | ไฟล์ | หน้าที่ |
 | --- | --- |
 | `compose.yaml` | API และ worker ทุกตัวจาก image เดียว (`backend/api/Dockerfile`, build `--features kafka`) |
 | `.env.example` | รายชื่อตัวแปรและค่าโหมด broker ปลายทาง; copy เป็น `.env` (git-ignored) แล้วใส่ค่าจาก secret store |
+| `preflight.py` | ตรวจค่าและ Compose โดยปริยาย เปิดบริการเฉพาะเมื่อระบุ `--up` |
+
+## ตรวจความพร้อมก่อน deploy ทุกครั้ง
+
+รันจาก `deployment/production` ด้วย Python 3 และ Docker Compose บนเครื่อง deploy
+ใช้บัญชีเจ้าของไฟล์และ shell เดียวกันตลอดขั้นตอน
+
+1. ให้ระบบจัดเก็บความลับสร้างไฟล์ `.env` แบบปกติที่มีสิทธิ์ `0600` หรือ `0400`
+   เก็บค่าเป็น `NAME=value` หนึ่งบรรทัดต่อชื่อ ตัวตรวจรับค่าตรงตัวที่ไม่มีช่องว่าง
+   เครื่องหมายคำพูด `$` `#` แบ็กสแลช หรือวงเล็บมุม ถ้าค่าเดิมมีอักขระเหล่านี้ ให้หยุดตรวจรูปแบบก่อน
+   ห้ามตัดอักขระหรือเปลี่ยนคีย์เดิมเพื่อให้ผ่าน
+2. ใส่ `ATOAXIS_WORKER_JWT_SECRET` แยกจาก `JWT_SECRET` ของ API ใช้ค่าสุ่มอิสระอย่างน้อย
+   32 ไบต์ต่อคีย์ เช่น สุ่ม 32 ไบต์แล้วเก็บเป็น hex ตัวตรวจยืนยันได้เฉพาะรูปแบบและการใช้ค่าซ้ำ
+   `ATOAXIS_KMS_KEY_ID` ต้องเป็นคีย์ 32 ไบต์ในรูป Base64 มาตรฐานพร้อม padding
+   เก็บคีย์เดิมของระบบที่มีข้อมูลอยู่แล้วเพื่อให้เปิดข้อมูลที่เข้ารหัสไว้ได้
+3. ตรวจว่า HTTPS origins ใน `CORS_ORIGINS` เป็นโดเมนที่ควบคุมจริงและมี `ATOAXIS_APP_URL` อยู่ด้วย
+   ตัวเลือกเพิ่มเติมที่รองรับคือ `ATOAXIS_IMAGE`, `ATOAXIS_OBJECT_STORE_S3_SESSION_TOKEN`,
+   `INTERNAL_API_SECRET` และ `TRUSTED_PROXY_IPS` ให้ระบุเฉพาะ IP ของ proxy ที่ยืนยันแล้วและล้าง
+   forwarding headers จากภายนอก เว้นตัวแปรสิทธิ์ภายในออกเมื่อไม่ใช้
+   กรณีต้องใช้ตัวแปรเพิ่มเติมให้ตรวจสิทธิ์และ dependency ก่อนขยายรายการที่อนุญาต
+4. อย่า export ค่าชื่อเดียวกันทับไฟล์ใน shell และอย่าพิมพ์ผล `docker compose config` ลง log
+   เพราะมีค่าลับที่แทนค่าแล้ว รันคำสั่งต่อไปนี้ก่อนใช้คำสั่ง deploy ตามขั้น rollout ที่อนุมัติ
+
+```bash
+python3 -B -m unittest test_preflight
+python3 -B preflight.py
+```
+
+หากไม่ผ่านให้หยุด ห้ามกำหนด `PREFLIGHT_*` เองหรือใช้ `docker compose up` โดยตรง
+ล้างตัวแปร `COMPOSE_*` ใน shell ก่อนตรวจ ตัวตรวจจะอ่านผล Compose ซ้ำผ่าน stdin
+และเทียบทั้งชุดก่อนใช้ ห้ามบันทึกผลที่มี secret ลง log
+การตรวจนี้ไม่เชื่อมต่อฐานข้อมูลและไม่ยืนยัน TLS, ACL หรือสถานะคิวที่ปลายทาง
+
+สร้าง image จากราก repository ด้วย Docker BuildKit เพื่อให้ได้ JSON ประกอบ API ครบ 3 ไฟล์
+และใช้รายการไฟล์ที่อนุญาตใน `backend/api/Dockerfile.dockerignore`
+
+```bash
+docker build -f backend/api/Dockerfile -t atoaxis-backend:local .
+```
+
+สำหรับการใช้งานจริงให้ระบุ `ATOAXIS_IMAGE` เป็นรุ่นที่ทดสอบบน staging แล้ว
+เตรียม image ไว้ในเครื่องและเก็บรุ่นก่อนพร้อม digest สำหรับย้อนกลับ
+Dockerfile จำกัด Cargo ทีละงาน แบ่ง codegen เป็น 16 ส่วน และปิด LTO เฉพาะขั้น build image
+เนื่องจาก full LTO ใช้หน่วยความจำเกินขนาด builder 8 GiB
+ยังใช้ release และ lockfile เดิม ให้เทียบ latency และ throughput บน staging ก่อน rollout
+
+ทุก container ใน Compose ใช้ UID/GID 65532 โดยตัด capabilities และห้ามเพิ่มสิทธิ์
+ก่อน rollout ตรวจว่า UID นี้อ่านไฟล์ที่จำเป็นได้ และ API เข้าถึงได้ผ่าน proxy เท่านั้น
+ตัว API รับค่าในไฟล์ ส่วน worker รับเฉพาะรายการที่ระบุใน `x-worker-env` และพอร์ตตรวจสถานะ
+worker ไม่รับคีย์ลงนามของ API คีย์เปิดข้อมูล หรือสิทธิ์เรียก API ภายใน
+ทุกตัวใช้ `create_app_state` จึงยังต้องใช้ค่าฐานข้อมูล broker และ S3 ร่วมกันเมื่อเปิด job modes
+การแยกสิทธิ์บัญชีของแต่ละบริการต้องตรวจที่ผู้ให้บริการด้วย
+
+หากมีปัญหาให้หยุด rollout แล้วคืน Compose และ image รุ่นก่อนพร้อมค่าจาก secret store ชุดเดิม
+เก็บข้อมูลในฐานและคิวไว้ทั้งหมด การย้อน Compose จะคืนรูปแบบสิทธิ์และการส่งค่าลับเดิมด้วย
 
 API ปฏิเสธการ boot เมื่อโหมด broker ขาด dependency (`backend/api/src/config/brokers.rs`) เช่น
 `kafka` ที่ไม่มี `ATOAXIS_EVENT_BUS_URL`, cohort หรือ PostgreSQL และ `job` ที่ไม่มี `ATOAXIS_JOB_QUEUE_URL`
@@ -17,18 +72,19 @@ deploy ที่ตั้งค่าไม่ครบจึงล้มทั�
 
 | Service | Binary | หน้าที่ | Health (`/live`, `/ready`) |
 | --- | --- | --- | --- |
-| `api` | `wakaclock-server` | HTTP API; ส่ง heartbeat/AI usage เข้า Kafka และสร้าง job ผ่าน outbox | `:8080/health` |
-| `heartbeat-enrichment` | `heartbeat-enrichment` | Kafka → ClickHouse สำหรับ heartbeat | `:8082` (`KAFKA_CONSUMER_HEALTH_PORT`) |
-| `ai-usage-ingest` | `ai-usage-ingest` | Kafka → ClickHouse สำหรับ AI usage | `:8084` (`AI_USAGE_CONSUMER_HEALTH_PORT`) |
+| `api` | `wakaclock-server` | HTTP API ส่ง heartbeat/AI usage เข้า Kafka และสร้าง job ผ่าน outbox | `:8080/health` |
+| `heartbeat-enrichment` | `heartbeat-enrichment` | โหมด kafka สำหรับ heartbeat | `:8082` (`KAFKA_CONSUMER_HEALTH_PORT`) |
+| `ai-usage-ingest` | `ai-usage-ingest` | โหมด kafka สำหรับ AI usage | `:8084` (`AI_USAGE_CONSUMER_HEALTH_PORT`) |
 | `job-worker` | `job-worker` | outbox relay และ reprocess jobs บน RabbitMQ | `:8081` (`ATOAXIS_JOB_WORKER_HEALTH_PORT`) |
 | `ai-session-worker` | `ai-session-worker` | `ai.session.reconcile` jobs | `:8085` (`AI_SESSION_WORKER_HEALTH_PORT`) |
 | `projection-worker` | `projection-worker` | projection rebuild jobs | `:8086` (`PROJECTION_WORKER_HEALTH_PORT`) |
 | `export-worker` | `export-worker` | `export.generate` → S3 | `:8082` (`EXPORT_WORKER_HEALTH_PORT`) |
 | `account-deletion` | `account-deletion` | ลบบัญชีผ่าน job + S3 proof | `:8087` (`ACCOUNT_DELETION_WORKER_HEALTH_PORT`) |
-| `heartbeat-verifier`, `ai-usage-verifier` | ชื่อเดียวกัน | shadow verifier ช่วง rollout เท่านั้น (`--profile verify`) | — |
+| `heartbeat-enrichment` | `heartbeat-verifier` | โหมด verify สำหรับ heartbeat | `:8082` |
+| `ai-usage-ingest` | `ai-usage-verifier` | โหมด verify สำหรับ AI usage | `:8086` |
 
-Process เหล่านี้รันบน cloud ของเรา ไม่ใช่เครื่องผู้ใช้ เครื่องผู้ใช้ยังเป็น on-demand: extension/hook → SQLite queue
-ในเครื่อง → `https://api.atoaxis.com`
+สอง stream เลือกโหมดแยกกันได้ แต่ละ stream ใช้ชื่อ service เดิมและเลือกเพียงหนึ่ง binary
+รวมทั้งหมด 8 services พอร์ตที่ซ้ำกันอยู่คนละ container เปิดให้ host เฉพาะ API ที่ 127.0.0.1
 
 ## สิ่งที่ต้องมีก่อน deploy
 
@@ -42,21 +98,31 @@ Process เหล่านี้รันบน cloud ของเรา ไม�
 การสลับ transport ของ heartbeat อยู่ใน protected scope ของ `.context/heartbeat-safety.md` ทุกขั้นที่เปลี่ยนโหมด
 ingest ต้องได้รับอนุมัติจากเจ้าของก่อน และต้องเทียบผลรวมเวลา/จำนวน heartbeat ก่อนไปขั้นถัดไป
 
-0. **Ingest state:** รัน `ingest-state-backfill` (dry-run ก่อน แล้ว `--apply`) เพื่อคัดลอก access/project-rule state
-   ไป PostgreSQL และตั้ง `ATOAXIS_INGEST_STATE_SOURCE=postgres` binary นี้ **ยังไม่ได้ copy ลง runtime image**
-   ใน `backend/api/Dockerfile` ต้องเพิ่มก่อน หรือรันจาก builder stage
-1. **Verify:** `ATOAXIS_INGEST_MODE=verify`, `ATOAXIS_AI_USAGE_INGEST_MODE=verify` แล้วเปิด
-   `docker compose --profile verify up -d` ให้ verifier เทียบ path ตรงกับ Kafka
-2. **Cohort:** `ATOAXIS_INGEST_MODE=kafka` กับ `ATOAXIS_INGEST_KAFKA_COHORT=percent:10` (และ AI usage แยกกัน)
-   แล้วขยาย percent ตามผลเฝ้าดู
-3. **ปลายทาง:** cohort `all` ตาม `.env.example` แล้วหยุด verifier (`docker compose --profile verify stop`)
-
-RabbitMQ job modes (`job`) เปิดได้ตั้งแต่ deploy แรก เพราะ worker ใช้ PostgreSQL outbox เป็น source of truth
+0. สำรองข้อมูลและตรวจการกู้คืน ตรวจ access และ project rules ใน PostgreSQL เทียบกับ ClickHouse
+   ใน image มี `ingest-state-backfill` แล้ว แม้รันโดยไม่มี `--apply` ก็เรียก migration บน PostgreSQL
+   จึงต้องขออนุมัติแยกก่อนใช้กับฐานจริง ตัวตรวจไม่สั่ง backfill
+1. ตรวจ container ใน project `atoaxis-production` และระบบอื่นที่ใช้ broker เดียวกัน
+   หากมี service จาก profile เดิม เช่น `heartbeat-verifier` หรือ `ai-usage-verifier`
+   ให้ตรวจงานค้างและขออนุมัติก่อนหยุดและนำเฉพาะ container เก่าออก ตัวตรวจจะบล็อก
+   เมื่อพบ service นอกชุดใน project นี้ รวมถึง container ที่หยุดแล้ว
+2. เริ่มด้วย `ATOAXIS_INGEST_MODE=verify` และ `ATOAXIS_AI_USAGE_INGEST_MODE=verify`
+   ตรวจผลเส้นทางเดิมเทียบกับ Kafka ค่า `kafka` และ `all` ในตัวอย่างเป็นเป้าหมายปลายทาง
+3. เมื่อผ่านจึงเปลี่ยนทีละ stream เป็น `kafka` และใช้ cohort เช่น `percent:10`
+   ผ่าน `ATOAXIS_INGEST_KAFKA_COHORT` หรือ `ATOAXIS_AI_USAGE_KAFKA_COHORT`
+   ตรวจ ID ที่หายหรือซ้ำ ยอดเวลา token และ consumer lag ก่อนขยายถึง `all`
+4. ทุกขั้นต้องมีช่วงเปลี่ยนระบบที่ควบคุมได้ หยุดรับงานใหม่ชั่วคราวโดยรักษาคิวต้นทาง
+   รอให้ consumer เดิมส่งงานครบและบันทึก offset ก่อนเปลี่ยนบทบาท
+   เมื่อได้รับอนุมัติเปิดระบบแล้วเท่านั้น ใช้ `python3 -B preflight.py --up` จากโฟลเดอร์นี้
+   คำสั่งตรวจซ้ำและใช้ Compose ชุดที่ผ่านตรวจพร้อม `--wait --no-build`
+   ตรวจ readiness และการรับส่งจริงก่อนเปิด traffic
 
 ## Rollback
 
-ตั้งโหมดกลับเป็น `direct` / `sync` / `disabled` แล้ว restart API การตั้ง cohort ค้างไว้ไม่ทำให้ boot ล้มในโหมดอื่น
-ข้อมูลใน ClickHouse/PostgreSQL และ message ที่ค้างใน broker ไม่ถูกลบ
+ถ้าตรวจไม่ผ่านหรือเริ่มได้บางส่วน ให้หยุด rollout ตรวจสถานะจริงของทุก service
+และเก็บ offset กับงานค้าง คืน image และค่าจาก secret store ชุดก่อนที่ผ่านการตรวจ
+ประเมินข้อมูลที่รับไประหว่างเปลี่ยนรุ่นก่อนเปิด traffic ห้าม reset offset ล้างคิว
+ลบ volume หรือ replay เอง การย้อน image ไม่ย้อนข้อมูลในฐาน
+โหมด `direct`, `sync` และ `disabled` อยู่นอกขอบเขตของตัวตรวจ production นี้
 
 ## Dev และ test ในเครื่อง
 

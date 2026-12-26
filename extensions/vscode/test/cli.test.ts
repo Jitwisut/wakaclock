@@ -661,14 +661,14 @@ describe("WakaclockCliService", () => {
     expect(first.inbox?.pending).toBe(2);
   });
 
-  it("coalesces concurrent automatic AI sync passes", async () => {
+  it("serializes editor passes and refuses a changed credential", async () => {
     spawnMock.mockImplementation(() => mockChild({ stdout: "{}", exitCode: 0 }));
-    const service = new WakaclockCliService(createConfig, new Logger(() => false));
-
-    await Promise.all([service.syncAiActivity(), service.syncAiActivity()]);
-
+    const service = new WakaclockCliService(createConfig, new Logger(() => false), async () => "verified");
+    await service.syncAiActivity(undefined, "verified");
+    await expect(service.syncAiActivity(undefined, "other")).rejects.toThrow("identity changed");
     expect(spawnMock).toHaveBeenCalledTimes(1);
-    expect(spawnMock.mock.calls[0][1]).toEqual(["sync", "--automatic", "--json"]);
+    expect(spawnMock.mock.calls[0][1]).toEqual(["on-demand", "editor"]);
+    expect(spawnMock.mock.calls[0][2].env.WAKACLOCK_EDITOR_ONCE).toBe("1");
   });
 
   it("rejects setApiKey when wakaclock-cli exits non-zero", async () => {

@@ -38,7 +38,11 @@ const response = {
     ],
   },
 };
-beforeEach(() => {
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
   mocks.user = 'alice';
   mocks.token = 'session-a';
   mocks.read.mockReset().mockResolvedValue(response);
@@ -109,4 +113,30 @@ it('keeps old servers and malformed evidence details explicitly unavailable', as
   fireEvent.click(screen.getByRole('button', { name: 'Review release evidence (Owner/Admin)' }));
   expect(await screen.findByText(/Evidence details are unavailable/)).toBeInTheDocument();
   expect(screen.queryByText(/recorded result passed/)).not.toBeInTheDocument();
+});
+
+it('shows incomplete and mismatched evidence without certifying an unknown scope', async () => {
+  mocks.read.mockResolvedValue({
+    ...response,
+    build: null,
+    evidence_details: {
+      ...response.evidence_details,
+      unsupported_scope_present: true,
+      external: [
+        {
+          ...response.evidence_details.external[0],
+          recorded_passed: false,
+          build: null,
+          build_matches_current: null,
+          evidence_ref: '',
+        },
+        { ...response.evidence_details.external[0], gate: 'other', build_matches_current: false },
+      ],
+    },
+  });
+  render(setup().ui());
+  fireEvent.click(screen.getByRole('button', { name: /Review release evidence/ }));
+  expect(await screen.findByText(/unrecognized scope/)).toBeVisible();
+  expect(screen.getByText(/different SHA/)).toBeVisible();
+  expect(screen.getByText(/Evidence reference: unavailable/)).toBeVisible();
 });

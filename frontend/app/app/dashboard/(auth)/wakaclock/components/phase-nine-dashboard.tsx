@@ -52,15 +52,41 @@ const chartConfig = {
 } satisfies ChartConfig;
 
 function percent(value: null | number) {
-  return value === null ? 'Unavailable' : `${value.toFixed(1)}%`;
+  if (value === null) return 'Unavailable';
+  if (value > 0 && value < 0.05) return '<0.1%';
+  if (value > 99.95 && value < 100) return '>99.9%';
+  return `${value.toFixed(1)}%`;
 }
 
 function count(value: null | number) {
   return value === null ? 'Unavailable' : value.toLocaleString();
 }
 
-function spend(value: null | number) {
-  return value === null ? 'Unavailable' : `$${(value / 1_000_000).toFixed(2)}`;
+export function EstimatedSpendCard({
+  amount,
+  coverage,
+}: {
+  amount: null | number;
+  coverage: null | number;
+}) {
+  let note = 'Standard API rates · Coverage unavailable';
+  if (coverage !== null) {
+    note =
+      coverage < 100
+        ? 'Partial estimate · Excludes unpriced events'
+        : 'Standard API rates · All events priced';
+  }
+  let display = 'Unavailable';
+  if (amount !== null) {
+    display = amount > 0 && amount < 5000 ? '<$0.01' : `$${(amount / 1_000_000).toFixed(2)}`;
+  }
+  return (
+    <MetricCard
+      label="Estimated spend"
+      subtext={amount === null ? 'No confirmed estimate for this range' : note}
+      value={display}
+    />
+  );
 }
 
 const UNAVAILABLE = 'Unavailable';
@@ -158,6 +184,15 @@ export function BreakdownList({
 }
 
 /** Phase 9 dashboard contract: all panels share one date range and one API response. */
+export function hasAnalyticsData(
+  seconds: number,
+  tokens: null | number,
+  sessions: null | number,
+  changes: boolean
+) {
+  return seconds > 0 || (tokens ?? 0) > 0 || (sessions ?? 0) > 0 || changes;
+}
+
 export function PhaseNineDashboard() {
   const userId = useWakaclockUserStore((state) => state.userId) ?? '';
   const { start, end } = useWakaclockRange(OVERVIEW_RANGE_DAYS);
@@ -202,7 +237,8 @@ export function PhaseNineDashboard() {
           <div>
             <CardTitle>Analytics</CardTitle>
             <CardDescription>
-              AI attribution is code-change attribution, not a measure of time or quality.
+              AI attribution measures code changes. Time charts add up daily totals rounded to the
+              nearest second.
             </CardDescription>
           </div>
           <span className="text-muted-foreground rounded-full border px-3 py-1 font-mono text-xs">
@@ -214,7 +250,17 @@ export function PhaseNineDashboard() {
         <QueryState
           emptyDescription="No heartbeats were recorded in this range."
           error={error}
-          isEmpty={!isLoading && !error && data?.summary.calendar_day_average_seconds === 0}
+          isEmpty={
+            !isLoading &&
+            !error &&
+            !!data &&
+            !hasAnalyticsData(
+              data.summary.previous_period.current_seconds,
+              data.usage.tokens.total,
+              data.usage.sessions,
+              hasAttribution
+            )
+          }
           isLoading={isLoading}
           skeletonClassName="h-72 w-full"
         >
@@ -241,19 +287,22 @@ export function PhaseNineDashboard() {
                       />
                     )}
                     <MetricCard
-                      label="Token coverage"
+                      label="Tokens with pricing"
                       value={percent(data.coverage.token_percent)}
                     />
-                    <MetricCard label="Cost coverage" value={percent(data.coverage.cost_percent)} />
+                    <MetricCard
+                      label="Events with pricing"
+                      value={percent(data.coverage.cost_percent)}
+                    />
                   </MetricGroup>
 
                   <MetricGroup title="AI usage">
                     <MetricCard label="Prompts" value={count(data.usage.prompts)} />
                     <MetricCard label="AI sessions" value={count(data.usage.sessions)} />
                     <MetricCard label="Reported tokens" value={count(data.usage.tokens.total)} />
-                    <MetricCard
-                      label="Estimated spend"
-                      value={spend(data.usage.estimated_spend.amount_microusd)}
+                    <EstimatedSpendCard
+                      amount={data.usage.estimated_spend.amount_microusd}
+                      coverage={data.usage.estimated_spend.coverage_percent}
                     />
                   </MetricGroup>
                 </div>

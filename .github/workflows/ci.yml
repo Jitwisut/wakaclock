@@ -3,14 +3,7 @@ name: AtoAxis CI
 on:
   pull_request:
   push:
-    branches:
-      - main
-      - "feature/**"
-      - "features/**"
-      - "phase3/**"
-      - "phase4/**"
-      - "phase7/**"
-      - "fix/**"
+    branches: ["**"]
 
 permissions:
   contents: read
@@ -25,6 +18,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  production-image:
+    name: Production Compose and isolated image checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Compose with generated credentials
+        run: python3 -B -m unittest discover -s deployment/production -p test_preflight.py -v
+      - name: Check production build context with disposable fixtures
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          output=$(mktemp -d)
+          mkdir -p "$fixture/backend/api/src" "$fixture/docs"
+          cp backend/api/Dockerfile.dockerignore "$fixture/backend/api/"
+          printf 'FROM scratch\nCOPY . /\n' > "$fixture/backend/api/Dockerfile"
+          touch "$fixture"/{.env,unrelated,wakatime-api-routes.json} \
+            "$fixture"/docs/{phase-10-feature-matrix.json,wakatime-compatibility-manifest.json,other.json} \
+            "$fixture"/backend/api/{.env,src/.env.local,src/private.pem,src/lib.rs}
+          docker buildx build -f "$fixture/backend/api/Dockerfile" --output "type=local,dest=$output" "$fixture"
+          (cd "$output" && find . -type f | LC_ALL=C sort) | diff -u - <(printf '%s\n' \
+            ./backend/api/src/lib.rs ./docs/phase-10-feature-matrix.json \
+            ./docs/wakatime-compatibility-manifest.json ./wakatime-api-routes.json)
+      - name: Build and inspect without starting services
+        run: |
+          set -eu
+          docker build -f backend/api/Dockerfile -t atoaxis-backend:ci .
+          options=(--rm --pull=never --network=none --read-only --user 65532:65532
+            --cap-drop ALL --security-opt no-new-privileges:true)
+          docker run "${options[@]}" --entrypoint /bin/sh atoaxis-backend:ci -ec '
+            for bin in "$@"; do
+              test -x "/usr/local/bin/$bin"
+              libs=$(ldd "/usr/local/bin/$bin")
+              if echo "$libs" | grep -q "not found"; then exit 1; fi
+            done
+          ' check $(awk '/^COPY --from=builder/ {sub(".*/", "", $NF); print $NF}' backend/api/Dockerfile)
+          docker run "${options[@]}" --entrypoint /usr/local/bin/ingest-state-backfill atoaxis-backend:ci --help
+
   frontend:
     name: Frontend validate and production build
     runs-on: ubuntu-latest
@@ -182,6 +213,8 @@ jobs:
         run: python3 scripts/duration-audit/golden.py
       - name: Verify legacy boolean is compatibility-only
         run: python3 scripts/duration-audit/verify_actor_migration.py
+      - name: Check certification date boundaries
+        run: python3 -m unittest discover -s scripts/duration-audit -p test_certify_live.py
       - name: Validate sanitized release certification
         run: python3 scripts/duration-audit/verify_certification.py
 
@@ -333,6 +366,8 @@ jobs:
           RABBITMQ_TEST_URL: amqp://guest:guest@127.0.0.1:5672/%2f
         # The broker-restart test runs `docker restart` on a named container; CI's
         # service container cannot be restarted from inside the job, so it is skipped.
+        # The local pricing smoke test needs private transcripts from three
+        # installed agents. Keep those files off CI. Pricing fixtures run in unit tests.
         # Suites with a dedicated database run in the steps below.
         run: |
           skips=()
@@ -340,7 +375,7 @@ jobs:
             skips+=(--skip "$prefix")
           done
           cargo test -p wakaclock-server -- --ignored --test-threads=1 \
-            --skip survive_a_broker_restart "${skips[@]}"
+            --skip survive_a_broker_restart --skip services::ai_usage::tests::local_transcript_prices "${skips[@]}"
       - name: Build Team financial guard operator CLI for its database tests
         # Each suite below is independent: run every one even after a failure, so one
         # red suite cannot hide the state of the others.

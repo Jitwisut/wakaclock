@@ -28,6 +28,14 @@ spec = importlib.util.spec_from_file_location("boundary_common", Path(__file__).
 common = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(common)
 MAX_FILES = 20_000
+# These Codex discovery calls can arrive without a project, with cwd="/".
+# Do not generalize to arbitrary list tools or calls in an actual workspace.
+CODEX_ROOT_QUERIES = frozenset({
+    "mcp__codex_apps__sites__list_sites",
+    "mcp__codex_apps__automations__peek",
+    "mcp__codex_apps__codex_document_control__list_document_sessions",
+    "mcp__codex_apps__chatgpt_space__list_spaces",
+})
 MAX_METADATA = 8 * 1024 * 1024
 EXCLUDED = {".git", ".hg", ".svn", "node_modules", "target", ".next", "dist", "build", "coverage", "vendor", ".cache", ".turbo"}
 FIELDS = {"tool_event_id", "agent", "provider", "model", "session_id", "tool", "transport", "workspace_root", "cwd"}
@@ -50,6 +58,10 @@ HASH_BATCH_BYTES = 64 * 1024 * 1024
 class BudgetExceeded(ValueError):
     def __init__(self):
         super().__init__("tool_boundary_budget_exceeded")
+
+
+class FilesystemRoot(ValueError):
+    """A filesystem root is not a safe measurement scope."""
 
 
 def hook_deadline(input):
@@ -278,6 +290,13 @@ def measure_batch(root, batch, files, cache, scan_ns, deadline):
         cache.put(name, stat_key(first), value["content_hash"], value["line_count"], scan_ns)
 
 
+def checked_workspace(path):
+    common.safe_path(path)
+    resolved = path.resolve()
+    if resolved.parent == resolved:
+        raise FilesystemRoot("tool_boundary_workspace_root")
+
+
 def capture(input, observed, previous=None, deadline=None, cache_dir=None):
     observed_root = input.get("workspace_root") or input.get("cwd")
     if not observed_root:
@@ -285,7 +304,7 @@ def capture(input, observed, previous=None, deadline=None, cache_dir=None):
     requested = Path(observed_root)
     if not requested.is_absolute():
         requested = Path.cwd() / requested
-    common.safe_path(requested)
+    checked_workspace(requested)
     if not requested.is_dir():
         raise ValueError("tool_boundary_workspace_missing")
     if previous is not None:
@@ -294,7 +313,7 @@ def capture(input, observed, previous=None, deadline=None, cache_dir=None):
     else:
         discovered = git(requested, "rev-parse", "--show-toplevel", optional=True, deadline=deadline)
         root = Path(discovered.decode().strip()) if discovered else requested
-    common.safe_path(root)
+    checked_workspace(root)
     index, dirty = {}, set()
     if discovered:
         for record in git(root, "ls-files", "-s", "-z", deadline=deadline).split(b"\0"):
@@ -468,7 +487,7 @@ def absence_inventory(snapshot, observation_id, capture_started_ns):
     return {"version": 1, "directories": sorted(set(directories)), "occupied": sorted(set(occupied))}
 
 
-def retain(phase, input, surface, home, activity_id=None, deadline=None):
+def validate_input(phase, input, surface):
     if phase not in ("before", "after", "abort") or not isinstance(input, dict) or set(input) - FIELDS:
         raise ValueError("tool_boundary_contract_invalid")
     if any(v is not None and (not isinstance(v, str) or len(v) > 4096 or v.startswith(("{", "[")) or any(ord(c) < 32 for c in v)) for v in input.values()):
@@ -478,6 +497,11 @@ def retain(phase, input, surface, home, activity_id=None, deadline=None):
     adapter = input["agent"]
     if any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in adapter):
         raise ValueError("tool_boundary_identity_invalid")
+
+
+def retain(phase, input, surface, home, activity_id=None, deadline=None):
+    validate_input(phase, input, surface)
+    adapter = input["agent"]
     base = common.safe_path(home / ".wakaclock")
     runtime = common.safe_path(base / "runtime-desired.json")
     if runtime.exists():
@@ -515,6 +539,8 @@ def retain(phase, input, surface, home, activity_id=None, deadline=None):
             snapshot = capture(input, observed, previous, deadline, cache_dir / "stat-cache")
             if phase == "after":
                 counters = freeze_numstat(snapshot, deadline)
+    except FilesystemRoot:
+        snapshot, counters, error = None, {}, "tool_boundary_workspace_root"
     except BudgetExceeded:
         snapshot, counters, error = None, {}, "tool_boundary_budget_exceeded"
     except (OSError, ValueError, UnicodeError):
@@ -647,6 +673,10 @@ def replay_activity_id(input, call_id):
 
 def run(phase, input, cli, surface, home, deadline=None):
     call_id = input.pop("_replay_call_id", None) if isinstance(input, dict) else None
+    validate_input(phase, input, surface)
+    if (input["agent"] == "codex" and input.get("cwd") == "/"
+            and not input.get("workspace_root") and input.get("tool") in CODEX_ROOT_QUERIES):
+        return "no_workspace_measurement"
     activity_id = replay_activity_id(input, call_id) if isinstance(input, dict) and phase in ("before", "after") else None
     retained = retain(phase, input, surface, home, activity_id, deadline)
     if retained is None:
@@ -683,7 +713,7 @@ def main():
         input = json.loads(raw)
         status = run(args.phase, input, args.cli, args.surface, Path(os.environ.get("ATOAXIS_PRODUCER_HOME", str(Path.home()))),
                      hook_deadline(input))
-        if status not in ("cli_durable_observed", "paused_by_user"):
+        if status not in ("cli_durable_observed", "paused_by_user", "no_workspace_measurement"):
             print("AtoAxis: " + status, file=sys.stderr)
     except Exception:
         print("AtoAxis: producer_capture_failure", file=sys.stderr)

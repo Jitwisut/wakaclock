@@ -35,7 +35,8 @@ export function HealthSummary({ data }: { data: AiHealth }) {
       <h2 className="text-lg font-semibold">AI data health</h2>
       <p className="text-muted-foreground text-sm">
         Usage received in the last 24 hours · Queue checks from the last 15 minutes · Costs are
-        standard API estimates. Queue counts cover new events tracked since activation.
+        standard API estimates. Unpriced records are excluded from spending. Queue counts cover new
+        events tracked since activation.
       </p>
       {fresh.length > 0 && (
         <p className="text-muted-foreground text-xs">
@@ -72,6 +73,11 @@ export function HealthSummary({ data }: { data: AiHealth }) {
             <article className="bg-card space-y-2 rounded-xl border p-4 text-sm" key={id}>
               <h3 className="font-semibold">{name}</h3>
               <p>{row ? `${row.distinct_ids} unique events` : 'No usage received'}</p>
+              {row && row.events > 0 && (
+                <p>
+                  {row.events - row.unpriced} of {row.events} records priced
+                </p>
+              )}
               {row && (
                 <p className="text-muted-foreground text-xs">
                   Last received {new Date(row.latest * 1000).toLocaleString()}

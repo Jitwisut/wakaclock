@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ActiveRoomView,
@@ -20,6 +20,11 @@ vi.mock('@/components/presence/PresencePlayground', () => ({
   PresencePlayground: () => <div data-testid="floor" />,
 }));
 
+const preset = vi.hoisted(() => vi.fn());
+vi.mock('@/components/active-theme', () => ({ useActivePreset: preset }));
+beforeEach(({ task }) => {
+  preset.mockReturnValue(task.file.projectName);
+});
 afterEach(() => {
   vi.useRealTimers();
   reduced.value = false;

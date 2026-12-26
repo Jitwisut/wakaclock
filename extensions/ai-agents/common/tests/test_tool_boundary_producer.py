@@ -32,6 +32,57 @@ class BoundaryTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"{adapter}-{surface}.json").write_text(json.dumps({"scope_id": "a" * 64}))
 
+    def test_codex_root_queries_skip_only_the_file_sweep(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(producer, "capture") as capture:
+            home = Path(tmp)
+            for name in (
+                "mcp__codex_apps__sites__list_sites",
+                "mcp__codex_apps__automations__peek",
+                "mcp__codex_apps__codex_document_control__list_document_sessions",
+                "mcp__codex_apps__chatgpt_space__list_spaces",
+            ):
+                for phase in ("before", "after", "abort"):
+                    event = dict(self.input("/"), tool=name)
+                    self.assertEqual(producer.run(phase, event, "/missing", "cli", home),
+                                     "no_workspace_measurement")
+            capture.assert_not_called()
+            self.assertFalse((home / ".wakaclock").exists())
+            with self.assertRaises(ValueError):
+                producer.run("before", dict(event, unknown=True), "/missing", "cli", home)
+
+    def test_other_root_calls_keep_the_warning_without_walking_root(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(producer.os, "walk") as walk:
+            home = Path(tmp)
+            name = "mcp__codex_apps__sites__list_sites"
+            for agent, tool in [("codex", name + "_write"), ("codex", "shell"),
+                                ("claude-code", name), ("antigravity", name)]:
+                self.bind(home, agent)
+                event = dict(self.input("/", agent), tool=tool, tool_event_id=agent + tool)
+                _, record = producer.retain("before", event, "cli", home)
+                self.assertEqual(record["metadata"]["measurement_error"], "tool_boundary_workspace_root")
+                self.assertIsNone(record["metadata"]["snapshot"])
+                self.assertEqual(producer.run("after", event, "/missing", "cli", home),
+                                 "handoff_pending")
+            walk.assert_not_called()
+
+    def test_same_query_in_a_workspace_preserves_both_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.bind(home)
+            workspace = home / "repo"
+            workspace.mkdir()
+            path = workspace / "edit.py"
+            for phase, text in [("before", "a\n"), ("after", "a\nb\n")]:
+                path.write_text(text)
+                event = dict(self.input("/"), workspace_root=str(workspace),
+                             tool="mcp__codex_apps__sites__list_sites")
+                self.assertEqual(producer.run(phase, event, "/missing", "cli", home),
+                                 "handoff_pending")
+            spool = home / ".wakaclock/native-producer-spool"
+            records = [json.loads(p.read_text())["metadata"] for p in primary_files(spool.rglob("*.json"))]
+            self.assertEqual({m["phase"]: m["snapshot"]["files"]["edit.py"]["line_count"]
+                              for m in records}, {"before": 1, "after": 2})
+
     def test_missing_cli_keeps_both_real_boundaries_without_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp); root = home / "repo"; root.mkdir(); self.bind(home)

@@ -1,0 +1,19 @@
+# Production builds use the repository root for the three capability documents.
+**
+!wakatime-api-routes.json
+!docs/wakatime-compatibility-manifest.json
+!docs/phase-10-feature-matrix.json
+!backend/api/Cargo.toml
+!backend/api/Cargo.lock
+!backend/api/crates/**
+!backend/api/src/**
+!backend/api/migrations/**
+**/target
+**/.git
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/.aws
+**/.ssh

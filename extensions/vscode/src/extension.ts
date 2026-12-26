@@ -32,7 +32,7 @@ import { RooBridge, cachedRooProfile, rooProfileOwner, type RooSpool, type RooPu
 import type { JournalHealth } from "./heartbeatJournal";
 import { registerJournalRecoveryCommands } from "./journalRecoveryCommands";
 import { maybePromptForApiKey } from "./apiKeyPrompt";
-import { createAiActivation } from "./aiActivation";
+import { createAiActivation, watchAiActivity } from "./aiActivation";
 import type { AiActivation } from "./aiActivation";
 
 let activeBufferManager: HeartbeatBufferManager | undefined;
@@ -103,11 +103,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       statusBar.handleHeartbeatSent();
       presenceHeartbeat();
       reconcileAuthorship();
-      void cliService.syncAiActivity().catch((error) =>
-        logger.debug("on-demand AI sync after heartbeat was deferred", {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      aiActivation?.activityChanged();
     },
     undefined,
     () => statusBar.handleActivity()
@@ -205,11 +201,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (event.key !== "wakaclock.apiKey" && event.key !== "wakaclock.pendingApiKey") return;
     void (async () => {
       const current = (await getStoredApiKey(context.secrets)) ?? (await getPendingApiKey(context.secrets));
-      if (current !== journalKey) parkChangedIdentity();
+      if (current !== journalKey) {
+        aiActivation?.invalidate();
+        parkChangedIdentity();
+      }
     })();
   }));
   context.subscriptions.push(configService.onDidChange(snapshot => {
-    if (snapshot.serverUrl !== originalServer) parkChangedIdentity();
+    if (snapshot.serverUrl !== originalServer) {
+      aiActivation?.invalidate();
+      parkChangedIdentity();
+    }
   }));
   for (const action of ["pause", "resume"] as const) {
     context.subscriptions.push(vscode.commands.registerCommand(`wakaclock.runtime${action === "pause" ? "Pause" : "Resume"}`, async () => {
@@ -333,7 +335,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     logger
   });
   const aiIntegrations = {
-    getStatus: () => detectAiAgents(),
+    getStatus: async () => (await detectAiAgents()).map(agent =>
+      agent.id === "codex" ? { ...agent, enabled: false, hookSupport: false } : agent),
     setup: async (selectedIds?: AiAgentId[]) => {
       const stableDir = await stableAgentDir;
       if (!stableDir) {
@@ -343,7 +346,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         stableDir,
         cliPath: await managedCli.ensureReady(),
         logger,
-        selectedIds
+        selectedIds: (selectedIds ?? (await detectAiAgents()).map(agent => agent.id)).filter(id => id !== "codex")
       });
     }
   };
@@ -357,6 +360,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       (await getStoredApiKey(context.secrets)) ?? (await getPendingApiKey(context.secrets)),
   });
   aiActivation = activation;
+  context.subscriptions.push(activation);
+  watchAiActivity(vscode, os.homedir(), context.subscriptions, activation.activityChanged);
 
   context.subscriptions.push(
     configService,

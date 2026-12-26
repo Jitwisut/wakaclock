@@ -14,6 +14,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { JSDOM } from 'jsdom';
 
 const APP_DIR = '.next/server/app';
 
@@ -37,7 +38,6 @@ const PUBLIC_ROUTES = [
   '/about',
   '/contact',
   '/terms',
-  '/early-access',
   '/join',
 ];
 
@@ -127,22 +127,41 @@ for (const { locale, route } of EXPECTATIONS) {
   }
 }
 
-const homepage = readFileSync(join(APP_DIR, 'index.html'), 'utf8');
-const thaiHomepage = readFileSync(join(APP_DIR, 'th.html'), 'utf8');
-if (!/href="\/early-access">Join early access</.test(homepage)) {
-  failures.push('en/: missing hero primary CTA');
-}
-if (!/href="\/wakatime-alternative">Compare with/.test(homepage)) {
-  failures.push('en/: missing hero secondary CTA');
-}
-if (!/href="\/th\/early-access">เข้าร่วม Early Access</.test(thaiHomepage)) {
-  failures.push('th/: missing hero primary CTA');
-}
-if (!/href="#early-access">/.test(readFileSync(join(APP_DIR, 'join.html'), 'utf8'))) {
-  failures.push('en/join: missing campaign primary CTA');
-}
-if (!/name="early-access"/.test(readFileSync(join(APP_DIR, 'join.html'), 'utf8'))) {
-  failures.push('en/join: missing signup form');
+// The campaign form is now served at /join. Legacy entry points must
+// still redirect permanently, without switching the visitor's language.
+const { redirects } = JSON.parse(readFileSync('.next/routes-manifest.json', 'utf8'));
+for (const locale of ['en', 'th']) {
+  const prefix = locale === 'th' ? '/th' : '';
+  const destination = `${prefix}/join`;
+  const source = `${prefix}/early-access`;
+  if (
+    !redirects.some(
+      (r) => r.source === source && r.destination === destination && r.statusCode === 308
+    )
+  ) {
+    failures.push(`${source}: missing permanent redirect to ${destination}`);
+  }
+  const home = JSDOM.fragment(readFileSync(htmlPath('/', locale), 'utf8'));
+  const hero = home.querySelector('#tx-hero-title')?.closest('section');
+  const primary = hero?.querySelector(`a[href="${destination}"]`);
+  const label = locale === 'th' ? 'เข้าร่วม Early Access' : 'Join early access';
+  if (!primary?.textContent.trim().startsWith(label)) {
+    failures.push(`${locale}/: missing hero primary CTA`);
+  }
+  const secondary = hero?.querySelector(`a[href="${prefix}/wakatime-alternative"]`);
+  const compare = locale === 'th' ? 'เปรียบเทียบกับ WakaTime' : 'Compare with WakaTime';
+  if (secondary?.textContent.trim() !== compare) {
+    failures.push(`${locale}/: missing hero secondary CTA`);
+  }
+  const campaign = JSDOM.fragment(readFileSync(htmlPath('/join', locale), 'utf8'));
+  const form = campaign.querySelector('form[name="early-access"][method="post" i]');
+  if (!form?.querySelector('input[type="email"][name="email"][required]')) {
+    failures.push(`${locale}/join: missing signup form or required email field`);
+  }
+  const submit = form?.querySelector('button[type="submit"]:not([disabled])');
+  if (submit?.textContent.trim() !== (locale === 'th' ? 'ลงทะเบียน' : 'Join the list')) {
+    failures.push(`${locale}/join: missing campaign primary CTA`);
+  }
 }
 
 // Every page's og:image and twitter:image point at /opengraph-image. The file that renders
@@ -153,6 +172,7 @@ for (const image of ['opengraph-image', 'twitter-image']) {
     failures.push(`/${image}: social preview route is missing from the build`);
   }
 }
+const homepage = readFileSync(htmlPath('/', 'en'), 'utf8');
 if (!/property="og:image" content="[^"]*\/opengraph-image"/.test(homepage)) {
   failures.push('en/: og:image does not point at /opengraph-image');
 }

@@ -103,7 +103,19 @@ fn mark(path: &Path) -> std::io::Result<()> {
 /// Ask for a collection pass. Called after the command stored its own data. Failing
 /// to schedule never fails the command: the data is durable and the next event asks
 /// again.
+/// An extension invocation must not create a worker that survives its parent.
+pub(crate) fn editor_invocation() -> bool {
+    std::env::var("WAKACLOCK_EDITOR_ONCE").is_ok_and(|value| value == "1")
+}
+
+pub(crate) fn editor_only() -> bool {
+    dirs::home_dir().is_some_and(|home| home.join(".wakaclock/editor-only").is_file())
+}
+
 pub fn request(scope: &QueueScope, antigravity: bool) {
+    if editor_invocation() || editor_only() {
+        return;
+    }
     if std::env::var(MODE_ENV).is_ok_and(|mode| mode == "off") {
         return;
     }
@@ -227,6 +239,50 @@ fn spawn_worker(program: &Path) -> Outcome<()> {
 /// retries. A missed wakeup (including a killed worker or a missing request)
 /// is recoverable from the stores, independently of the last process's exit.
 pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
+    if editor_only() {
+        return Ok(json!({"status":"editor_only"}));
+    }
+    recover_inner(config, api, false).await
+}
+
+// The start of the last complete pass, isolated by destination and owner.
+// Persist the lower bound before scanning: an interrupted pass must never
+// advance it, even if capture-state.json was already refreshed.
+const EDITOR_CHECKPOINT: &str = "editor-complete-at";
+
+pub(crate) fn editor_checkpoint(api: &ApiClient) -> Outcome<Option<chrono::DateTime<chrono::Utc>>> {
+    if !editor_invocation() {
+        return Ok(None);
+    }
+    let path = scope_directory(&api.queue_scope())?.join(EDITOR_CHECKPOINT);
+    if path.is_symlink() {
+        return Err("editor_checkpoint_symlink".into());
+    }
+    match fs::read_to_string(path) {
+        Ok(value) => {
+            let t = value.trim().parse::<chrono::DateTime<chrono::Utc>>()?;
+            if t > chrono::Utc::now() {
+                return Err("editor_checkpoint_in_future".into());
+            }
+            Ok(Some(t))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub async fn editor(config: &Config, api: &ApiClient) -> Outcome<Value> {
+    if !editor_invocation()
+        || std::env::var("WAKACLOCK_API_KEY")
+            .ok()
+            .is_none_or(|k| k.trim().is_empty())
+    {
+        return Err("editor credentials required".into());
+    }
+    recover_inner(config, api, true).await
+}
+
+async fn recover_inner(config: &Config, api: &ApiClient, editor: bool) -> Outcome<Value> {
     if config
         .api_key
         .as_deref()
@@ -252,18 +308,67 @@ pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
             && !wakaclock_core::runtime::paused("capture");
     // A busy worker owns its request and scan. The independent delivery lock
     // still permits the timer to service already queued rows during its wait.
+    // A continuous transcript must never postpone previously queued work until
+    // the end of a capture pass. Use the same lock, scope and retry policy.
+    if owns_worker && enabled && !wakaclock_core::runtime::paused("delivery") {
+        if let Ok(queue) = Queue::open() {
+            let scope = api.queue_scope();
+            if queue.eligible_len_scoped(&scope).is_ok_and(|n| n > 0)
+                || queue
+                    .due_readbacks(&scope)
+                    .is_ok_and(|batch| !batch.is_empty())
+            {
+                // Still capture if delivery is offline. The final pass below
+                // reports any persistent failure and sends newly captured rows.
+                if let Err(error) = deliver(api, Instant::now()).await {
+                    eprintln!("Warning: early delivery deferred ({error})");
+                }
+            }
+        }
+    }
+    let started = chrono::Utc::now();
+    let checkpoint = directory.join(EDITOR_CHECKPOINT);
+    if editor && owns_worker && enabled && editor_checkpoint(api)?.is_none() {
+        let since = crate::capture_service::initial_editor_floor(api, started);
+        crate::native_spool::persist_checkpoint(&checkpoint, &since.to_rfc3339())?;
+    }
+    let mut usage_deferred = false;
     let scan = if owns_worker && enabled {
         if request.try_exists()? && !claimed.try_exists()? {
             fs::rename(&request, &claimed)?;
         }
-        let result = collect(api, began).await;
+        let result = if editor {
+            // Never wait for a 120-second window or loop on a growing transcript.
+            crate::capture_service::run(true, false, None, None)
+                .await
+                .map(|state| {
+                    !capture_caught_up(&state)
+                        || state["broker_handoff"]["pending"].as_u64().unwrap_or(0) > 0
+                        || state["status"] != "fresh"
+                })
+        } else {
+            collect(api, began).await
+        };
         if result.is_ok() {
-            for agent in ["codex", "claude-code"] {
-                crate::run_bounded_agent_sync(config, api, agent, Duration::from_secs(3)).await;
+            // In an editor pass the capture scanner leaves Antigravity to
+            // this loop so it cannot be starved by a busy producer spool.
+            let agents: &[&str] = if editor {
+                &["codex", "claude-code", "antigravity"]
+            } else {
+                &["codex", "claude-code"]
+            };
+            for &agent in agents {
+                if editor {
+                    usage_deferred |=
+                        !crate::run_bounded_agent_sync(config, api, agent, Duration::from_secs(4))
+                            .await;
+                } else {
+                    crate::run_bounded_agent_sync(config, api, agent, Duration::from_secs(3)).await;
+                }
             }
-            // Antigravity is read by collect. Resume the other tools too when
+            // Resume the other tools too when
             // recovering an abandoned request, before releasing its marker.
-            if claimed.try_exists()? {
+            if editor || claimed.try_exists()? {
                 read_tool_logs(config, api, began).await;
             }
         }
@@ -275,7 +380,16 @@ pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
     if !wakaclock_core::runtime::paused("delivery") {
         deliver(api, Instant::now()).await?;
     }
-    scan?;
+    let more = scan?;
+    if editor && enabled && owns_worker {
+        usage_deferred |= wakaclock_core::ai::state::AiAttributionState::open()?
+            .usage_queue_status(chrono::Utc::now().timestamp())?
+            .pending
+            > 0;
+    }
+    if editor && owns_worker && enabled && !more && !usage_deferred {
+        crate::native_spool::persist_checkpoint(&checkpoint, &started.to_rfc3339())?;
+    }
     if owns_worker && enabled && claimed.try_exists()? {
         fs::remove_file(&claimed)?;
     }
@@ -289,6 +403,9 @@ pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
         else if status.pending>0 {"waiting"}
         else {"queue_empty"},
         "capture_checked":owns_worker && enabled,
+        "retry":editor && (enabled && (!owns_worker || more || usage_deferred)
+            || (!wakaclock_core::runtime::paused("delivery") && (status.pending>0
+            || queue.readback_health(&scope)?.pending.unwrap_or_default()>0))),
         "pending":status.pending,"dead_letter":status.dead_letter,
         "details":details}),
     )
@@ -296,6 +413,9 @@ pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
 
 /// The worker. Returns when there is nothing left to do.
 pub async fn run(config: &Config, api: &ApiClient) -> Outcome<Value> {
+    if editor_only() || editor_invocation() {
+        return Ok(json!({"status":"editor_only"}));
+    }
     let program = Program::current()?;
     let directory = scope_directory(&api.queue_scope())?;
     let mut passes = 0;
@@ -456,6 +576,27 @@ async fn read_tool_logs(config: &Config, api: &ApiClient, began: Instant) {
     }
 }
 
+fn capture_caught_up(state: &Value) -> bool {
+    state["pending"] == 0
+        && state["unread_sources"] == 0
+        && state["tool_boundaries"]["ready"] == 0
+        && state["producer_spool"]["pending"] == 0
+        && state["broker_handoff"]["processed"] == 0
+}
+
+#[test]
+fn live_transcript_does_not_force_another_scan_after_handoff() {
+    let mut state = json!({"parsed_records":20,"queued":20,"pending":0,"unread_sources":0,
+        "tool_boundaries":{"ready":0},"producer_spool":{"pending":0},"broker_handoff":{"processed":0}});
+    assert!(capture_caught_up(&state));
+    state["unread_sources"] = json!(1);
+    assert!(!capture_caught_up(&state));
+    state["unread_sources"] = json!(0);
+    state["tool_boundaries"]["ready"] = json!(1);
+    assert!(!capture_caught_up(&state));
+    assert!(!capture_caught_up(&Value::Null));
+}
+
 /// Run capture rounds until one moves nothing.
 async fn collect(api: &ApiClient, began: Instant) -> Outcome<bool> {
     let since = chrono::Utc::now();
@@ -489,7 +630,9 @@ async fn collect(api: &ApiClient, began: Instant) -> Outcome<bool> {
             + count(&state["broker_handoff"]["processed"]);
         let boundaries_moved = ready > 0 && ready < boundaries_left;
         boundaries_left = ready;
-        if progress == 0 && !boundaries_moved {
+        // Parsed records alone are not backlog. A busy host appends more
+        // transcript bytes while we scan, otherwise starving delivery for 90s.
+        if capture_caught_up(&state) || (progress == 0 && !boundaries_moved) {
             return Ok(active);
         }
         if began.elapsed() >= PASS_BUDGET {
