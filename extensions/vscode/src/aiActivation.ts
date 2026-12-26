@@ -67,6 +67,10 @@ export function createAiActivation(options: AiActivationOptions) {
       try {
         const result = await cliService.syncAiActivity(undefined, key);
         const report = JSON.parse(result.stdout || "{}");
+        // A missing or truncated CLI result cannot confirm a completed pass.
+        if (report.status !== "disabled" && typeof report.retry !== "boolean") {
+          throw new Error("Missing editor capture result");
+        }
         again = report.retry === true;
       } catch (error) {
         again = true;
@@ -92,6 +96,7 @@ export function createAiActivation(options: AiActivationOptions) {
       clearTimeout(timer);
       timer = undefined;
       clearTimeout(retry);
+      retryDelay = 15_000;
     },
     activityChanged: schedule,
     dispose() {
@@ -145,7 +150,7 @@ export function watchAiActivity(
     [".codex/sessions", "**/rollout-*.jsonl"],
     [".claude/projects", "**/*.jsonl"],
     [".gemini", "*/brain/*/.system_generated/logs/transcript.jsonl"],
-    [".wakaclock/native-producer-spool", "*/*.json"],
+    [".wakaclock", "native-producer-spool/*/*.json"],
   ]) {
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(path.join(home, root), glob), false, false, true);

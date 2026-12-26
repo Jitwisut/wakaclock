@@ -44,7 +44,7 @@ function setup(state: Record<string, unknown> = {}) {
   const clock = { now: 1_000_000 };
   const stored: { key?: string } = { key: "wcl_test" };
   const cliService = {
-    syncAiActivity: vi.fn().mockResolvedValue({ stdout: "", stderr: "" }),
+    syncAiActivity: vi.fn().mockResolvedValue({ stdout: '{"retry":false}', stderr: "" }),
     listAiSources: vi.fn().mockResolvedValue([
       source("claude-code", 2),
       source("codex", 1, false),
@@ -249,4 +249,19 @@ describe("extension-owned capture", () => {
       expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
   });
+});
+
+it("rechecks an incomplete CLI response and stops after an explicit disabled result", async () => {
+  vi.useFakeTimers();
+  try {
+    const { activation, cliService } = setup();
+    cliService.syncAiActivity.mockResolvedValueOnce({ stdout: "{}" })
+      .mockResolvedValueOnce({ stdout: '{"status":"disabled"}' });
+    activation.keyVerified("wcl_test");
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(cliService.syncAiActivity).toHaveBeenCalledTimes(2);
+    activation.dispose();
+  } finally { vi.useRealTimers(); }
 });

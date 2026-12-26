@@ -5755,6 +5755,17 @@ async fn run_ai_sync(
     };
     let mut state = AiAttributionState::open()?;
     let context = ai_discovery_context()?;
+    let editor_floor = if !dry_run
+        && !from_start
+        && transcript_override.is_none()
+        && matches!(agent_filter, Some("codex" | "claude-code" | "antigravity"))
+    {
+        on_demand::editor_checkpoint(api_client)?
+            .map(|t| t.min(Utc::now() - chrono::Duration::hours(24)))
+    } else {
+        None
+    };
+    let mut incomplete_source = false;
     let mut first_delivery_error: Option<AppError> = None;
     let scope = wakaclock_core::editor_health::scope_id(&api_client.queue_scope());
     let check_deadline = || -> Result<(), Box<dyn Error>> {
@@ -5813,11 +5824,13 @@ async fn run_ai_sync(
                         }
                     }
                     DiscoveryState::PermissionDenied { path } => {
+                        incomplete_source = true;
                         if verbose {
                             println!("  permission denied reading {}, skipping", path.display());
                         }
                     }
                     DiscoveryState::UnsupportedVersion { path, .. } => {
+                        incomplete_source = true;
                         if verbose {
                             println!(
                                 "  unsupported transcript version at {}, skipping",
@@ -5880,11 +5893,13 @@ async fn run_ai_sync(
             // keeps a newly-enabled adapter from uploading an entire history; recent
             // files (and explicit --from-start) still replay normally.
             let is_first_cursor = state.load_cursor(&cursor_key)?.is_none();
-            let is_old = fs::metadata(&transcript_path)
+            let modified = fs::metadata(&transcript_path)
                 .and_then(|meta| meta.modified())
                 .ok()
-                .and_then(|modified| std::time::SystemTime::now().duration_since(modified).ok())
-                .is_some_and(|age| age > Duration::from_secs(24 * 60 * 60));
+                .map(chrono::DateTime::<Utc>::from);
+            let is_old = modified.is_some_and(|t| {
+                t < editor_floor.unwrap_or_else(|| Utc::now() - chrono::Duration::hours(24))
+            });
             if !from_start && is_first_cursor && is_old {
                 let seeded = parser.seed_at_head(&cursor, file_len);
                 state.save_cursor(&cursor_key, &seeded)?;
@@ -5914,6 +5929,7 @@ async fn run_ai_sync(
                 match catch_parser_panic(|| parser.parse_since(&parse_context, Some(&cursor))) {
                     Ok(batch) => batch,
                     Err(error) => {
+                        incomplete_source = true;
                         eprintln!(
                         "  {id}: transcript parse failed — skipping this agent this cycle ({error})"
                     );
@@ -5959,6 +5975,7 @@ async fn run_ai_sync(
                 } {
                     Ok(records) => records,
                     Err(error) => {
+                        incomplete_source = true;
                         eprintln!("  {id}: usage parse failed, retaining cursor for retry");
                         if !dry_run {
                             state.record_sync_event(
@@ -6021,7 +6038,10 @@ async fn run_ai_sync(
             // switch made while this file was being read. The usage reader reads the
             // whole file, so this also keeps a later pass from going back to it.
             let switches = state.source_switches()?;
-            let off = |at: chrono::DateTime<Utc>| switches.off_at(id, at.timestamp_millis());
+            let off = |at: chrono::DateTime<Utc>| {
+                switches.off_at(id, at.timestamp_millis())
+                    || (is_first_cursor && editor_floor.is_some_and(|floor| at < floor))
+            };
             let mut batch = batch;
             batch.events.retain(|event| !off(event.occurred_at));
             let mut usage_records = usage_records;
@@ -6277,6 +6297,9 @@ async fn run_ai_sync(
         return Err(Box::new(error));
     }
 
+    if editor_floor.is_some() && incomplete_source {
+        return Err("editor_source_incomplete".into());
+    }
     Ok(())
 }
 

@@ -371,6 +371,7 @@ fn assess_status(mut state: Value, now: chrono::DateTime<Utc>) -> Value {
         && state["status"] == "fresh"
         && state["run_mode"] == "on_demand"
         && state["request_overdue"] != true
+        && state["unread_sources"].as_u64().unwrap_or_default() == 0
         && state["pending"].as_u64() == Some(0)
         && state["parser_errors"].as_u64() == Some(0);
     let stale = aged && !idle;
@@ -387,6 +388,7 @@ fn assess_status(mut state: Value, now: chrono::DateTime<Utc>) -> Value {
     state["incomplete"] = json!(
         state["incomplete"].as_bool().unwrap_or(true)
             || !known
+            || state["unread_sources"].as_u64().unwrap_or_default() > 0
             || stale
             || !(idle || state["status"] == "fresh")
             || state["pending"].as_u64() != Some(0)
@@ -434,7 +436,27 @@ fn recent_gap(now: chrono::DateTime<Utc>) -> Option<Value> {
     (now.signed_duration_since(detected).num_days() < GAP_VISIBLE_DAYS).then_some(gap)
 }
 
-/// Live capture never imports activity older than 24 hours from a transcript it sees
+// Upgrade only from a successful live scan for this exact account.
+pub(crate) fn initial_editor_floor(
+    api: &ApiClient,
+    now: chrono::DateTime<Utc>,
+) -> chrono::DateTime<Utc> {
+    let previous = saved_state();
+    let first = now - chrono::Duration::hours(24);
+    if previous["scope"] == scope_key(api)
+        && previous["incomplete"] == false
+        && previous["unread_sources"] == 0
+        && previous["status"] == "fresh"
+        && timestamp(&previous["last_round_at"]) == timestamp(&previous["checked_at"])
+    {
+        return timestamp(&previous["last_round_at"])
+            .unwrap_or(first)
+            .min(first);
+    }
+    first
+}
+
+/// Legacy live capture never imports activity older than 24 hours from a transcript it sees
 /// for the first time. When no round ran for longer than that, sessions started in
 /// between lose their older part. Count them so the loss is reported, not silent.
 /// A transcript with a saved cursor continues from it and loses nothing.
@@ -476,6 +498,24 @@ struct ActivitySource {
     path: PathBuf,
     metadata_contract: bool,
 }
+impl ActivitySource {
+    fn capture_floor(
+        &self,
+        editor_floor: Option<chrono::DateTime<Utc>>,
+        now: chrono::DateTime<Utc>,
+    ) -> chrono::DateTime<Utc> {
+        editor_floor
+            .filter(|_| {
+                !self.metadata_contract
+                    && matches!(
+                        self.adapter.as_str(),
+                        "codex" | "claude-code" | "antigravity"
+                    )
+            })
+            .unwrap_or(now - chrono::Duration::hours(24))
+    }
+}
+
 fn scan_source_identity(source: &ActivitySource) -> String {
     opaque(&format!(
         "{}\0{}\0{}",
@@ -556,14 +596,30 @@ fn unvisited_backlog(
     store: &ActivityStore,
     scope: &str,
     sources: impl Iterator<Item = ActivitySource>,
+    editor_floor: Option<chrono::DateTime<Utc>>,
 ) -> u32 {
     let mut count = 0;
     for input in sources {
         let source = source_key(&input);
         let Ok(cursor) = store.cursor(scope, &source) else {
+            count += u32::from(editor_floor.is_some());
             continue;
         };
         if store.source_failed(scope, &source).unwrap_or(true) {
+            count += u32::from(editor_floor.is_some());
+            continue;
+        }
+        if editor_floor.is_some() {
+            let floor = input.capture_floor(editor_floor, Utc::now());
+            // No autonomous tick follows an editor pass. Include recent and
+            // unvisited files, but never seed old archives just to drain them.
+            let eligible = !cursor.file_identity.is_empty()
+                || fs::metadata(&input.path)
+                    .and_then(|m| m.modified())
+                    .map_or(true, |t| chrono::DateTime::<Utc>::from(t) >= floor);
+            if eligible && cursor.has_unread_complete_line(&input.path) {
+                count += 1;
+            }
             continue;
         }
         let quiet = fs::metadata(&input.path)
@@ -742,6 +798,12 @@ async fn run_inner(
         }
         let began = std::time::Instant::now();
         let now = Utc::now();
+        let editor_floor = if !repair && !dry_run {
+            crate::on_demand::editor_checkpoint(&api)?
+                .map(|t| t.min(now - chrono::Duration::hours(24)))
+        } else {
+            None
+        };
         let mut scanned = 0;
         let mut parsed = 0;
         let producer_batch_slots = producer_slots;
@@ -865,7 +927,12 @@ async fn run_inner(
             }
         }
         paths.sort_by(|a, b| a.adapter.cmp(&b.adapter).then(a.path.cmp(&b.path)));
-        if let (Some(store), Some(last), None, None) = (&store, last_round, &date, &transcript) {
+        if let (Some(store), Some(last), None, None) = (
+            &store,
+            last_round.filter(|_| editor_floor.is_none()),
+            &date,
+            &transcript,
+        ) {
             let missed = sources_outside_window(store, &scope, &paths, last, now);
             if missed > 0 {
                 save(
@@ -905,6 +972,7 @@ async fn run_inner(
                         store,
                         &scope,
                         std::iter::once(input).chain(remaining_paths.by_ref()),
+                        editor_floor,
                     );
                 }
                 break;
@@ -926,21 +994,18 @@ async fn run_inner(
             } else {
                 ActivityCursor::default()
             };
-            // First discovery seeds history older than 24h. Explicit replay and
-            // dry-run inspect the complete file; live capture never imports history.
+            let floor = input.capture_floor(editor_floor, now);
             if previous.file_identity.is_empty()
                 && date.is_none()
                 && !dry_run
                 && match fs::metadata(path).and_then(|metadata| metadata.modified()) {
-                    Ok(modified) => modified,
+                    Ok(modified) => chrono::DateTime::<Utc>::from(modified) < floor,
                     Err(_) => {
                         errors += 1;
                         parser_failure_codes.insert("activity_source_unreadable".into());
                         continue;
                     }
                 }
-                .elapsed()
-                .is_ok_and(|a| a > Duration::from_secs(86400))
             {
                 scanned += 1;
                 continue;
@@ -968,7 +1033,7 @@ async fn run_inner(
                 previous
             };
             if date.is_none() && !dry_run && previous.capture_since.is_none() {
-                previous.capture_since = Some(now - chrono::Duration::hours(24));
+                previous.capture_since = Some(floor);
             }
             if let Some(day) = selected_day {
                 let start = day
@@ -1265,6 +1330,7 @@ async fn run_inner(
                     .as_u64()
                     .is_some_and(|n| n > 0)))
             || errors > 0
+            || unread_sources > 0
             || pending > 0
             || nothing_found
             || tool_boundaries_incomplete(&tool_boundaries)
@@ -1605,6 +1671,14 @@ mod tests {
         assert_eq!(
             assess_status(fresh.clone(), now + chrono::Duration::seconds(300))["incomplete"],
             false
+        );
+        let mut backlog = fresh.clone();
+        backlog["run_mode"] = json!("on_demand");
+        backlog["unread_sources"] = json!(1);
+        assert_eq!(assess_status(backlog.clone(), now)["incomplete"], true);
+        assert_eq!(
+            assess_status(backlog, now + chrono::Duration::seconds(301))["status"],
+            "stale"
         );
         let stale = assess_status(fresh.clone(), now + chrono::Duration::seconds(301));
         assert_eq!(stale["status"], "stale");

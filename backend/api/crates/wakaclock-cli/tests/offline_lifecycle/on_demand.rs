@@ -1046,3 +1046,60 @@ async fn recovery_checks_multiple_batches_without_replaying_missing_receipts() {
     assert!(api.received_ids().await.is_empty());
     assert_eq!(queue_rows(&home).len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editor_catches_up_across_days_and_partial_rounds_after_initial_seed() {
+    let home = TempHome::new("editor-long-gap");
+    let api = MockApi::start(&[(KEY_A, "account-1")]).await;
+    api.state.lock().await.capture_versions = vec![2, 3];
+    fs::create_dir_all(home.path().join("workspace")).unwrap();
+    let pass = || {
+        let mut c = command(&home, &api.url, KEY_A, &["on-demand", "editor"]);
+        c.env("WAKACLOCK_EDITOR_ONCE", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        async move {
+            let r = c.output().await.unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+            serde_json::from_slice::<Value>(&r.stdout).unwrap()
+        }
+    };
+    let now = chrono::Utc::now();
+    let old = now - chrono::Duration::days(2);
+    for i in 0..7 {
+        let path = codex_transcript(&home, &format!("missed-{i}"), old);
+        append(&path, &codex_operation(&format!("op-{i}"), old, 5));
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(172800))
+            .unwrap();
+    }
+    pass().await;
+    assert!(api.received_ids().await.is_empty());
+    let checkpoint = scopes(&home)[0].join("editor-complete-at");
+    let last = (now - chrono::Duration::days(3)).to_rfc3339();
+    fs::write(&checkpoint, &last).unwrap();
+    assert_eq!(pass().await["retry"], true);
+    assert_eq!(fs::read_to_string(&checkpoint).unwrap(), last);
+    for _ in 0..10 {
+        if pass().await["retry"] == false {
+            break;
+        }
+    }
+    let ids = api.received_ids().await;
+    let db = Connection::open(home.path().join(".wakaclock/capture.db")).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(distinct source) FROM activity_cursor",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 7);
+    assert!(ids.len() >= 7, "{ids:?}");
+    assert_ne!(fs::read_to_string(&checkpoint).unwrap(), last);
+    pass().await;
+    assert_eq!(ids, api.received_ids().await);
+}

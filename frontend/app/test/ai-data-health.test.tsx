@@ -97,6 +97,7 @@ it.each(['classic', 'native'])(
       'Antigravity',
       '3 payload conflicts',
       '7 without an estimate',
+      '2 of 9 records priced',
       'Price feed overdue',
       '2 queued · 6 awaiting verification',
       '2 missing model',

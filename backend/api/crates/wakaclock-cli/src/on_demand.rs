@@ -245,6 +245,32 @@ pub async fn recover(config: &Config, api: &ApiClient) -> Outcome<Value> {
     recover_inner(config, api, false).await
 }
 
+// The start of the last complete pass, isolated by destination and owner.
+// Persist the lower bound before scanning: an interrupted pass must never
+// advance it, even if capture-state.json was already refreshed.
+const EDITOR_CHECKPOINT: &str = "editor-complete-at";
+
+pub(crate) fn editor_checkpoint(api: &ApiClient) -> Outcome<Option<chrono::DateTime<chrono::Utc>>> {
+    if !editor_invocation() {
+        return Ok(None);
+    }
+    let path = scope_directory(&api.queue_scope())?.join(EDITOR_CHECKPOINT);
+    if path.is_symlink() {
+        return Err("editor_checkpoint_symlink".into());
+    }
+    match fs::read_to_string(path) {
+        Ok(value) => {
+            let t = value.trim().parse::<chrono::DateTime<chrono::Utc>>()?;
+            if t > chrono::Utc::now() {
+                return Err("editor_checkpoint_in_future".into());
+            }
+            Ok(Some(t))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub async fn editor(config: &Config, api: &ApiClient) -> Outcome<Value> {
     if !editor_invocation()
         || std::env::var("WAKACLOCK_API_KEY")
@@ -300,6 +326,12 @@ async fn recover_inner(config: &Config, api: &ApiClient, editor: bool) -> Outcom
             }
         }
     }
+    let started = chrono::Utc::now();
+    let checkpoint = directory.join(EDITOR_CHECKPOINT);
+    if editor && owns_worker && enabled && editor_checkpoint(api)?.is_none() {
+        let since = crate::capture_service::initial_editor_floor(api, started);
+        crate::native_spool::persist_checkpoint(&checkpoint, &since.to_rfc3339())?;
+    }
     let mut usage_deferred = false;
     let scan = if owns_worker && enabled {
         if request.try_exists()? && !claimed.try_exists()? {
@@ -312,7 +344,7 @@ async fn recover_inner(config: &Config, api: &ApiClient, editor: bool) -> Outcom
                 .map(|state| {
                     !capture_caught_up(&state)
                         || state["broker_handoff"]["pending"].as_u64().unwrap_or(0) > 0
-                        || state["status"] == "unavailable"
+                        || state["status"] != "fresh"
                 })
         } else {
             collect(api, began).await
@@ -354,6 +386,9 @@ async fn recover_inner(config: &Config, api: &ApiClient, editor: bool) -> Outcom
             .usage_queue_status(chrono::Utc::now().timestamp())?
             .pending
             > 0;
+    }
+    if editor && owns_worker && enabled && !more && !usage_deferred {
+        crate::native_spool::persist_checkpoint(&checkpoint, &started.to_rfc3339())?;
     }
     if owns_worker && enabled && claimed.try_exists()? {
         fs::remove_file(&claimed)?;

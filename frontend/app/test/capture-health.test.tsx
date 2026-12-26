@@ -23,6 +23,7 @@ it('keeps missing evidence separate from a drained queue', () => {
   expect(screen.getAllByText('Unknown')).toHaveLength(3);
   expect(screen.getByText('0')).toBeVisible();
   expect(screen.getByText(/Last known/)).toBeVisible();
+  expect(screen.getByText(/open VS Code to check for unread files/)).toBeVisible();
 });
 it('shows retry timing at the snapshot and the last network failure', () => {
   render(
