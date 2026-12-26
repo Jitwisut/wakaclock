@@ -1,0 +1,19 @@
+# The production builder copies only the Rust workspace and its migrations.
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!src/
+!src/**
+!migrations/
+!migrations/**
+**/target
+**/.git
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/.aws
+**/.ssh

@@ -18,6 +18,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  production-image:
+    name: Production Compose and isolated image checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Compose with generated credentials
+        run: python3 -B -m unittest discover -s deployment/production -p test_preflight.py -v
+      - name: Check production build context with disposable fixtures
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          output=$(mktemp -d)
+          mkdir -p "$fixture/backend/api/src" "$fixture/docs"
+          cp backend/api/Dockerfile.dockerignore "$fixture/backend/api/"
+          printf 'FROM scratch\nCOPY . /\n' > "$fixture/backend/api/Dockerfile"
+          touch "$fixture"/{.env,unrelated,wakatime-api-routes.json} \
+            "$fixture"/docs/{phase-10-feature-matrix.json,wakatime-compatibility-manifest.json,other.json} \
+            "$fixture"/backend/api/{.env,src/.env.local,src/private.pem,src/lib.rs}
+          docker buildx build -f "$fixture/backend/api/Dockerfile" --output "type=local,dest=$output" "$fixture"
+          (cd "$output" && find . -type f | LC_ALL=C sort) | diff -u - <(printf '%s\n' \
+            ./backend/api/src/lib.rs ./docs/phase-10-feature-matrix.json \
+            ./docs/wakatime-compatibility-manifest.json ./wakatime-api-routes.json)
+      - name: Build and inspect without starting services
+        run: |
+          set -eu
+          docker build -f backend/api/Dockerfile -t atoaxis-backend:ci .
+          options=(--rm --pull=never --network=none --read-only --user 65532:65532
+            --cap-drop ALL --security-opt no-new-privileges:true)
+          docker run "${options[@]}" --entrypoint /bin/sh atoaxis-backend:ci -ec '
+            for bin in "$@"; do
+              test -x "/usr/local/bin/$bin"
+              libs=$(ldd "/usr/local/bin/$bin")
+              if echo "$libs" | grep -q "not found"; then exit 1; fi
+            done
+          ' check $(awk '/^COPY --from=builder/ {sub(".*/", "", $NF); print $NF}' backend/api/Dockerfile)
+          docker run "${options[@]}" --entrypoint /usr/local/bin/ingest-state-backfill atoaxis-backend:ci --help
+
   frontend:
     name: Frontend validate and production build
     runs-on: ubuntu-latest

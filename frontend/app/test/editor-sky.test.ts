@@ -46,7 +46,10 @@ function bounds(geometry: BufferGeometry) {
     const x = position.getX(index);
     const y = position.getY(index);
     const z = position.getZ(index);
-    expect(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)).toBe(true);
+    // Check every vertex without creating a Vitest matcher for each one.
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new Error(`Non-finite vertex ${index} (${x}, ${y}, ${z})`);
+    }
     low = Math.min(low, y);
     high = Math.max(high, y);
     reach = Math.max(reach, Math.hypot(x, z));
