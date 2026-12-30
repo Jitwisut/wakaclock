@@ -180,6 +180,9 @@ class Lab:
                 self.running()
                 return request(self.ports[port], "/ready")[0] == 200
             wait(ready)
+        self.prepare_accounts()
+
+    def prepare_accounts(self):
         if not self.sustained:
             self.register()
             return

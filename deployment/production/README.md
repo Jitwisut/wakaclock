@@ -282,3 +282,6 @@ cd backend/api && RABBITMQ_TEST_URL='amqp://wakaclock:wakaclock-dev-password@127
 การทดสอบ [Phase 11 บน release build](LOAD_TEST.md#phase-11-เปิด-dashboard-พร้อมกันหลายบัญชี)
 เปิด Dashboard พร้อมกันสี่บัญชีในระบบแยก ตรวจผลการรีเฟรชและการส่งข้อมูลซ้ำ
 โดยไม่ต้องใช้บัญชีหรือปลายทาง production
+
+สำหรับการวัดโหลด HTTP 100–1,000 บัญชี ให้ใช้ [Phase 12](LOAD_TEST.md#phase-12-ทดสอบความจุ-dashboard-ผ่าน-http)
+ในระบบแยก ตรวจจำนวนผู้ใช้ที่ได้ยอดครบภายในรอบพร้อมอัตราผิดพลาดและผลหลังส่งซ้ำ
