@@ -102,3 +102,39 @@ Worker ประมวลผลได้ครั้งละไม่เกิ�
 การใช้ connection ซ้ำจำกัดอยู่ในงานเดียวกันของ poll หลังยืนยันการปลด lock แล้ว
 ทุกครั้งยังตรวจสถานะบัญชีภายใต้ lock ใหม่ก่อนเขียน การทดสอบนี้วัดถึงขั้นเก็บ fact
 และสร้างงานตามสัญญาเดิม ยังต้องวัด worker ประมวลผล session และการอัปเดต Dashboard แยกต่างหาก
+
+## Phase 10 วัดเวลาถึงหน้า Dashboard
+
+ใช้เงื่อนไข Docker และพอร์ตเดียวกับ Phase 9 ห้ามรันซ้อนกัน ติดตั้ง dependency ของ frontend
+และ Google Chrome ไว้ก่อน ใช้ binary จาก source ที่กำลังวัด รันจากรากโครงการ
+
+```bash
+(cd backend/api && cargo build --locked -p wakaclock-server --features kafka \
+  --bin wakaclock-server --bin heartbeat-enrichment --bin ai-usage-ingest \
+  --bin job-worker --bin ai-session-worker --bin projection-worker)
+python3 -B -m unittest discover -s deployment/production -p test_dashboard_latency.py
+PHASE10_DASHBOARD=1 python3 -B deployment/production/dashboard_latency.py
+```
+
+- เปิด Next ในโฟลเดอร์ชั่วคราวแยก ใช้ session จำลองใน Chrome สองบริบท
+  ตรวจธีม Classic และ Cinema ที่หน้าเปิดค้างก่อนส่งข้อมูล ช่วง 30 วัน UTC
+- ส่ง 20 คำขอจาก 4 บัญชี ตรวจ 30 heartbeat กับ 30 usage ครบ 3 agent
+  ทวนซ้ำด้วย ID เดิม ตรวจใบรับ คิว ช่วงเวลา token และรหัสงานแยกตามบัญชี
+- เวลานับจากเริ่มส่งถึง ACK สุดท้าย และถึงรอบแรกที่ตรวจพบแต่ละผล
+  การสุ่มตรวจฐาน คิว งาน และ API ทำพร้อมกัน มีเวลารอตรวจและเวลาคำสั่ง Docker รวมอยู่
+  ห้ามนำเวลามาบวกกัน Dashboard อ่าน fact ได้โดยไม่ต้องรอ session job เสร็จ
+- ค่า visible_ms วัดถึง DOM หลังตรวจยอดเวลา token และ session ใน response พร้อมยอดบนการ์ด
+  ไม่มีการ reload ถ้ายังไม่เห็นใน 35 วินาทีจะรายงาน null และไม่ผ่าน
+  ค่ามัธยฐานและ p95 ของ API มาจากคำขออ่านซ้ำ 16 ครั้งหลังข้อมูลครบ
+  ผลจาก debug และ Next dev ใช้เทียบเฉพาะชุดทดสอบเดียวกัน
+
+หน้าหลักใช้รอบตรวจร่วมทุก 15 วินาทีหลังรอบก่อนจบ เฉพาะ query ที่เปิดใช้งาน
+อยู่ของบัญชีปัจจุบัน อ่านพร้อมกันไม่เกิน 2 query ในรอบนี้ ข้ามผลที่เพิ่งอ่าน
+หรือเพิ่งผิดพลาดใน 10 วินาทีล่าสุด หยุดเริ่มรอบใหม่เมื่อแท็บถูกซ่อนหรือออฟไลน์
+รอบเดิมของการ์ดสถานะยังอยู่ ระยะ 15 วินาทีจึงเป็นรอบตรวจ ไม่ใช่ SLA
+
+ตรวจจำนวน heartbeat และ Reported tokens บน DOM พร้อมตรวจผลตอบกลับของ
+ยอดสะสม สรุปรายวัน และโปรเจกต์ก่อนบันทึกเวลาสำเร็จ ใช้ยอดต่างกันในสองบริบท
+ทดสอบ หลังส่งซ้ำรอ offset รวมของ heartbeat ที่ 60 และ usage ที่ 30 โดย lag
+ของทุก partition ต้องเป็นศูนย์ แล้วจึงตรวจฐานอีกครั้ง หากต้องย้อนการรีเฟรช
+ให้ใช้ frontend รุ่นก่อนเปลี่ยนหน้า Overview โดยไม่ต้องแก้ข้อมูลหรือคิว

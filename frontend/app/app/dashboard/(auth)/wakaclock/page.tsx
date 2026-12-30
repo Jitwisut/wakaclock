@@ -5,9 +5,15 @@
 
 import { LayoutSwitch } from '@/components/wakaclock/layout-switch';
 
+import { DashboardRefresh } from './components/dashboard-refresh';
 import * as Classic from './page.classic';
 import * as Native from './page.native';
 
 export default function WakaclockOverviewPage() {
-  return <LayoutSwitch classic={<Classic.default />} native={<Native.default />} />;
+  return (
+    <>
+      <DashboardRefresh />
+      <LayoutSwitch classic={<Classic.default />} native={<Native.default />} />
+    </>
+  );
 }
