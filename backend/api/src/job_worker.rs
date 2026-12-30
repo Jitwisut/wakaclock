@@ -69,6 +69,7 @@ pub async fn run() -> Result<()> {
         .postgres
         .clone()
         .context("job-worker requires POSTGRES_URL")?;
+    let migration_guard = postgres.migration_guard().await?;
     postgres
         .migrate()
         .await
@@ -78,6 +79,7 @@ pub async fn run() -> Result<()> {
         .migrate()
         .await
         .context("migrate ClickHouse before starting job-worker")?;
+    drop(migration_guard);
 
     let processor: Arc<dyn JobProcessor> = Arc::new(ReprocessProcessor {
         service: state.reprocess_service.clone(),

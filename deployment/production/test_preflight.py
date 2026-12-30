@@ -65,6 +65,15 @@ class ProductionConfig(unittest.TestCase):
                 path.write_text(source.replace(before, after, 1))
                 self.blocked()
 
+    def test_shutdown_deadline_is_enforced_before_start(self):
+        path = self.root / "compose.yaml"
+        original = path.read_text()
+        for override in ("", "stop_grace_period: 10s", "stop_grace_period: 60s\n  stop_signal: SIGKILL"):
+            with self.subTest(override=override), patch.object(gate, "compose_model") as launch:
+                path.write_text(original.replace("stop_grace_period: 60s", override))
+                self.blocked()
+                launch.assert_not_called()
+
     def test_original_template_without_optional_credentials(self):
         del self.values["INTERNAL_API_SECRET"]
         del self.values["ATOAXIS_OBJECT_STORE_S3_SESSION_TOKEN"]
