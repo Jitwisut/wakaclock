@@ -122,6 +122,8 @@ def compare(expected, actual, table):
 
 
 class Lab:
+    binaries = BIN
+
     def __init__(self, stack, sustained=False):
         self.sustained = sustained
         self.partitions = 2 if sustained else 1
@@ -170,7 +172,7 @@ class Lab:
         for name, port in [("wakaclock-server", "SERVER_PORT"), ("heartbeat-enrichment", "KAFKA_CONSUMER_HEALTH_PORT"),
                            ("ai-usage-ingest", "AI_USAGE_CONSUMER_HEALTH_PORT")]:
             log = self.stack.enter_context((self.root / name).open("wb"))
-            child = subprocess.Popen([BIN / name], cwd=self.root, env=self.env, stdout=log, stderr=log)
+            child = subprocess.Popen([self.binaries / name], cwd=self.root, env=self.env, stdout=log, stderr=log)
             self.children[name] = child
             self.stack.callback(self.shutdown, child)
 

@@ -278,3 +278,7 @@ cd backend/api && RABBITMQ_TEST_URL='amqp://wakaclock:wakaclock-dev-password@127
   config ฝั่ง ingest และต้องได้รับอนุมัติก่อน
 - Commits บน `features/kafka-rabbitmq-production-readiness` (R5 acceptance, provider contracts, CI readiness gates)
   ยังไม่ได้ merge เข้า main
+
+การทดสอบ [Phase 11 บน release build](LOAD_TEST.md#phase-11-เปิด-dashboard-พร้อมกันหลายบัญชี)
+เปิด Dashboard พร้อมกันสี่บัญชีในระบบแยก ตรวจผลการรีเฟรชและการส่งข้อมูลซ้ำ
+โดยไม่ต้องใช้บัญชีหรือปลายทาง production

@@ -138,3 +138,48 @@ PHASE10_DASHBOARD=1 python3 -B deployment/production/dashboard_latency.py
 ทดสอบ หลังส่งซ้ำรอ offset รวมของ heartbeat ที่ 60 และ usage ที่ 30 โดย lag
 ของทุก partition ต้องเป็นศูนย์ แล้วจึงตรวจฐานอีกครั้ง หากต้องย้อนการรีเฟรช
 ให้ใช้ frontend รุ่นก่อนเปลี่ยนหน้า Overview โดยไม่ต้องแก้ข้อมูลหรือคิว
+
+## Phase 11 เปิด Dashboard พร้อมกันหลายบัญชี
+
+ใช้เงื่อนไข Docker, Google Chrome และ dependency เดียวกับ Phase 10 รวมถึงการเว้นพอร์ต
+ทดสอบให้ว่าง ใช้เฉพาะ checkout ที่ตรวจสอบแล้วและ CARGO_TARGET_DIR แบบ absolute ที่เชื่อถือได้
+ห้ามรันพร้อม Phase 8–10 สคริปต์อ่าน release binary จาก target เดียวกับคำสั่ง build
+สำหรับการจำลองให้ใช้พื้นที่ทดสอบเดียวตลอดรอบ หลีกเลี่ยงการเขียนทับ binary ที่ใช้งานอยู่
+
+```bash
+(cd backend/api && CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  cargo build --release --locked -p wakaclock-server --features kafka \
+  --bin wakaclock-server --bin heartbeat-enrichment --bin ai-usage-ingest \
+  --bin job-worker --bin ai-session-worker --bin projection-worker)
+(cd deployment/production && python3 -B -m unittest test_load test_dashboard_latency test_dashboard_load)
+PHASE11_LOAD=1 python3 -B deployment/production/dashboard_load.py
+```
+
+ใช้ next build --webpack และ next start บน loopback ในสำเนาชั่วคราวที่ไม่รวมไฟล์ .env
+ตั้งค่า API สำหรับ validation โดยเฉพาะ เปิดหน้าแรกพร้อมกันใน Chrome 4 บริบท บัญชีละหนึ่งบริบท
+Classic และ Cinema อย่างละสองบัญชี แต่ละบัญชีมีข้อมูลของ Codex, Claude Code และ Antigravity
+ใช้ข้อมูลจำลองทั้งหมดและคง rate limit ของ API ไว้ ระหว่างสร้างบัญชีอาจรอกระจาย partition
+ให้สมดุล เริ่มจับเวลาเมื่อทั้งสี่หน้าแสดงสถานะว่างแล้ว
+
+1. ส่ง 20 คำขอต่อรอบจาก 8 thread รวม 6 รอบ รอให้ทุกบัญชีแสดงผลครบก่อนเริ่มรอบถัดไป
+   ในแต่ละรอบตรวจเวลาและ token แยกตามบัญชี ยอดรายวัน สะสม และโปรเจกต์ต้องตรงกัน
+   จำนวน heartbeat กับ Reported tokens บน DOM ต้องตรงกับข้อมูลที่ส่ง โดยไม่ reload
+2. เมื่อเห็นยอดครบแล้วส่งคำขอ Analytics พร้อมกัน 4 บัญชีด้วย barrier เทียบยอดทุกบัญชี
+   เก็บ HTTP status และจำนวน 429 แยกจากการโหลดใน browser
+3. ตรวจ 180 heartbeat และ 180 usage รวมทุกบัญชี แล้วส่งซ้ำทั้งชุดด้วย ID เดิม
+   รอให้ Kafka offset รวมถึง 360 สำหรับ heartbeat และ 180 สำหรับ usage ตรวจทุก partition
+   ต้องไม่มี lag หรือ DLQ เทียบ ID ช่วงเวลา token ใบรับ รหัสงานและ outbox ก่อนหลัง
+   ต้องไม่มีงานค้างและไม่มีการนับซ้ำ
+4. ผลสำเร็จลงท้ายด้วย verified=true และ exit code 0 เท่านั้น หากทดสอบล้มเหลว
+   ตรวจ stage ล่าสุดก่อนเริ่มใหม่ สคริปต์ปิด process และถอน volume ของชุดที่สร้างเมื่อออกตามปกติ
+
+ค่า visible วัดจากเริ่มส่งถึงตรวจพบยอดบนหน้าจอครบ 24 ตัวอย่าง
+browser_get นับเวลาตั้งแต่ Chrome เริ่ม GET ไปยัง API จนรับ response ครบ รวมการเปิดหน้าครั้งแรก
+simultaneous_analytics วัดคำขอพร้อมกัน 24 ตัวอย่าง แยกจากการตรวจหลัง replay
+ใช้ nearest rank ดังนั้น p99 ของ 24 ตัวอย่างเท่ากับค่าสูงสุด
+โหลดนี้ขึ้นกับเวลาตอบสนองของผู้ใช้จำลอง ใช้ประเมินความถูกต้องและความเร็วในขอบเขตที่วัด
+ยังไม่ครอบคลุม WAN, TLS, ข้อมูลสะสมระยะยาว หรือจำนวนผู้ใช้สูงสุดของ production
+
+สำหรับ Phase 11 ค่า drain_check_seconds ในบรรทัด concurrent รวมเวลารอหน้าจอและการอ่าน
+Analytics เพราะตรวจ offset หลังจบรอบ ให้ใช้ค่านี้ระบุเวลาที่ตรวจพบว่าคิวว่างเท่านั้น
+การวัดเวลาระบายคิวโดยตรงให้ใช้ Phase 9 และการแยกเวลาแต่ละขั้นให้ใช้ Phase 10

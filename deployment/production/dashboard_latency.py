@@ -11,7 +11,7 @@ import socket
 import subprocess
 import time
 
-from load_test import BIN, HOST, ROOT, STREAMS, Lab, emit, fixture, output, percentile, request, require, wait
+from load_test import HOST, ROOT, STREAMS, Lab, emit, fixture, output, percentile, request, require, wait
 
 APP = ROOT / "frontend/app"
 WORKERS = {"job-worker": "ATOAXIS_JOB_WORKER_HEALTH", "projection-worker": "PROJECTION_WORKER_HEALTH",
@@ -46,21 +46,34 @@ const lines = readline[Symbol.asyncIterator]();
   const cfg = JSON.parse((await lines.next()).value);
   const browser = await chromium.launch({channel:'chrome'});
   try {
-    const pages = [];
-    for (const [i, auth] of cfg.users.entries()) {
+    const errors = {};
+    const requests = [];
+    async function openPage(auth, i) {
+      const cinema = i % 2 === 1;
       const context = await browser.newContext({timezoneId:'UTC', locale:'en-US', serviceWorkers:'block'});
       await context.route('**/*', route => [cfg.web,cfg.api].includes(new URL(route.request().url()).origin)
         ? route.continue() : route.abort());
-      await context.addCookies([{name:'theme_preset', value:i?'cinema':'default', url:cfg.web}]);
+      await context.addCookies([{name:'theme_preset', value:cinema?'cinema':'default', url:cfg.web}]);
       await context.addInitScript(a => localStorage.setItem('wakaclock-session',JSON.stringify(a)),auth);
       const page = await context.newPage();
       const seen = [], totals = {};
       let navigations = 0;
       page.on('framenavigated', frame => { if(frame === page.mainFrame()) navigations++; });
+      const sent = new Map();
+      page.on('request', r => {
+        if (r.method()==='GET' && new URL(r.url()).origin===cfg.api) sent.set(r,performance.now());
+      });
+      page.on('requestfailed', r => {
+        if(sent.delete(r)) errors.network=(errors.network||0)+1;
+      });
+      page.on('requestfinished', r => {
+        if(sent.has(r)) requests.push(performance.now()-sent.get(r));
+        sent.delete(r);
+      });
       page.on('response', async response => {
         const url = new URL(response.url());
         if (url.origin !== cfg.api || response.request().method() !== 'GET') return;
-        if (!response.ok()) {console.error('GET',response.status(),url.pathname.split('/').at(-1));return;}
+        if (!response.ok()) {errors[response.status()]=(errors[response.status()]||0)+1;return;}
         if(url.pathname.endsWith('/summaries')) totals.days=(await response.json()).days.reduce((n,d)=>n+d.grand_total.total_seconds,0);
         if(url.pathname.endsWith('/projects/analytics')) totals.projects=(await response.json()).items.reduce((n,d)=>n+d.total_seconds,0);
         if(url.pathname.endsWith('/all_time_since_today')) totals.all=(await response.json()).data.total_seconds;
@@ -73,13 +86,17 @@ const lines = readline[Symbol.asyncIterator]();
       await page.getByText('No heartbeats were recorded in this range.',{exact:true}).first().waitFor({timeout:45000});
       if (!seen.length || seen.at(-1)[0] !== 0 || seen.at(-1)[1] > 0) throw Error('initial state');
       const preset = await page.evaluate(()=>document.body.dataset.themePreset);
-      if ((preset==='cinema') !== Boolean(i)) throw Error('unexpected theme '+preset);
-      pages.push({page,seen,totals,nav:()=>navigations,initial:navigations});
+      if ((preset==='cinema') !== cinema) throw Error('unexpected theme '+preset);
+      return {page,seen,totals,nav:()=>navigations,initial:navigations};
     }
+    const pages = [];
+    if (cfg.rounds) pages.push(...await Promise.all(cfg.users.map(openPage)));
+    else for (const [i, auth] of cfg.users.entries()) pages.push(await openPage(auth,i));
     console.log('ready');
-    const start = Number((await lines.next()).value);
-    await Promise.all(pages.map(async ({page,seen,totals,nav,initial},i) => {
-      const [seconds,tokens] = cfg.expected[i];
+    for (let round=0; round<(cfg.rounds||1); round++) {
+      const {start, expected} = JSON.parse((await lines.next()).value);
+      const views = await Promise.all(pages.map(async ({page,seen,totals,nav,initial},i) => {
+      const [seconds,tokens] = expected[i];
       const card = page.getByText('Reported tokens',{exact:true}).first();
       const end = start + 35000;
       while (Date.now()<end) {
@@ -89,13 +106,15 @@ const lines = readline[Symbol.asyncIterator]();
             && await page.locator('span').filter({hasText:new RegExp('^'+seconds+' *heartbeats$','i')}).first().isVisible()) {
           await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));
           if(nav()!==initial) throw Error('unexpected reload');
-          console.log(JSON.stringify({theme:i?'cinema':'classic',visible_ms:Date.now()-start,totals,reads:seen.length}));
-          return;
+          return {theme:i%2?'cinema':'classic',visible_ms:Date.now()-start,totals,reads:seen.length};
         }
         await page.waitForTimeout(100);
       }
-      console.log(JSON.stringify({theme:i?'cinema':'classic',last:seen.at(-1),visible_ms:null,totals,reads:seen.length}));
-    }));
+      return {theme:i%2?'cinema':'classic',last:seen.at(-1),visible_ms:null,totals,reads:seen.length};
+      }));
+      if(cfg.rounds) console.log(JSON.stringify({views,errors,requests:requests.splice(0)}));
+      else for(const view of views) console.log(JSON.stringify(view));
+    }
   } finally {await browser.close();readline.close();}
 })().catch(e=>{console.error(e.message.slice(0,350));process.exit(1)});
 """
@@ -106,12 +125,12 @@ class Dashboard(Lab):
         health = port()
         log = self.stack.enter_context((self.root / name).open("wb"))
         env = dict(self.env, **{prefix + "_PORT": health, prefix + "_HOST": HOST})
-        child = subprocess.Popen([BIN / name], cwd=self.root, env=env, stdout=log, stderr=log)
+        child = subprocess.Popen([self.binaries / name], cwd=self.root, env=env, stdout=log, stderr=log)
         self.children[name] = child
         self.stack.callback(self.shutdown, child)
         wait(lambda: not self.running() and request(health, "/ready")[0] == 200)
 
-    def frontend(self, web_port, api):
+    def frontend(self, web_port, api, production=False):
         dest = self.root / "web"
         for file in output("git", "-C", str(APP), "ls-files", "-co", "--exclude-standard", "-z").split("\0"):
             if not file or any(p.startswith(".env") for p in Path(file).parts):
@@ -125,7 +144,15 @@ class Dashboard(Lab):
         env = dict(PATH=os.environ["PATH"], HOME=str(self.root), NEXT_TELEMETRY_DISABLED="1",
                    NEXT_PUBLIC_WAKACLOCK_API_URL=api, ATOAXIS_VALIDATION_BUILD="1")
         log = self.stack.enter_context((self.root / "next.log").open("wb"))
-        child = subprocess.Popen(["node", "node_modules/next/dist/bin/next", "dev", "--webpack",
+        next_cli = ["node", "node_modules/next/dist/bin/next"]
+        if production:
+            env["NEXT_PUBLIC_APP_URL"] = f"http://{HOST}:{web_port}"
+            result = subprocess.run([*next_cli, "build", "--webpack"], cwd=dest, env=env,
+                                    stdout=log, stderr=log, timeout=600)
+            if result.returncode:
+                raise RuntimeError("isolated Next build failed: " + (self.root / "next.log").read_text()[-1200:])
+        mode = ["start"] if production else ["dev", "--webpack"]
+        child = subprocess.Popen([*next_cli, *mode,
                                   "-H", HOST, "-p", web_port], cwd=dest, env=env, stdout=log, stderr=log)
         self.stack.callback(self.shutdown, child)
         def ready():
@@ -175,7 +202,7 @@ class Dashboard(Lab):
         require(select.select([browser.stdout], [], [], 300)[0], "browser startup timeout")
         require(browser.stdout.readline().strip() == "ready", "browser startup")
         start = time.monotonic()
-        browser.stdin.write(str(int(time.time() * 1000)) + "\n")
+        browser.stdin.write(json.dumps(dict(start=int(time.time() * 1000), expected=cfg["expected"])) + "\n")
         browser.stdin.flush()
         self.wave("dashboard", 4, len(self.sent), self.sent)
         emit(ack_ms=round((self.last_ack-start)*1000))
