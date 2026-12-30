@@ -158,6 +158,7 @@ pub async fn today(
     let timezone = range.timezone.to_string();
     let wakatime_range = wakatime_range(&range, start, end);
 
+    let _permit = state.dashboard_load.enter(user_id).await?;
     let (raw_intervals, row, ai_session_seconds) = state
         .activity_timeline_service
         .status_bar_inputs(user_id, start, end)

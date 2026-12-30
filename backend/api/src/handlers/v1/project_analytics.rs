@@ -48,6 +48,7 @@ pub async fn list(
     let range = parse_range(&query.start, &query.end, query.timezone.as_deref())?;
     let sort = ProjectSort::parse(query.sort.as_deref()).map_err(bad_request)?;
     let order = SortOrder::parse(query.order.as_deref()).map_err(bad_request)?;
+    let _permit = state.dashboard_load.enter(user_id).await?;
     let response = state
         .project_analytics_service
         .list(

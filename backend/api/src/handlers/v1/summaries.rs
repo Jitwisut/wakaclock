@@ -48,6 +48,7 @@ pub async fn list(
         .validate_overrides()
         .map_err(|message| app_error(StatusCode::BAD_REQUEST, message))?;
 
+    let _permit = state.dashboard_load.enter(user_id).await?;
     let response = state
         .summary_service
         .get_wakatime_compatible(

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::infrastructure::app::AppState;
 use crate::middleware::auth;
-use crate::model::dashboard_analytics::DashboardAnalyticsResponse;
 use crate::model::date_range::ResolvedRange;
+use axum::response::{IntoResponse, Response};
 
 #[derive(Debug, Deserialize)]
 pub struct DashboardQuery {
@@ -27,7 +27,7 @@ pub async fn overview(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<DashboardQuery>,
-) -> Result<Json<DashboardAnalyticsResponse>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let user_id = auth::require_scoped_user(&state, &headers, "read_stats").await?;
     auth::check_analytics_rate_limit(&state, user_id)?;
 
@@ -43,17 +43,30 @@ pub async fn overview(
         )
     })?;
 
-    let response = state
-        .dashboard_analytics_service
-        .overview(user_id, &range)
-        .await
-        .map_err(|error| {
-            tracing::error!(error = %error, "dashboard analytics request failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Dashboard analytics request failed" })),
-            )
-        })?;
+    let body = state
+        .dashboard_load
+        .analytics(user_id, &range, async {
+            let response = state
+                .dashboard_analytics_service
+                .overview(user_id, &range)
+                .await
+                .map_err(dashboard_error)?;
+            serde_json::to_vec(&response)
+                .map(Into::into)
+                .map_err(dashboard_error)
+        })
+        .await?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response())
+}
 
-    Ok(Json(response))
+fn dashboard_error(error: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %error, "dashboard analytics request failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": "Dashboard analytics request failed" })),
+    )
 }

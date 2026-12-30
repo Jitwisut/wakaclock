@@ -1,9 +1,10 @@
 """Loopback-only release Dashboard capacity drill. No credentials or targets from the CLI."""
 import asyncio
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -138,12 +139,24 @@ class Capacity(Dashboard):
         emit(audit="replay" if replay else "seed", heartbeat=len(beats), usage=len(usage), jobs=len(jobs),
              tokens_including_cache=sum(self.sums.values()), offsets=self.offsets(), dlq=0)
 
-    async def stage(self, n, burst, bounded=False):
+    def admissions(self, offset):
+        with (self.root / "wakaclock-server").open("rb") as stream:
+            stream.seek(offset)
+            rows = [json.loads(line)["fields"] for line in stream if b'"dashboard_admitted"' in line]
+        require(rows, "no backend admission evidence")
+        peak = max(row["active"] for row in rows)
+        require(0 < peak <= 24, "backend read cap exceeded")
+        return dict(backend_peak=peak, backend_wait_ms=distribution([r["wait_us"]/1000 for r in rows]))
+
+    async def stage(self, n, burst, bounded=False, server_only=False):
         active = peak = 0
         panels = PANELS[:1] if burst else PANELS
         samples = {key: [] for key in panels}
-        limit = 64 if bounded else 2*n
-        slots = asyncio.Semaphore(limit)
+        require(not (bounded and server_only), "incompatible limits")
+        limit = 0 if server_only else (64 if bounded else 2*n)
+        slots = nullcontext() if server_only else asyncio.Semaphore(limit)
+        if server_only:
+            offset = (self.root / "wakaclock-server").stat().st_size
         queue_ms = []
         connector = aiohttp.TCPConnector(limit=limit)
         timeout = aiohttp.ClientTimeout(total=TIMEOUT, ceil_threshold=60)
@@ -197,11 +210,12 @@ class Capacity(Dashboard):
             elapsed = time.monotonic()-begin
         completed = [ms for ok, ms in users if ok]
         stats = summary([r for batch in samples.values() for r in batch], elapsed)
+        evidence = self.admissions(offset) if server_only else {}
         emit(mode="burst" if burst else "spread", users=n, peak_inflight=peak, elapsed_s=round(elapsed, 3),
              http_limit=limit, queue_ms=distribution(queue_ms),
              complete=len(completed), within_period=sum(ms <= PERIOD*1000 for ms in completed),
              page_ms=distribution(completed) if completed else None,
-             panels={p: summary(rows, elapsed) for p, rows in samples.items()}, **stats)
+             panels={p: summary(rows, elapsed) for p, rows in samples.items()}, **stats, **evidence)
         return stats["errors"]
 
     def recovered(self):
@@ -218,6 +232,11 @@ class Capacity(Dashboard):
     def run(self):
         self.binaries = Path(os.environ.get("CARGO_TARGET_DIR", ROOT/"backend/api/target")).resolve() / "release"
         self.env.update(ATOAXIS_PROJECTION_REBUILD_MODE="job")
+        server_only = os.getenv("PHASE13_BACKEND") == "1"
+        if server_only:
+            require(os.getenv("PHASE12_LIMIT64") != "1" and os.getenv("PHASE12_AUDIT_ONLY") != "1",
+                    "disable Phase 12 flags for backend capacity")
+            self.env["RUST_LOG"] = "warn,dashboard_admission=debug"
         self.boot()
         for name, prefix in WORKERS.items():
             self.worker(name, prefix)
@@ -233,11 +252,19 @@ class Capacity(Dashboard):
             emit(verified=True, audit_only=True)
             return
         bounded = os.environ.get("PHASE12_LIMIT64") == "1"
-        for n in (LEVELS[3:] if bounded else LEVELS[:3]):
+        levels = LEVELS[3:] if bounded else LEVELS[:3]
+        if server_only:
+            # Fail closed with an old binary or a missing tracing filter.
+            wait(self.recovered, 60)
+            self.admissions(0)
+            emit(preflight=100)
+            require(not asyncio.run(self.stage(100, True, server_only=True)), "warmup failed")
+            levels = (1000,)
+        for n in levels:
             for burst in (False, True):
                 wait(self.recovered, 60)
                 emit(start=n, burst=burst)
-                errors = asyncio.run(self.stage(n, burst, bounded))
+                errors = asyncio.run(self.stage(n, burst, bounded, server_only))
                 if errors:
                     time.sleep(5)
                 wait(self.recovered, 60)

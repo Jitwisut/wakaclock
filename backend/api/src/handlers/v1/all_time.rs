@@ -24,6 +24,7 @@ pub async fn get(
 ) -> Result<Json<AllTimeResponse>, (StatusCode, Json<serde_json::Value>)> {
     let user_id = auth::require_scoped_user(&state, &headers, "read_stats").await?;
 
+    let _permit = state.dashboard_load.enter(user_id).await?;
     let mut response = state
         .all_time_service
         .get_in_timezone(user_id, params.timezone.as_deref())

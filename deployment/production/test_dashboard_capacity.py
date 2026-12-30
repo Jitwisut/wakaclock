@@ -115,3 +115,53 @@ class HTTPChecks(unittest.IsolatedAsyncioTestCase):
                     self.assertGreater(emit.call_args.kwargs["status"]["queue_timeout"], 0)
                 finally:
                     release.set()
+
+    async def test_server_only_sends_over_64_and_requires_server_evidence(self):
+        import asyncio
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        from dashboard_capacity import Capacity
+
+        arrived = asyncio.Event()
+        count = 0
+
+        async def respond(req):
+            nonlocal count
+            count += 1
+            if count == 100:
+                arrived.set()
+            await asyncio.wait_for(arrived.wait(), 5)
+            with log.open("a") as stream:
+                print(json.dumps({"fields": {"message": "dashboard_admitted", "active": 24,
+                                             "wait_us": 2000}}), file=stream)
+            return web.json_response({})
+
+        app = web.Application()
+        app.router.add_get("/api/v1/dashboard/analytics", respond)
+        with TemporaryDirectory() as directory:
+            lab = object.__new__(Capacity)
+            lab.root = Path(directory)
+            log = lab.root / "wakaclock-server"
+            log.touch()
+            with self.assertRaises(RuntimeError):
+                lab.admissions(0)
+            async with TestServer(app, host="127.0.0.1") as server:
+                lab.accounts = list(range(100))
+                lab.tokens = {n: f"fixture{n}" for n in lab.accounts}
+                lab.sums = {n: 1 for n in lab.accounts}
+                lab.query = "timezone=UTC"
+                lab.ports = {"SERVER_PORT": server.port}
+                with patch("dashboard_capacity.emit") as emit, patch("dashboard_capacity.verify", return_value=True):
+                    self.assertEqual(await lab.stage(100, True, server_only=True), 0)
+                    result = emit.call_args.kwargs
+                    self.assertEqual(result["http_limit"], 0)
+                    self.assertEqual(result["peak_inflight"], 100)
+                    self.assertEqual(result["backend_peak"], 24)
+                    self.assertEqual(result["backend_wait_ms"]["p95_ms"], 2)
+            log.write_text(log.read_text().replace('"active": 24', '"active": 25'))
+            with self.assertRaises(RuntimeError):
+                lab.admissions(0)

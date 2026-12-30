@@ -240,3 +240,31 @@ PHASE12_CAPACITY=1 PHASE12_LIMIT64=1 python3 -B deployment/production/dashboard_
   ใช้งบ 15 วินาทีร่วมกันต่อคำขอ รวมทั้งคิวและเวลารับข้อมูล
 - หนึ่งหน้ามีหลายชุดคำขอ จึงอาจอ่านครบทุกส่วนแต่เกิน 15 วินาที ให้เทียบ within_period
   กับ complete และ users ทุกครั้ง ค่า p95 ของหน้าที่สำเร็จไม่รวมผู้ใช้ที่อ่านไม่ครบ
+
+## Phase 13 ทดสอบเพดานฝั่ง Backend
+
+เตรียม release binary และระบบแยกตาม Phase 11–12 ใช้ source เดียวกันสำหรับ API และ worker
+ต้องมี RAM และพื้นที่ว่างพอสำหรับ 1,000 บัญชี ใช้เฉพาะ Docker ชุดจำลองบน loopback
+ห้ามใช้ PHASE12_LIMIT64 หรือ PHASE12_AUDIT_ONLY ร่วมด้วย
+
+```bash
+(cd deployment/production && python3 -B -m unittest test_load test_dashboard_latency test_dashboard_load test_dashboard_capacity)
+PHASE12_CAPACITY=1 PHASE13_BACKEND=1 python3 -B deployment/production/dashboard_capacity.py
+```
+
+โหมดนี้ใช้ aiohttp TCPConnector(limit=0) และไม่มี semaphore ที่ client ในรอบอ่าน
+ยังจำลองลำดับโหลดทีละสองส่วนต่อบัญชีตามหน้า Dashboard และกำหนด timeout 15 วินาทีต่อ HTTP
+ตรวจใบรับและ ID ทั้งก่อนและหลังส่งซ้ำก่อนเริ่มทดสอบหนัก ตรวจว่ามี log dashboard_admission
+จาก Backend และทดสอบ Analytics พร้อมกัน 100 บัญชีก่อน หากไม่มีหลักฐานจะไม่เพิ่มโหลด
+จากนั้นทดสอบ 1,000 บัญชีแบบกระจาย 5 ส่วนใน 15 วินาที และ Analytics เริ่มพร้อมกัน
+คนละหนึ่งคำขอ ตรวจฐาน คิว งาน และ DLQ หลังจบทั้งสองรูปแบบ
+
+- http_limit=0 หมายถึงไม่มีเพดานรวมที่ตัวจำลอง peak_inflight คือจำนวน HTTP ฝั่งผู้ส่ง
+- backend_peak คือจำนวนงานอ่านที่ครองสิทธิ์พร้อมกันสูงสุดจากตัวอย่างเมื่อเข้าใช้งาน
+  backend_wait_ms คือเวลารอสิทธิ์ของงานที่ได้เข้าทำงาน ไม่รวม auth และเวลาทำ query
+  เปิด log เฉพาะชุดทดสอบ ไม่มี token หรือรหัสบัญชีในข้อมูลวัดคิว
+- ตรวจ status, errors, complete และ within_period พร้อมกันเสมอ
+  HTTP 503 อาจเกิดเมื่อคิวเต็มหรือรอเกินกำหนด ตรวจ readiness ก่อนสรุปสาเหตุ
+  verified=true แสดงผลตรวจความถูกต้อง ไม่ได้ยืนยันว่าไม่มี HTTP ล้มเหลว
+- ข้อมูลจริงอาจมีช่วงเวลายาวและจำนวนรายการมากกว่าชุดจำลอง
+  เวลาที่รายงานเป็นการอ่าน API บนเครื่องเดียว ไม่รวม TLS, WAN หรือการ render

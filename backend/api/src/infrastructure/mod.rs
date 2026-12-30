@@ -1,5 +1,6 @@
 pub mod app;
 pub mod contracts;
+pub(crate) mod dashboard_load;
 pub mod database;
 pub mod error_log;
 pub mod github;
