@@ -35,8 +35,40 @@ pub struct BatchOutcome {
 pub async fn process_batch(
     state: &Arc<AppState>,
     bus: &Arc<KafkaEventBus>,
+    deliveries: Vec<EventDelivery>,
+) -> Result<BatchOutcome> {
+    use futures::{stream, StreamExt};
+    let limit = state
+        .postgres
+        .as_ref()
+        .map_or(1, |pg| pg.max_connections().clamp(1, 2) as usize);
+    let batches = crate::infrastructure::kafka::partition_batches(deliveries);
+    // Await every active partition before handing any watermarks to the consumer.
+    let results = stream::iter(batches)
+        .map(|batch| process_serial(state, bus, batch))
+        .buffered(limit)
+        .collect::<Vec<_>>()
+        .await;
+    let mut merged = BatchOutcome::default();
+    for result in results {
+        let part = result?;
+        merged.committed.extend(part.committed);
+        merged.retry_partitions.extend(part.retry_partitions);
+        merged.retry_offsets.extend(part.retry_offsets);
+        merged.inserted += part.inserted;
+        merged.deduplicated += part.deduplicated;
+        merged.permanent_failures += part.permanent_failures;
+        merged.tombstoned += part.tombstoned;
+    }
+    Ok(merged)
+}
+
+async fn process_serial(
+    state: &Arc<AppState>,
+    bus: &Arc<KafkaEventBus>,
     mut deliveries: Vec<EventDelivery>,
 ) -> Result<BatchOutcome> {
+    let mut idle = None;
     deliveries.sort_by_key(|delivery| (delivery.partition, delivery.offset));
     let mut outcome = BatchOutcome::default();
     let mut blocked = BTreeSet::new();
@@ -90,7 +122,7 @@ pub async fn process_batch(
         // Hold the same account activity lock used by account deletion through
         // the availability check and ClickHouse write. A cached "active" result
         // is unsafe: a tombstone may commit between two records in one poll.
-        let account_lock = match postgres.account_activity_lock(tenant_id).await {
+        let account_lock = match postgres.lock_activity_on(tenant_id, idle.take()).await {
             Ok(lock) => lock,
             Err(_) => {
                 block_partition(&mut outcome, &mut blocked, &delivery);
@@ -151,6 +183,11 @@ pub async fn process_batch(
             .await
         {
             Ok(inserted) => {
+                idle = crate::infrastructure::postgres::release_activity_connection(
+                    account_lock,
+                    tenant_id,
+                )
+                .await;
                 metrics
                     .observe_insert(started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
                 if inserted == 0 {

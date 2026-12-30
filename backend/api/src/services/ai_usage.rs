@@ -580,6 +580,8 @@ impl AiUsageService {
         let mut unpriced = 0;
         let mut rows = Vec::with_capacity(deduped.len());
         let mut session_ids: Vec<String> = Vec::new();
+        // Scoped to this tenant and fact batch only. Never cache lookup failures.
+        let mut project_ids = HashMap::new();
 
         for record in &deduped {
             let event_time = record.occurred_at.timestamp().max(0) as u32;
@@ -604,13 +606,19 @@ impl AiUsageService {
                 session_ids.push(record.ai_session_id.clone());
             }
 
-            let project_id = match record.project_hint.as_deref() {
-                Some(project) if !project.trim().is_empty() => match self
+            let project_id = match record.project_hint.as_deref().map(str::trim) {
+                Some(project) if project_ids.contains_key(project) => project_ids[project],
+                Some(project) if !project.is_empty() => match self
                     .project_identity_service
                     .resolve_project_id(user_id, Some(project), None)
                     .await
                 {
-                    Ok(project_id) => project_id,
+                    Ok(project_id) => {
+                        if identity_client.is_some() {
+                            project_ids.insert(project, project_id);
+                        }
+                        project_id
+                    }
                     Err(error) => {
                         // The hint is privacy-safe but its resolved project_id is
                         // part of the analytics meaning of this fact. Do not

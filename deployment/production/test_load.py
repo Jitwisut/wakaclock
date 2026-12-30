@@ -45,3 +45,23 @@ class LoadChecks(unittest.TestCase):
         for report in ("", "topic 0 7 9 0", "topic 1 5 5 0", "topic 0 5 5 0\ntopic 1 6 6 0"):
             with self.assertRaises(RuntimeError):
                 load.parse_offsets(report, "topic")
+
+    def test_partition_watermarks_cannot_cancel_each_other(self):
+        rows = "topic 0 12 15 3\ntopic 1 8 11 3"
+        self.assertEqual(load.parse_offsets(rows, "topic", 2), (20, 26, 6))
+        pending = "topic 0 - 2 -\ntopic 1 8 8 0"
+        self.assertEqual(load.parse_offsets(pending, "topic", 2), (None, 10, None))
+        for text in ("topic 0 5 6 1", "topic 0 5 6 1\ntopic 0 3 3 0",
+                     "topic 0 7 6 0\ntopic 1 3 4 0"):
+            with self.assertRaises(RuntimeError):
+                load.parse_offsets(text, "topic", 2)
+
+    def test_replayed_ids_use_their_own_credentials(self):
+        lab = object.__new__(load.Lab)
+        lab.ports = {"SERVER_PORT": "1234"}
+        lab.tokens = {"one": "first", "two": "second"}
+        rows = load.fixture("ai", 0, 1700000000)
+        with patch.object(load, "request", return_value=(503, None)) as send:
+            for owner in ("one", "two", "one"):
+                lab.hit((owner, "ai", rows))
+        self.assertEqual([call.args[3] for call in send.call_args_list], ["first", "second", "first"])

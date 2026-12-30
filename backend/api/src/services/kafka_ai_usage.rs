@@ -82,6 +82,39 @@ pub async fn process_batch(
     bus: &Arc<KafkaEventBus>,
     deliveries: Vec<EventDelivery>,
 ) -> Result<BatchOutcome> {
+    use futures::{stream, StreamExt};
+    let limit = state
+        .postgres
+        .as_ref()
+        .map_or(1, |pg| pg.max_connections().clamp(1, 2) as usize);
+    let batches = crate::infrastructure::kafka::partition_batches(deliveries);
+    // Await every active partition before handing any watermarks to the consumer.
+    let results = stream::iter(batches)
+        .map(|batch| process_serial(state, bus, batch))
+        .buffered(limit)
+        .collect::<Vec<_>>()
+        .await;
+    let mut merged = BatchOutcome::default();
+    for result in results {
+        let part = result?;
+        merged.committed.extend(part.committed);
+        merged.retry_partitions.extend(part.retry_partitions);
+        merged.retry_offsets.extend(part.retry_offsets);
+        merged.inserted += part.inserted;
+        merged.deduplicated += part.deduplicated;
+        merged.permanent_failures += part.permanent_failures;
+        merged.tombstoned += part.tombstoned;
+        merged.jobs_created += part.jobs_created;
+    }
+    Ok(merged)
+}
+
+async fn process_serial(
+    state: &Arc<AppState>,
+    bus: &Arc<KafkaEventBus>,
+    deliveries: Vec<EventDelivery>,
+) -> Result<BatchOutcome> {
+    let mut idle = None;
     let mut outcome = BatchOutcome::default();
     let mut blocked = BTreeSet::new();
     let mut valid: BTreeMap<(i32, uuid::Uuid, String), Vec<ValidUsage>> = BTreeMap::new();
@@ -163,7 +196,7 @@ pub async fn process_batch(
         // Keep the account activity lock until facts and the reconcile job are
         // both durable. This closes the race where deletion could purge
         // ClickHouse and then a consumer writes an old Kafka record afterward.
-        let mut account_lock = match postgres.account_activity_lock(user_id).await {
+        let mut account_lock = match postgres.lock_activity_on(user_id, idle.take()).await {
             Ok(lock) => lock,
             Err(_) => {
                 let first = records.first().expect("non-empty usage group");
@@ -319,6 +352,11 @@ pub async fn process_batch(
         let event_ids = sorted_event_ids(&records);
         match create_reconcile_job(user_id, &session_id, &event_ids, &mut account_lock).await {
             Ok(created) => {
+                idle = crate::infrastructure::postgres::release_activity_connection(
+                    account_lock,
+                    user_id,
+                )
+                .await;
                 if created {
                     outcome.jobs_created += 1;
                 }

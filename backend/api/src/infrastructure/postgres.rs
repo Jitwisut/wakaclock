@@ -72,6 +72,27 @@ fn account_activity_lock_key(user_id: uuid::Uuid) -> String {
     format!("account-delete:v1:{user_id}")
 }
 
+/// Only constructed after PostgreSQL positively confirms release of the account lock.
+pub(crate) struct IdleActivityConnection(deadpool_postgres::ClientWrapper);
+
+#[cfg(feature = "kafka")]
+pub(crate) async fn release_activity_connection(
+    client: deadpool_postgres::ClientWrapper,
+    user_id: uuid::Uuid,
+) -> Option<IdleActivityConnection> {
+    let key = account_activity_lock_key(user_id);
+    let released = client
+        .query_one(
+            "SELECT pg_advisory_unlock(hashtextextended($1, $2))",
+            &[&key, &ACCOUNT_ACTIVITY_LOCK_NAMESPACE],
+        )
+        .await
+        .ok()?
+        .try_get::<_, bool>(0)
+        .ok()?;
+    released.then_some(IdleActivityConnection(client))
+}
+
 pub struct PostgresClient {
     pool: Pool,
     max_connections: u32,
@@ -155,7 +176,20 @@ impl PostgresClient {
         &self,
         user_id: uuid::Uuid,
     ) -> Result<deadpool_postgres::ClientWrapper> {
-        let client = deadpool_postgres::Object::take(self.transaction_client().await?);
+        self.lock_activity_on(user_id, None).await
+    }
+
+    /// Workers may reuse a detached connection from this poll after an explicit unlock.
+    /// Cancellation or a failed query drops the connection; it never returns to the pool.
+    pub(crate) async fn lock_activity_on(
+        &self,
+        user_id: uuid::Uuid,
+        idle: Option<IdleActivityConnection>,
+    ) -> Result<deadpool_postgres::ClientWrapper> {
+        let client = match idle {
+            Some(IdleActivityConnection(client)) if !client.is_closed() => client,
+            _ => deadpool_postgres::Object::take(self.transaction_client().await?),
+        };
         let lock_key = account_activity_lock_key(user_id);
         client
             .query_one(

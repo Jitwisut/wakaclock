@@ -146,6 +146,32 @@ impl EventBus for KafkaEventBus {
     }
 }
 
+fn last_delivered_offsets(deliveries: &[EventDelivery]) -> BTreeMap<i32, i64> {
+    deliveries
+        .iter()
+        .map(|item| (item.partition, item.offset))
+        .collect()
+}
+
+/// Preserve serial ordering when a tenant spans partitions (e.g. after repartitioning).
+/// Each partition is owned by exactly one future; only the caller commits offsets.
+pub(crate) fn partition_batches(deliveries: Vec<EventDelivery>) -> Vec<Vec<EventDelivery>> {
+    let mut owners = BTreeMap::new();
+    for item in &deliveries {
+        if owners
+            .insert(item.event.tenant_id, item.partition)
+            .is_some_and(|previous| previous != item.partition)
+        {
+            return vec![deliveries];
+        }
+    }
+    let mut groups = BTreeMap::<i32, Vec<EventDelivery>>::new();
+    for item in deliveries {
+        groups.entry(item.partition).or_default().push(item);
+    }
+    groups.into_values().collect()
+}
+
 /// Manual-offset consumer used by the heartbeat enrichment and verification
 /// workers.  A malformed record is sent to the metadata-only DLQ before its
 /// source offset is committed; valid records are returned to the worker, which
@@ -498,15 +524,20 @@ impl EventConsumer for KafkaEventConsumer {
                 offset: message.offset(),
                 event,
             });
+        }
+        // This is telemetry only. A synchronous broker round trip for every
+        // message consumes the poll budget and fragments session batches.
+        // Sample the last delivered offset once per partition, never commit it.
+        for (partition, offset) in last_delivered_offsets(&deliveries) {
             if let Ok((_, high_watermark)) = self.consumer.fetch_watermarks(
                 &self.source_topic,
-                message.partition(),
+                partition,
                 Duration::from_millis(100),
             ) {
-                let next_offset = message.offset().saturating_add(1);
+                let next_offset = offset.saturating_add(1);
                 let lag = high_watermark.saturating_sub(next_offset).max(0) as u64;
                 self.metrics
-                    .observe_partition_lag(&self.source_topic, message.partition(), lag);
+                    .observe_partition_lag(&self.source_topic, partition, lag);
             }
         }
         let dlq_count = dlq_offsets.len();
@@ -817,6 +848,33 @@ mod tests {
                 serde_json::json!({}),
             ),
         }
+    }
+
+    #[test]
+    fn partition_work_keeps_order_and_never_splits_a_tenant() {
+        let topic = EventTopic::Heartbeat;
+        let rows = vec![
+            delivery(topic, 1, 3),
+            delivery(topic, 0, 2),
+            delivery(topic, 1, 4),
+        ];
+        assert_eq!(
+            last_delivered_offsets(&rows),
+            BTreeMap::from([(0, 2), (1, 4)])
+        );
+        let batches = partition_batches(rows);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0][0].partition, 0);
+        assert_eq!(
+            batches[1].iter().map(|d| d.offset).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        let first = delivery(topic, 0, 8);
+        let mut other = delivery(topic, 1, 2);
+        other.event.tenant_id = first.event.tenant_id;
+        let batches = partition_batches(vec![first, other]);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), 2);
     }
 
     #[test]
