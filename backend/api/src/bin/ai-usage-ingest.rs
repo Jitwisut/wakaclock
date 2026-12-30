@@ -34,8 +34,13 @@ mod enabled {
             .migrate()
             .await
             .context("migrate PostgreSQL before starting AI usage fact-sink")?;
+        state.project_merge_repo.migrate().await?;
         state.ai_usage_repo.migrate().await?;
-        state.project_identity_repo.migrate().await?;
+        // Heartbeat and analytics writers own their own column migrations.
+        state
+            .project_identity_repo
+            .migrate_identity_tables()
+            .await?;
         drop(migration_guard);
 
         let event_config = state

@@ -335,14 +335,7 @@ def update(provider, prior, docs, now):
     for model in sorted(set(rows) | set(models)):
         timeline = models.setdefault(model, {"versions": [], "pending": True})
         versions = timeline["versions"]
-        # The end of the confirmed interval is not the date of a price increase.
-        # Cached rate corroborated by https://community.openai.com/t/1391726
-        if model == "gpt-5.6-sol" and not versions and any(
-                d == "2026-08-21" and "GPT-5.6 Sol now costs $4 per million input tokens and $20" in t
-                and "at least through November 21, 2026" in t for d, t in items):
-            promo = dict(rates=[4000000, 400000, 20000000, 0, 0], threshold=272000,
-                         long=[8000000, 800000, 30000000, 0, 0], through="2026-11-21")
-            versions.append(version("2026-08-21", promo, sources, True))
+        # Promotional input/output alone cannot establish historical cache rates.
         old = versions[-1] if versions else None
         row = rows.get(model)
         if old and row and all(row[k] == old[k] for k in row):
@@ -405,12 +398,21 @@ def sync(root, get=fetch, now=None):
         if state["schema"] != 1:
             raise ValueError("unknown schema")
         feeds = state["providers"]
-        for feed in feeds.values():
+        verified = set()
+        for provider, feed in feeds.items():
             for timeline in feed["models"].values():
                 for v in timeline["versions"]:
                     data = {k: value for k, value in v.items() if k != "digest"}
                     if v["digest"] != sha(encode(data)):
                         raise ValueError("modified historical version")
+                    if set(v["sources"]) != set(SOURCES[provider]):
+                        raise ValueError("unexpected historical source")
+                    for digest in v["sources"].values():
+                        if digest in verified:
+                            continue
+                        if not re.fullmatch("[0-9a-f]{64}", digest) or sha((evidence / digest).read_bytes()) != digest:
+                            raise ValueError("missing or modified historical evidence")
+                        verified.add(digest)
         errors = {}
         for provider, urls in SOURCES.items():
             try:
@@ -437,7 +439,7 @@ def sync(root, get=fetch, now=None):
                 if old_data != payload:
                     atomic(snapshots / (sha(old_data) + ".json"), old_data)
             atomic(path, payload)
-        report = {"errors": errors}
+        report = {"errors": errors, "history_sha256": sha(payload) if feeds else None}
         for provider, feed in feeds.items():
             models = feed["models"]
             pending = sorted(m for m, t in models.items() if t["pending"])
@@ -447,10 +449,50 @@ def sync(root, get=fetch, now=None):
         return report
 
 
+def healthy(root, now):
+    """Independent of API readiness. Pending models are reported separately."""
+    try:
+        status = json.loads((root / "status.json").read_bytes())
+        data = (root / "history.json").read_bytes()
+        if len(data) > 2_000_000 or sha(data) != status["history_sha256"]:
+            return False
+        catalog = json.loads(data)
+        return catalog["schema"] == 1 and not status["errors"] and all(
+            status[name]["active"] > 0
+            and status[name]["checked_at"] == catalog["providers"][name]["checked_at"]
+            and 0 <= now - status[name]["checked_at"] <= 48 * 3600
+            for name in SOURCES
+        )
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+
+
+def daily(root, wait=time.sleep):
+    while True:
+        try:
+            status = sync(root)
+            print(json.dumps(status, sort_keys=True), flush=True)
+            failed = bool(status["errors"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # Never log a document, rate candidate or environment on errors.
+            print(json.dumps({"sync_error": type(exc).__name__}), flush=True)
+            failed = True
+        wait(3600 if failed else 86400)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=ROOT)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--daily", action="store_true")
+    mode.add_argument("--health", action="store_true")
+    args = parser.parse_args()
     os.umask(0o077)
-    status = sync(parser.parse_args().directory)
-    print(json.dumps(status, sort_keys=True))
-    sys.exit(int(bool(status["errors"])))
+    if args.health:
+        sys.exit(int(not healthy(args.directory, int(time.time()))))
+    if args.daily:
+        daily(args.directory)
+    else:
+        status = sync(args.directory)
+        print(json.dumps(status, sort_keys=True))
+        sys.exit(int(bool(status["errors"])))

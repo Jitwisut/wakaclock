@@ -4,6 +4,7 @@
 use super::{pricing, AiUsageRecord};
 use chrono::NaiveDate;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::PathBuf};
 use wakaclock_core::ai::TokenSource;
 
@@ -39,6 +40,57 @@ pub(super) struct History {
 }
 
 impl History {
+    // Python writes compact, sorted JSON. Verify the original version object
+    // (including its evidence URLs and optional fields) before projecting it
+    // into the smaller runtime representation.
+    fn verified(data: &[u8]) -> Option<Self> {
+        let raw: serde_json::Value = serde_json::from_slice(data).ok()?;
+        let mut history: Self = serde_json::from_value(raw.clone()).ok()?;
+        if history.schema != 1 {
+            return None;
+        }
+        history.providers.retain(|name, feed| {
+            let valid = feed.checked_at > 0
+                && feed.checked_at <= chrono::Utc::now().timestamp()
+                && feed.models.keys().all(|model| {
+                    raw["providers"][name]["models"][model]["versions"]
+                        .as_array()
+                        .is_some_and(|versions| versions.iter().all(Self::valid_version))
+                });
+            if !valid {
+                tracing::warn!("Invalid provider history; retaining usage without estimates");
+            }
+            valid
+        });
+        Some(history)
+    }
+
+    fn valid_version(value: &serde_json::Value) -> bool {
+        let Some(mut fields) = value.as_object().cloned() else {
+            return false;
+        };
+        let Some(serde_json::Value::String(digest)) = fields.remove("digest") else {
+            return false;
+        };
+        if !fields
+            .get("sources")
+            .and_then(|s| s.as_object())
+            .is_some_and(|sources| {
+                sources.len() == 2
+                    && sources.iter().all(|(url, hash)| {
+                        url.starts_with("https://")
+                            && hash.as_str().is_some_and(|s| {
+                                s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                    })
+            })
+        {
+            return false;
+        }
+        serde_json::to_vec(&fields)
+            .is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == digest)
+    }
+
     pub(super) async fn load() -> Option<Self> {
         let path = PathBuf::from(std::env::var_os("ATOAXIS_AI_PRICING_HISTORY")?);
         let snapshot = tokio::task::spawn_blocking(move || {
@@ -52,9 +104,7 @@ impl History {
             if data.len() > 2_000_000 {
                 return None;
             }
-            serde_json::from_slice::<Self>(&data)
-                .ok()
-                .filter(|h| h.schema == 1)
+            Self::verified(&data)
         })
         .await
         .ok()
@@ -176,6 +226,30 @@ impl History {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn invalid_version_only_blocks_its_provider() {
+        let mut version = json!({
+            "effective":"2020-01-01", "rates":[1,2,3,0,0], "transition":false,
+            "sources":{"https://example.test/prices":"a".repeat(64),
+                       "https://example.test/releases":"b".repeat(64)}
+        });
+        let encoded = serde_json::to_vec(&version).unwrap();
+        version["digest"] = json!(format!("{:x}", Sha256::digest(encoded)));
+        let feed =
+            json!({"checked_at":1, "models":{"model":{"pending":false,"versions":[version]}}});
+        let mut data =
+            json!({"schema":1,"providers":{"openai":feed,"google":feed,"anthropic":feed}});
+        let read = |data: &serde_json::Value| {
+            History::verified(&serde_json::to_vec(data).unwrap()).unwrap()
+        };
+        assert_eq!(read(&data).providers.len(), 3);
+        data["providers"]["google"]["models"]["model"]["versions"][0]["rates"][0] = json!(9);
+        let result = read(&data);
+        assert!(!result.providers.contains_key("google"));
+        assert_eq!(result.providers.len(), 2);
+    }
+
     #[test]
     fn selection_uses_event_day_and_blocks_ambiguous_or_stale_rates() {
         let version = |day, transition, rate| {

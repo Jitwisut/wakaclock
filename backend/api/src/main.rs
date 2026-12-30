@@ -58,14 +58,16 @@ async fn health_endpoint(state: Arc<AppState>) -> (axum::http::StatusCode, axum:
     (status, axum::Json(health))
 }
 
-async fn metrics_endpoint() -> (StatusCode, [(header::HeaderName, HeaderValue); 1], String) {
+async fn metrics_endpoint(
+    probes: tokio::sync::watch::Receiver<wakaclock_server::health::Snapshot>,
+) -> (StatusCode, [(header::HeaderName, HeaderValue); 1], String) {
     (
         StatusCode::OK,
         [(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
         )],
-        global_kafka_metrics().render_prometheus("api"),
+        global_kafka_metrics().render_prometheus("api") + &probes.borrow().metrics(),
     )
 }
 
@@ -252,8 +254,15 @@ async fn main() -> Result<()> {
         )
         .with_state(app_state.clone());
 
+    let probes = wakaclock_server::health::start(app_state.clone());
+    let readiness = probes.clone();
     let health_state = app_state.clone();
     let router = axum::Router::new()
+        .route("/live", axum::routing::get(|| async { StatusCode::OK }))
+        .route("/ready", axum::routing::get(move || {
+            let ok = readiness.borrow().ready();
+            async move { if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE } }
+        }))
         .route(
             "/health",
             axum::routing::get(move || health_endpoint(health_state.clone())),
@@ -282,26 +291,23 @@ async fn main() -> Result<()> {
     let port = app_state.config.server.port;
     let bind_addr = format!("{}:{}", host, port);
 
-    // The API exposes the same metadata-only registry on its local metrics
-    // endpoint. Deployments may scrape this listener directly or keep it behind
-    // an internal proxy; no tenant, path, payload or credential is ever emitted.
+    // Keep metrics off the public API listener.
     let metrics_host = app_state.config.brokers.ingest.metrics_host.clone();
     let metrics_port = app_state.config.brokers.ingest.metrics_port;
     let metrics_task = match tokio::net::TcpListener::bind((metrics_host.as_str(), metrics_port))
         .await
     {
         Ok(metrics_listener) => Some(tokio::spawn(async move {
-            let metrics_router =
-                axum::Router::new().route("/metrics", axum::routing::get(metrics_endpoint));
+            let metrics_router = axum::Router::new().route(
+                "/metrics",
+                axum::routing::get(move || metrics_endpoint(probes.clone())),
+            );
             if let Err(error) = axum::serve(metrics_listener, metrics_router).await {
                 tracing::warn!(%error, "metrics listener stopped");
             }
         })),
         Err(error) => {
-            // The primary API listener already exposes /metrics.  Keep startup
-            // compatible with local development where a second API replica may
-            // have claimed the optional internal scrape port.
-            tracing::warn!(%error, host = %metrics_host, port = metrics_port, "optional metrics listener unavailable; using API listener");
+            tracing::warn!(%error, host = %metrics_host, port = metrics_port, "internal metrics unavailable");
             None
         }
     };

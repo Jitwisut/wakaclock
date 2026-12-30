@@ -6,9 +6,15 @@
 
 | ไฟล์ | หน้าที่ |
 | --- | --- |
-| `compose.yaml` | API และ worker ทุกตัวจาก image เดียว (`backend/api/Dockerfile`, build `--features kafka`) |
+| `compose.yaml` | API และ Rust worker จาก image เดียว (`backend/api/Dockerfile`, build `--features kafka`) |
 | `.env.example` | รายชื่อตัวแปรและค่าโหมด broker ปลายทาง; copy เป็น `.env` (git-ignored) แล้วใส่ค่าจาก secret store |
 | `preflight.py` | ตรวจค่าและ Compose โดยปริยาย เปิดบริการเฉพาะเมื่อระบุ `--up` |
+
+## สำรองและกู้คืนก่อน rollout
+
+ดู [คู่มือสำรองและกู้คืน](RECOVERY.md) สำหรับการตรวจชุดสำรอง 8 ส่วน การกู้ลงระบบใหม่
+และการซ้อมด้วยข้อมูลจำลองใน Docker ให้เก็บ SHA-256 ของ manifest แยกจากสำเนา
+และตรวจสิทธิ์ ข้อมูลที่ถูกลบ ยอด และ offset ก่อนเปิดรับการเขียน
 
 ## ตรวจความพร้อมก่อน deploy ทุกครั้ง
 
@@ -46,6 +52,8 @@ python3 -B preflight.py
 
 ```bash
 docker build -f backend/api/Dockerfile -t atoaxis-backend:local .
+docker build -f deployment/production/monitor.Dockerfile -t atoaxis-monitor:local .
+docker build -f deployment/production/pricing.Dockerfile -t atoaxis-pricing:local .
 ```
 
 สำหรับการใช้งานจริงให้ระบุ `ATOAXIS_IMAGE` เป็นรุ่นที่ทดสอบบน staging แล้ว
@@ -58,7 +66,7 @@ Dockerfile จำกัด Cargo ทีละงาน แบ่ง codegen เ�
 ก่อน rollout ตรวจว่า UID นี้อ่านไฟล์ที่จำเป็นได้ และ API เข้าถึงได้ผ่าน proxy เท่านั้น
 ตัว API รับค่าในไฟล์ ส่วน worker รับเฉพาะรายการที่ระบุใน `x-worker-env` และพอร์ตตรวจสถานะ
 worker ไม่รับคีย์ลงนามของ API คีย์เปิดข้อมูล หรือสิทธิ์เรียก API ภายใน
-ทุกตัวใช้ `create_app_state` จึงยังต้องใช้ค่าฐานข้อมูล broker และ S3 ร่วมกันเมื่อเปิด job modes
+บริการ Rust ใช้ `create_app_state` จึงยังต้องใช้ค่าฐานข้อมูล broker และ S3 ร่วมกันเมื่อเปิด job modes
 การแยกสิทธิ์บัญชีของแต่ละบริการต้องตรวจที่ผู้ให้บริการด้วย
 
 หากมีปัญหาให้หยุด rollout แล้วคืน Compose และ image รุ่นก่อนพร้อมค่าจาก secret store ชุดเดิม
@@ -72,7 +80,7 @@ deploy ที่ตั้งค่าไม่ครบจึงล้มทั�
 
 | Service | Binary | หน้าที่ | Health (`/live`, `/ready`) |
 | --- | --- | --- | --- |
-| `api` | `wakaclock-server` | HTTP API ส่ง heartbeat/AI usage เข้า Kafka และสร้าง job ผ่าน outbox | `:8080/health` |
+| `api` | `wakaclock-server` | HTTP API ส่ง heartbeat/AI usage เข้า Kafka และสร้าง job ผ่าน outbox | `:8080/ready` |
 | `heartbeat-enrichment` | `heartbeat-enrichment` | โหมด kafka สำหรับ heartbeat | `:8082` (`KAFKA_CONSUMER_HEALTH_PORT`) |
 | `ai-usage-ingest` | `ai-usage-ingest` | โหมด kafka สำหรับ AI usage | `:8084` (`AI_USAGE_CONSUMER_HEALTH_PORT`) |
 | `job-worker` | `job-worker` | outbox relay และ reprocess jobs บน RabbitMQ | `:8081` (`ATOAXIS_JOB_WORKER_HEALTH_PORT`) |
@@ -82,9 +90,84 @@ deploy ที่ตั้งค่าไม่ครบจึงล้มทั�
 | `account-deletion` | `account-deletion` | ลบบัญชีผ่าน job + S3 proof | `:8087` (`ACCOUNT_DELETION_WORKER_HEALTH_PORT`) |
 | `heartbeat-enrichment` | `heartbeat-verifier` | โหมด verify สำหรับ heartbeat | `:8082` |
 | `ai-usage-ingest` | `ai-usage-verifier` | โหมด verify สำหรับ AI usage | `:8086` |
+| `monitor` | `monitor.py` | ตรวจสถานะและส่ง JSON ผ่าน HTTPS | `--health` ภายใน container |
+| `pricing-sync` | `ai_pricing_sync.py --daily` | อัปเดตตารางราคา API มาตรฐาน | `--health` ภายใน container |
 
 สอง stream เลือกโหมดแยกกันได้ แต่ละ stream ใช้ชื่อ service เดิมและเลือกเพียงหนึ่ง binary
-รวมทั้งหมด 8 services พอร์ตที่ซ้ำกันอยู่คนละ container เปิดให้ host เฉพาะ API ที่ 127.0.0.1
+รวมทั้งหมด 10 services พอร์ตที่ซ้ำกันอยู่คนละ container เปิดให้ host เฉพาะ API ที่ 127.0.0.1
+
+## การตรวจสถานะและการแจ้งเตือน
+
+ก่อนใช้ `preflight.py --up` ให้จัดเตรียมไฟล์ปกติ `/etc/atoaxis/monitor-webhook` จากระบบจัดการความลับ
+ใส่ URL แบบ HTTPS หนึ่งบรรทัด ไม่มี userinfo หรือ fragment กำหนด owner 65532 โหมด 0400/0600
+หรือ root กลุ่ม 65532 โหมด 0440 บนเครื่อง Docker แบบ local ตรวจว่า mount อ่านได้จาก UID 65532
+ตัว preflight ตรวจสิทธิ์ไฟล์ตอนเริ่มระบบ ส่วน monitor ตรวจรูปแบบ URL และตรวจ TLS เมื่อส่ง
+จำกัด egress ไปยังผู้รับที่กำหนด เก็บ URL ออกจาก .env, shell history และ log
+หากเปลี่ยนไฟล์แบบ atomic ให้สร้าง container ของ monitor ใหม่และใช้ volume เดิม
+
+- ใช้ `/live` ตรวจ HTTP process, `/ready` ควบคุม traffic และคง `/health` สำหรับ client เดิม
+  API เก็บผลทุก 15 วินาที ตอบ 503 จนมีผลครั้งแรกหรือเมื่อผลเก่า 45 วินาที
+  ตรวจ PostgreSQL, Redis เมื่อเปิด presence, ClickHouse ตามโหมดรับข้อมูล และ Kafka ในโหมด kafka
+  Kafka ในโหมด verify, RabbitMQ และ S3 แสดงปัญหาแยกโดยไม่ปิด API
+  ตรวจกับ broker และฐานข้อมูลในเวลาจำกัด การอ่าน metadata และ S3 HeadBucket ไม่ยืนยันสิทธิ์เขียน
+- จำกัด `api:9090/metrics` และพอร์ต worker ให้อยู่ในเครือข่าย Compose ห้าม proxy ออกสาธารณะ
+  ตรวจ Kafka จาก high watermark ลบ committed offset ของกลุ่มที่เลือก รวมทุก partition
+  ตรวจสิทธิ์อ่าน topic และ group เมื่อ lag ไม่ทราบค่า ห้ามปรับ offset เพื่อปิดการเตือน
+  ตรวจ RabbitMQ ด้วย passive declare เฉพาะจำนวน ready รวมคิว retry แยก DLQ และไม่รวม unacked
+- monitor ตรวจ API, worker ทั้ง 7 และข้อมูลราคาทั้ง 3 ค่ายทุกประมาณ 30 วินาที
+  แจ้งเมื่อผิดปกติ 3 รอบติดกัน รวมถึง lag ตั้งแต่ 1,000, backlog ตั้งแต่ 100, DLQ มากกว่า 0,
+  ราคาเกิน 48 ชั่วโมง แหล่งราคาขัดข้องหรือมีรุ่นรอตรวจ ตรวจ SHA ของประวัติราคาด้วย
+  ตัวนับความผิดพลาดที่เพิ่มขึ้นแจ้งทันทีหลังมีค่าฐาน แจ้งฟื้นเมื่อดี 2 รอบติดกัน
+  ข้อมูลที่ขาดไม่ถือว่าฟื้น ตรวจ worker readiness และ log ก่อนจัดการคิว ห้าม replay จากการเตือนอย่างเดียว
+- log เป็น JSON และส่ง POST แบบ application/json มี `system`, `signal`, `status` (firing/resolved),
+  `observed_at` (Unix seconds), `incident_id` และ `event_id` ผู้รับต้อง deduplicate ด้วย
+  `Idempotency-Key` ที่ตรงกับ event_id แล้วตอบ 2xx ไม่มีการตาม redirect ส่งตามลำดับสูงสุด 4 รายการต่อรอบ
+  เมื่อส่งไม่สำเร็จจะเก็บคิวและรออย่างน้อย 30 วินาที รองรับ Retry-After แบบวินาที
+  กรณีผู้รับบันทึกแล้วแต่การตอบกลับขาดหาย อาจได้รับรหัสเดิมอีกครั้ง
+- ใช้ monitor หนึ่งตัวต่อ volume `monitor-state` ซึ่งเก็บสถานะแจ้งเตือนและคิวส่งข้าม restart
+  ให้ระบบภายนอกเฝ้า container และพื้นที่ดิสก์ด้วย ตัวตรวจจะ unhealthy หากส่งล้มเหลวหรือรอบตรวจเก่าเกิน 120 วินาที
+  เมื่อย้อนรุ่นให้คืน Compose และ image ที่ตรงกัน เก็บ volume ทั้งคู่ไว้ ห้ามใช้ down -v กับ production
+
+ทดสอบ HTTPS เฉพาะ loopback ด้วย `PHASE6_HTTPS_TEST=1 python3 -B -m unittest discover -s deployment/production -p test_monitor.py`
+ชุด `test_health.py` ต้องใช้ project ชั่วคราวชื่อ phase6- ตามด้วยตัวอักษรเล็กหรือตัวเลขเท่านั้น
+ตั้ง `PHASE6_TEST_PROJECT` ให้ตรงกับ kafka-spike stack ที่มี topic ทั้งสองและ DLQ พร้อม binary แบบ kafka,
+job-worker และ image redis:7-alpine การทดสอบจะกำหนด offset ของกลุ่มทดสอบ เพิ่มข้อความจำลอง
+พักฐานข้อมูลและหยุด broker ชั่วคราว จึงต้องใช้ stack เปล่าแยกจากงานอื่น
+
+## ราคา AI ใน production
+
+`pricing-sync` เป็น Python container แยก ไม่มีไฟล์ .env หรือคีย์บริการ
+เปิด HTTPS ขาออกไปยัง developers.openai.com, platform.claude.com และ aistudio.google.com
+สำหรับราคาและประกาศจากผู้ให้บริการ ตัวอัปเดตทำงานทันทีเมื่อเริ่มและทุก 24 ชั่วโมง
+หากแหล่งข้อมูลขัดข้องจะลองอีกครั้งใน 1 ชั่วโมง ไม่มีการส่ง transcript หรือเรียกโมเดล
+
+Volume `atoaxis-production_ai-pricing` เก็บ `/catalog/data/history.json`, `status.json`,
+หลักฐานเอกสารตาม SHA-256 ใน `evidence/` และประวัติรุ่นก่อนใน `snapshots/`
+สำรองทั้ง volume ก่อนเปลี่ยนรุ่นและเก็บ digest ของ image ทั้งสอง ห้ามใช้ `down -v` กับ production
+มีเพียงตัวอัปเดตที่เขียนได้ API และ `ai-usage-ingest` อ่านโฟลเดอร์แบบ read-only
+ผ่าน `ATOAXIS_AI_PRICING_HISTORY=/catalog/data/history.json` โดยอ่านใหม่ต่อ batch
+การเปลี่ยน role เป็น verifier ยังคงสิทธิ์อ่านเท่าเดิม
+
+ราคาเป็นยอดประมาณการ USD เทียบเท่า API มาตรฐานตามวันที่ UTC ของเหตุการณ์
+หากหลักฐานราคาไม่พอ รุ่นยัง pending หรือเหตุการณ์เกิดหลังตรวจราคาครั้งล่าสุดเกิน 48 ชั่วโมง
+ระบบจะเก็บ usage โดยไม่มีราคา กรณีไฟล์เสียหรือยังไม่พร้อมจะไม่ถอยไปใช้ราคาใน binary
+ตัวอัปเดตไม่แก้แถวเก่า การตรวจรับที่มีอยู่เดิมยังตรวจสิทธิ์และ hash ก่อนเติมช่องว่างที่เข้าเกณฑ์
+
+ตรวจ `status.json` และ log ของ `pricing-sync` สำหรับ errors, pending และ checked_at แยกค่าย
+health จะไม่ผ่านเมื่อแหล่งใดผิดพลาด ข้อมูลขาดหรือเก่าเกิน 48 ชั่วโมง หรือ SHA ของไฟล์ไม่ตรง
+รุ่น pending รายตัวไม่ทำให้ทั้งระบบหยุด การรับ usage ไม่รอเว็บราคา แต่ `--wait` อาจรายงานว่า
+rollout ไม่สำเร็จ ตรวจบริการที่กำลังทำงานก่อนสั่งใหม่ หากต้องย้อนรุ่นให้หยุดตัวอัปเดตก่อน
+เก็บสำเนาปัจจุบัน แล้วคืนทั้ง volume จากสำเนาที่ตรวจแล้วร่วมกับ image รุ่นที่เข้ากันได้
+
+ทดสอบตัวอ่านและการตั้งค่าจากราก repo ด้วย `python3 -B -m unittest discover -s scripts -p test_ai_pricing_sync.py`
+และ `python3 -B -m unittest discover -s deployment/production -p test_preflight.py`
+ชุด `test_pricing.py` ใช้เฉพาะ project จำลองชื่อ `phase5-` ตามด้วยอักษรเล็กหรือตัวเลข
+กำหนด `PHASE5_TEST_PROJECT` และ `PHASE5_TEST_HISTORY` เป็นชื่อ project และไฟล์ประวัติทดสอบ
+ที่ยืนยันอัตราตัวอย่างวันที่ 20 ธ.ค. 2026 พร้อม binary `ai-usage-ingest` ที่ build ด้วย feature kafka
+ต้องมี PostgreSQL, ClickHouse, RabbitMQ และ Redpanda จาก docker-compose.kafka-spike.yml
+พร้อม topic wakaclock.ai-usage.v1 และ wakaclock.ingest.dlq.v1 อย่างละหนึ่ง partition
+ใช้ `python3 -B -m unittest discover -s deployment/production -p test_pricing.py -v`
+เฉพาะในระบบแยก ชุดนี้สร้างผู้ใช้และ token จำลองและส่งแต่ละรหัสซ้ำเพื่อตรวจยอด
 
 ## สิ่งที่ต้องมีก่อน deploy
 

@@ -21,6 +21,12 @@ impl ProjectIdentityRepository {
     /// Everything here is `IF NOT EXISTS`. There is no migration-tracking table on this
     /// database, so `migrate()` runs on every boot and must stay a no-op after the first.
     pub async fn migrate(&self) -> Result<()> {
+        self.migrate_identity_tables().await?;
+        self.add_project_columns().await
+    }
+
+    /// AI usage needs name resolution even before heartbeat tables exist.
+    pub async fn migrate_identity_tables(&self) -> Result<()> {
         // Deliberately a new table rather than an evolution of `wakaclock.projects`:
         // ClickHouse can only append columns to a sorting key, and this needs
         // (user_id, name) -> (user_id, project_id), which replaces a key column. Leaving
@@ -67,7 +73,10 @@ impl ProjectIdentityRepository {
             .execute()
             .await
             .context("Failed to create project_aliases table")?;
+        Ok(())
+    }
 
+    async fn add_project_columns(&self) -> Result<()> {
         // Nullable so existing rows stay valid: NULL means "not yet resolved", which is
         // exactly what every historical heartbeat is until PR 9.9 runs. Adding a nullable
         // column in ClickHouse is a metadata-only operation, so this is cheap even on a

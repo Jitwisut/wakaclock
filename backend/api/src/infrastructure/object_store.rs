@@ -122,6 +122,28 @@ impl S3ObjectStore {
     ) -> InfrastructureResult<()> {
         validate_object_key(key)?;
         let url = self.object_url(key)?;
+        self.send_signed_url(method, url, body, content_type).await
+    }
+
+    /// HeadBucket reads metadata only. A denied probe does not prove that
+    /// individual object operations are unavailable.
+    pub async fn head_bucket(&self) -> InfrastructureResult<()> {
+        let mut url = self.object_url("health")?;
+        url.path_segments_mut()
+            .map_err(|_| invalid("invalid bucket URL"))?
+            .pop()
+            .push("");
+        self.send_signed_url(Method::HEAD, url, Vec::new(), None)
+            .await
+    }
+
+    async fn send_signed_url(
+        &self,
+        method: Method,
+        url: Url,
+        body: Vec<u8>,
+        content_type: Option<&str>,
+    ) -> InfrastructureResult<()> {
         let now = Utc::now();
         let payload_hash = sha256_hex(&body);
         let signed = signed_headers(

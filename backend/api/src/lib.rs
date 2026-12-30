@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod handlers;
+pub mod health;
 pub mod helpers;
 pub mod infrastructure;
 pub mod middleware;

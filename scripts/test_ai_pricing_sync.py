@@ -142,3 +142,55 @@ class Catalog(unittest.TestCase):
                     "$7 input, $0.40 cached input, and $40 output.")
             feed = sync.update("openai", {}, open_docs("7", note), NOW)
             self.assertTrue(feed["models"]["gpt-6.3-astra"]["pending"])
+
+
+class ProductionSchedule(unittest.TestCase):
+    def test_daily_and_retry_after_provider_failure(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        with patch.object(sync, "sync", side_effect=[
+            {"errors": {}}, {"errors": {"openai": "TimeoutError"}}, OSError("private")
+        ]), contextlib.redirect_stdout(io.StringIO()) as log:
+            delays = []
+            def wait(seconds):
+                delays.append(seconds)
+                if len(delays) == 3:
+                    raise StopIteration
+            with self.assertRaises(StopIteration):
+                sync.daily(Path("unused"), wait)
+        self.assertEqual(delays, [86400, 3600, 3600])
+        self.assertNotIn("private", log.getvalue())
+
+    def test_all_providers_health_integrity_and_expiry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = {}
+            for provider, pair in zip(sync.SOURCES, [open_docs(), claude_docs(), google_docs()]):
+                docs.update(zip(sync.SOURCES[provider], pair))
+            self.assertFalse(sync.healthy(root, NOW))
+            sync.sync(root, docs.__getitem__, NOW)
+            self.assertTrue(sync.healthy(root, NOW))
+            self.assertFalse(sync.healthy(root, NOW - 1))
+            self.assertFalse(sync.healthy(root, NOW + 48 * 3600 + 1))
+            before = (root/"history.json").read_bytes()
+            sync.sync(root, docs.__getitem__, NOW)
+            self.assertEqual(before, (root/"history.json").read_bytes())
+            (root/"history.json").write_bytes(before + b" ")
+            self.assertFalse(sync.healthy(root, NOW))
+            (root/"history.json").write_bytes(before)
+            evidence = next((root/"evidence").iterdir())
+            evidence.write_bytes(b"modified")
+            with self.assertRaises(ValueError):
+                sync.sync(root, docs.__getitem__, NOW)
+            self.assertEqual(before, (root/"history.json").read_bytes())
+
+    def test_sol_promo_without_verified_cache_rate_is_not_published(self):
+        prices, _ = open_docs()
+        notes = (b"### August, 2026\n#### Aug 21\nUpdate E Model: gpt-5.6-sol\n"
+                 b"GPT-5.6 Sol now costs $4 per million input tokens and $20 per million output "
+                 b"tokens at least through November 21, 2026.")
+        result = sync.update("openai", {}, (prices.replace(b"gpt-6.3-astra", b"gpt-5.6-sol"), notes), NOW)
+        timeline = result["models"]["gpt-5.6-sol"]
+        self.assertTrue(timeline["pending"])
+        self.assertEqual(timeline["versions"], [])
