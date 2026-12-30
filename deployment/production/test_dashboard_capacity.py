@@ -162,6 +162,12 @@ class HTTPChecks(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["peak_inflight"], 100)
                     self.assertEqual(result["backend_peak"], 24)
                     self.assertEqual(result["backend_wait_ms"]["p95_ms"], 2)
+                    self.assertEqual(await lab.stage(100, True, server_only=True, overlap=True), 0)
+                    paired = emit.call_args.kwargs
+                    self.assertEqual(paired["mode"], "overlap")
+                    self.assertEqual(paired["status"], {"200": 200})
+                    self.assertEqual(paired["admitted"], 200)
+                    self.assertEqual(paired["http_limit"], 0)
             log.write_text(log.read_text().replace('"active": 24', '"active": 25'))
             with self.assertRaises(RuntimeError):
                 lab.admissions(0)

@@ -71,7 +71,16 @@ pub struct CanonicalInterval {
     pub machine: String,
 }
 
-#[derive(Debug, Row, Deserialize)]
+const ACTIVITY_COLUMNS: &str = "entity, time, project, project_id, branch, language, category,
+                        heartbeat_id, active_seconds, activity_segments, editor, operating_system,
+                        machine, actor_type, actor_confidence";
+const WINDOW: &str = "(
+                     (time >= ? AND time < ?)
+                     OR arrayExists(segment -> segment.end > ? AND segment.start < ?,
+                         JSONExtract(activity_segments, 'Array(Tuple(start Float64, end Float64))'))
+                 )";
+
+#[derive(Debug, Clone, Row, Deserialize)]
 struct RawActivityRow {
     entity: String,
     time: f64,
@@ -236,8 +245,6 @@ impl ActivityTimelineService {
     ) -> Result<Vec<ActivityInterval>> {
         // Derive intervals from the winning raw revision. A projection may still
         // contain removed segments after a correction or a partially failed write.
-        let mut seen_segments = HashSet::new();
-        let mut intervals = Vec::new();
         let context_seconds = self.query_context_seconds();
         // All-time callers use `f64::MAX` as an open upper bound. Keep the SQL
         // parameters finite after adding the boundary context; ClickHouse accepts the
@@ -247,23 +254,17 @@ impl ActivityTimelineService {
         let rows = self
             .clickhouse
             .get_client()
-            .query(
-                "SELECT entity, time, project, project_id, branch, language, category,
-                        heartbeat_id, active_seconds, activity_segments, editor, operating_system,
-                        machine, actor_type, actor_confidence
+            .query(&format!(
+                "SELECT {ACTIVITY_COLUMNS}
                  FROM wakaclock.heartbeats_canonical
                  -- A legacy heartbeat stores only its end timestamp plus
                  -- `active_seconds`. Include the configured timeout on either side so
                  -- an interval crossing a day/range boundary is still recovered before
                  -- clipping. Buffered explicit segments can predate the send timestamp
                  -- by hours; include them by their own bounds, not just heartbeat time.
-                 WHERE user_id = ? AND (
-                     (time >= ? AND time < ?)
-                     OR arrayExists(segment -> segment.end > ? AND segment.start < ?,
-                         JSONExtract(activity_segments, 'Array(Tuple(start Float64, end Float64))'))
-                 )
-                 ORDER BY time ASC, heartbeat_id ASC",
-            )
+                 WHERE user_id = ? AND {WINDOW}
+                 ORDER BY time ASC, heartbeat_id ASC"
+            ))
             .bind(user_id)
             .bind(query_start)
             .bind(query_end)
@@ -275,6 +276,17 @@ impl ActivityTimelineService {
                 anyhow::anyhow!("ClickHouse activity timeline query error: {error}")
             })?;
 
+        Ok(Self::decode_rows(rows, start, end, context_seconds))
+    }
+
+    fn decode_rows(
+        rows: Vec<RawActivityRow>,
+        start: f64,
+        end: f64,
+        context_seconds: f64,
+    ) -> Vec<ActivityInterval> {
+        let mut seen_segments = HashSet::new();
+        let mut intervals = Vec::new();
         // A range query still needs the nearest heartbeat on either side to decide whether
         // its first/last in-range event belongs to the same WakaTime session. Keep only a
         // zero-length boundary anchor; measured segments remain clipped to [start, end), so
@@ -466,7 +478,69 @@ impl ActivityTimelineService {
                 intervals.push(anchor);
             }
         }
-        Ok(intervals)
+        intervals
+    }
+
+    /// One request-local snapshot for a dashboard comparison. Evaluate both
+    /// original predicates in ClickHouse (including late explicit segments).
+    /// Keep row order, boundary anchors and segment deduplication per window.
+    pub(crate) async fn comparison_timelines(
+        &self,
+        user_id: Uuid,
+        current: (f64, f64),
+        previous: (f64, f64),
+    ) -> Result<(Timeline, Timeline)> {
+        #[derive(Row, Deserialize)]
+        struct WindowRow {
+            current: u8,
+            previous: u8,
+            row: RawActivityRow,
+        }
+        let context = self.query_context_seconds();
+        let (a, b) = (current.0 - context, current.1 + context);
+        let (c, d) = (previous.0 - context, previous.1 + context);
+        let sql = format!(
+            "SELECT {WINDOW} AS in_current, {WINDOW} AS in_previous,
+                {ACTIVITY_COLUMNS} FROM wakaclock.heartbeats_canonical
+                WHERE user_id = ? AND (in_current OR in_previous)
+                ORDER BY time ASC, heartbeat_id ASC"
+        );
+        let mut cursor = self
+            .clickhouse
+            .get_client()
+            .query(&sql)
+            .bind(a - context)
+            .bind(b + context)
+            .bind(a)
+            .bind(b)
+            .bind(c - context)
+            .bind(d + context)
+            .bind(c)
+            .bind(d)
+            .bind(user_id)
+            .fetch::<WindowRow>()?;
+        let (mut now, mut prior) = (Vec::new(), Vec::new());
+        while let Some(row) = cursor.next().await? {
+            match (row.current != 0, row.previous != 0) {
+                (true, true) => {
+                    now.push(row.row.clone());
+                    prior.push(row.row);
+                }
+                (true, false) => now.push(row.row),
+                (false, true) => prior.push(row.row),
+                (false, false) => anyhow::bail!("unexpected activity outside both windows"),
+            }
+        }
+        let mut raw = Self::decode_rows(now, a, b, context);
+        let split = raw.len();
+        raw.extend(Self::decode_rows(prior, c, d, context));
+        // Resolve aliases once for both windows, never across requests.
+        self.apply_project_merges_to_activity(user_id, &mut raw)
+            .await?;
+        Ok((
+            Timeline::build_clipped(&raw[..split], self.bridge, current.0, current.1),
+            Timeline::build_clipped(&raw[split..], self.bridge, previous.0, previous.1),
+        ))
     }
 
     /// A nearby segment can start just after midnight but be sent hours later.
@@ -2919,6 +2993,17 @@ mod lifecycle_tests {
             .await
             .unwrap();
         let both = service.build_timeline(user, 0.0, 172800.0).await.unwrap();
+        let (current, previous) = service
+            .comparison_timelines(user, (86400.0, 172800.0), (0.0, 86400.0))
+            .await
+            .unwrap();
+        for (paired, single) in [(current, &second), (previous, &first)] {
+            assert_eq!(
+                serde_json::to_value(&paired.bridged).unwrap(),
+                serde_json::to_value(&single.bridged).unwrap()
+            );
+            assert_eq!(paired.active_ai_seconds, single.active_ai_seconds);
+        }
         assert_eq!(total_seconds(&first.bridged), 120.0);
         assert_eq!(first.active_ai_seconds, 0.0);
         assert_eq!(total_seconds(&second.bridged), 1800.0);

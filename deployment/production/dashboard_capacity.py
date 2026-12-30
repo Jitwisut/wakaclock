@@ -146,10 +146,11 @@ class Capacity(Dashboard):
         require(rows, "no backend admission evidence")
         peak = max(row["active"] for row in rows)
         require(0 < peak <= 24, "backend read cap exceeded")
-        return dict(backend_peak=peak, backend_wait_ms=distribution([r["wait_us"]/1000 for r in rows]))
+        return dict(admitted=len(rows), backend_peak=peak, backend_wait_ms=distribution([r["wait_us"]/1000 for r in rows]))
 
-    async def stage(self, n, burst, bounded=False, server_only=False):
+    async def stage(self, n, burst, bounded=False, server_only=False, overlap=False):
         active = peak = 0
+        require(not overlap or (burst and server_only), "overlap needs unbounded Analytics")
         panels = PANELS[:1] if burst else PANELS
         samples = {key: [] for key in panels}
         require(not (bounded and server_only), "incompatible limits")
@@ -200,6 +201,10 @@ class Capacity(Dashboard):
                     await asyncio.sleep(max(0, begin + PERIOD*i/n - time.monotonic()))
                 start = time.monotonic()
                 ok = True
+                if overlap:
+                    results = await asyncio.gather(fetch(self.accounts[i], panels[0]),
+                                                   fetch(self.accounts[i], panels[0]))
+                    return all(results), (time.monotonic()-start)*1000
                 for k in range(0, len(panels), 2):
                     batch = await asyncio.gather(*(fetch(self.accounts[i], p) for p in panels[k:k+2]))
                     ok = ok and all(batch)
@@ -211,7 +216,9 @@ class Capacity(Dashboard):
         completed = [ms for ok, ms in users if ok]
         stats = summary([r for batch in samples.values() for r in batch], elapsed)
         evidence = self.admissions(offset) if server_only else {}
-        emit(mode="burst" if burst else "spread", users=n, peak_inflight=peak, elapsed_s=round(elapsed, 3),
+        if overlap:
+            require(n <= evidence["admitted"] <= 2*n, "missing admission evidence")
+        emit(mode="overlap" if overlap else "burst" if burst else "spread", users=n, peak_inflight=peak, elapsed_s=round(elapsed, 3),
              http_limit=limit, queue_ms=distribution(queue_ms),
              complete=len(completed), within_period=sum(ms <= PERIOD*1000 for ms in completed),
              page_ms=distribution(completed) if completed else None,
@@ -243,6 +250,14 @@ class Capacity(Dashboard):
         today = datetime.now(timezone.utc).date()
         require(datetime.fromtimestamp(self.origin, timezone.utc).date() == today, "retry after midnight UTC")
         self.query = f"start={today-timedelta(days=29)}&end={today}&timezone=UTC"
+        phase14 = os.getenv("PHASE14_COMPARE") == "1"
+        if phase14:
+            require(server_only, "enable PHASE13_BACKEND for Phase 14")
+            code, data = request(self.ports["SERVER_PORT"], "/api/v1/dashboard/analytics?"+self.query,
+                                 token=self.tokens[self.accounts[0]])
+            require(code == 200 and data["summary"]["previous_period"]["current_seconds"] == 0
+                    and data["usage"]["tokens"].get("total") is None, "expected empty account")
+            emit(empty_before_seed=True)
         self.wave("seed", 8, len(self.sent), self.sent)
         self.audit()
         # Verify replay before stressing the read path, even if the lab later fails.
@@ -268,6 +283,12 @@ class Capacity(Dashboard):
                 if errors:
                     time.sleep(5)
                 wait(self.recovered, 60)
+            if phase14:
+                for repeat in range(2):
+                    emit(overlap_round=repeat+1)
+                    require(not asyncio.run(self.stage(100, True, server_only=True, overlap=True)),
+                            "overlap read failed")
+                    wait(self.recovered, 60)
             self.audit(True)
             emit(audited_after_users=n)
         emit(verified=True)

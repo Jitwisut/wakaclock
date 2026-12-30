@@ -22,7 +22,7 @@ use crate::model::dashboard_analytics::{
 use crate::model::date_range::ResolvedRange;
 use crate::model::metrics::{format_duration, Breakdown, DailyAverages, Metric, PeriodComparison};
 use crate::services::activity_timeline::{
-    report_totals, ActivityTimelineService, BridgeConfig, CanonicalInterval, Dimension,
+    report_totals, ActivityTimelineService, BridgeConfig, CanonicalInterval, Dimension, Timeline,
 };
 
 /// Weekday order the chart always renders, including days with no activity, so the axis
@@ -70,21 +70,23 @@ impl DashboardAnalyticsService {
         user_id: Uuid,
         range: &ResolvedRange,
     ) -> Result<DashboardAnalyticsResponse> {
-        let current_totals = self.daily_totals(user_id, range).await?;
-        let daily = current_totals.rows;
-        let duration_metrics = current_totals.metrics;
-        let browsing = current_totals.browsing;
-        let daily_attribution = self.daily_attribution(user_id, range).await?;
-        let usage = self.usage_summary(user_id, range).await?;
-
         let previous = range.previous_period();
-        let previous_total: i64 = self
-            .daily_totals(user_id, &previous)
-            .await?
-            .rows
+        let service = ActivityTimelineService::new(self.clickhouse.clone(), self.bridge);
+        let (current, prior) = service
+            .comparison_timelines(user_id, range.unix_bounds(), previous.unix_bounds())
+            .await?;
+        let previous_total: i64 = Self::daily_rows(&previous, &prior)
             .iter()
             .map(|row| row.total)
             .sum();
+        drop(prior);
+        let current_totals = Self::daily_totals(range, current);
+        let daily = current_totals.rows;
+        let duration_metrics = current_totals.metrics;
+        let browsing = current_totals.browsing;
+        let (daily_attribution, models) = self.daily_attribution(user_id, range).await?;
+        let usage = self.usage_summary(user_id, range).await?;
+
         let current_total: i64 = daily.iter().map(|row| row.total).sum();
 
         // "Today" only counts when it actually falls inside the requested range —
@@ -109,7 +111,6 @@ impl DashboardAnalyticsService {
         let daily_values: Vec<i64> = daily.iter().map(|row| row.total).collect();
 
         // All duration bars share the exact snapshot used for the headline.
-        let models = self.model_breakdown(user_id, range).await?;
         let breakdown = |dimension| {
             Self::duration_breakdown(&current_totals.intervals, dimension, current_total)
         };
@@ -192,17 +193,8 @@ impl DashboardAnalyticsService {
         })
     }
 
-    async fn daily_totals(
-        &self,
-        user_id: Uuid,
-        range: &ResolvedRange,
-    ) -> Result<DailyTotalsResult> {
-        let (start_epoch, end_epoch) = range.unix_bounds();
-        let timeline = ActivityTimelineService::new(self.clickhouse.clone(), self.bridge);
-        let timeline = timeline
-            .build_timeline(user_id, start_epoch, end_epoch)
-            .await?;
-        let mut totals = HashMap::<String, i64>::new();
+    fn daily_rows(range: &ResolvedRange, timeline: &Timeline) -> Vec<DailyTotalRow> {
+        let mut rows = Vec::new();
         for offset in 0..range.days_included() {
             let day = range.start + Duration::days(offset);
             let day_range = ResolvedRange {
@@ -221,15 +213,18 @@ impl DashboardAnalyticsService {
                 })
                 .sum::<f64>()
                 .round() as i64;
-            totals.insert(day.to_string(), total);
+            rows.push(DailyTotalRow {
+                day: day.to_string(),
+                total,
+            });
         }
-        let rows = totals
-            .into_iter()
-            .map(|(day, total)| DailyTotalRow { day, total })
-            .collect::<Vec<_>>();
-        Ok(DailyTotalsResult {
+        rows
+    }
+
+    fn daily_totals(range: &ResolvedRange, timeline: Timeline) -> DailyTotalsResult {
+        DailyTotalsResult {
+            rows: Self::daily_rows(range, &timeline),
             intervals: timeline.bridged,
-            rows: zero_fill_totals(rows, range),
             browsing: browsing_summary(&timeline.browsing, range),
             metrics: DurationMetrics {
                 comparable_seconds: timeline.comparable_seconds,
@@ -237,19 +232,33 @@ impl DashboardAnalyticsService {
                 ai_additional_seconds: timeline.ai_additional_seconds,
                 calculation_version: timeline.calculation_version,
             },
-        })
+        }
     }
 
+    /// Models are counted in AI lines changed, not seconds: a model does not spend time
+    /// in an editor, and reporting it in seconds would invite summing it against the
+    /// editor breakdown (plan.md 9.0).
     async fn daily_attribution(
         &self,
         user_id: Uuid,
         range: &ResolvedRange,
-    ) -> Result<Vec<DailyAttributionRow>> {
+    ) -> Result<(Vec<DailyAttributionRow>, Breakdown)> {
+        // Two independent groupings over one canonical snapshot. The grouping
+        // flag distinguishes actual values from ClickHouse's default keys.
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Group {
+            model_group: u8,
+            model: NamedTotalRow,
+            daily: DailyAttributionRow,
+        }
         let (start_epoch, end_epoch) = range.unix_bounds();
-        self.clickhouse
-            .get_client()
-            .query(
-                "SELECT toString(toDate(toDateTime(toUInt32(time), ?))) AS day,
+        let model = normalized_ai_model_dimension();
+        let sql = format!(
+                "SELECT toUInt8(grouping(day)) AS model_group,
+                        {model} AS model_bucket,
+                        toInt64(sumIf(ifNull(ai_lines_added, 0) + ifNull(ai_lines_deleted, 0),
+                            actor_type IN ('ai_verified', 'ai_inferred'))) AS model_total,
+                        toString(toDate(toDateTime(toUInt32(time), ?))) AS day,
                         sumIf(toUInt64(ifNull(ai_lines_added, 0)), actor_type IN ('ai_verified', 'ai_inferred')) AS ai_added,
                         sumIf(toUInt64(ifNull(ai_lines_deleted, 0)), actor_type IN ('ai_verified', 'ai_inferred')) AS ai_deleted,
                         sumIf(toUInt64(ifNull(ai_lines_added, 0)), actor_type = 'ai_verified') AS ai_verified_added,
@@ -288,18 +297,37 @@ impl DashboardAnalyticsService {
                         ) AS complete_attribution_rows
                  FROM wakaclock.heartbeats_canonical
                  WHERE user_id = ? AND time >= ? AND time < ?
-                 GROUP BY day ORDER BY day ASC",
-            )
+                 GROUP BY GROUPING SETS ((day), (model_bucket))
+                 HAVING model_group = 0 OR model_total > 0
+                 ORDER BY model_group ASC, model_total DESC, model_bucket ASC
+                 LIMIT {limit} SETTINGS group_by_use_nulls = 0",
+                 limit = range.days_included() + 20);
+        let groups = self
+            .clickhouse
+            .get_client()
+            .query(&sql)
             .bind(range.timezone.to_string())
             .bind(user_id)
             .bind(start_epoch)
             .bind(end_epoch)
-            .fetch_all::<DailyAttributionRow>()
+            .fetch_all::<Group>()
             .await
-            .map(|rows| zero_fill_attribution(rows, range))
             .map_err(|error| {
                 anyhow::anyhow!("ClickHouse dashboard attribution query error: {error}")
-            })
+            })?;
+        let mut days = Vec::new();
+        let mut models = Vec::new();
+        for group in groups {
+            if group.model_group == 0 {
+                days.push(group.daily);
+            } else if models.len() < 20 {
+                models.push((group.model.name, group.model.total));
+            }
+        }
+        Ok((
+            zero_fill_attribution(days, range),
+            Breakdown::new(Metric::AiLinesChanged, models),
+        ))
     }
 
     async fn usage_summary(
@@ -374,46 +402,6 @@ impl DashboardAnalyticsService {
             rows[index].1 += 1;
         }
         Breakdown::new(Metric::ActiveDuration, rows)
-    }
-
-    /// Models are counted in AI lines changed, not seconds: a model does not spend time
-    /// in an editor, and reporting it in seconds would invite summing it against the
-    /// editor breakdown (plan.md 9.0).
-    async fn model_breakdown(&self, user_id: Uuid, range: &ResolvedRange) -> Result<Breakdown> {
-        let (start_epoch, end_epoch) = range.unix_bounds();
-        // An inferred/legacy AI row may still carry provider/model fields from an old
-        // client.  Those fields are deliberately ignored unless the agent identity is
-        // present; otherwise the dashboard would turn unattributed work into a named
-        // model.  Keep the bucket explicit so it cannot be mistaken for a human row.
-        let name_expression = normalized_ai_model_dimension();
-        let sql = format!(
-            "
-                SELECT {name_expression} AS name,
-                       toInt64(sum(ifNull(ai_lines_added, 0) + ifNull(ai_lines_deleted, 0))) AS total
-                FROM wakaclock.heartbeats_canonical
-                WHERE user_id = ? AND time >= ? AND time < ?
-                  AND actor_type IN ('ai_verified', 'ai_inferred')
-                GROUP BY name
-                HAVING total > 0
-                ORDER BY total DESC, name ASC
-                LIMIT 20
-                "
-        );
-        let rows = self
-            .clickhouse
-            .get_client()
-            .query(&sql)
-            .bind(user_id)
-            .bind(start_epoch)
-            .bind(end_epoch)
-            .fetch_all::<NamedTotalRow>()
-            .await
-            .map_err(|error| anyhow::anyhow!("ClickHouse dashboard models query error: {error}"))?;
-
-        Ok(Breakdown::new(
-            Metric::AiLinesChanged,
-            rows.into_iter().map(|row| (row.name, row.total)).collect(),
-        ))
     }
 }
 
@@ -541,26 +529,6 @@ fn usage_response(row: &UsageSummaryRow) -> DashboardUsageSummary {
             currency: "USD",
         },
     }
-}
-
-fn zero_fill_totals(mut rows: Vec<DailyTotalRow>, range: &ResolvedRange) -> Vec<DailyTotalRow> {
-    let values: HashMap<NaiveDate, i64> = rows
-        .drain(..)
-        .filter_map(|row| {
-            NaiveDate::parse_from_str(&row.day, "%Y-%m-%d")
-                .ok()
-                .map(|day| (day, row.total))
-        })
-        .collect();
-    (0..range.days_included())
-        .map(|offset| {
-            let day = range.start + Duration::days(offset);
-            DailyTotalRow {
-                day: day.to_string(),
-                total: values.get(&day).copied().unwrap_or(0),
-            }
-        })
-        .collect()
 }
 
 fn zero_fill_attribution(
@@ -845,6 +813,40 @@ mod tests {
         assert_eq!(coverage.percent, None);
         assert_eq!(coverage.data_coverage_percent, None);
         assert_eq!(coverage.relevant_rows, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse via CLICKHOUSE_TEST_URL"]
+    async fn attribution_and_models_share_only_one_request() {
+        let ch = crate::test_support::clickhouse_client().await;
+        crate::repository::heartbeat::HeartbeatRepository::new(ch.clone())
+            .migrate()
+            .await
+            .unwrap();
+        let service = DashboardAnalyticsService::new(ch.clone(), 120.0);
+        let range = ResolvedRange::parse("1970-01-01", "1970-01-02", Some("UTC")).unwrap();
+        let user = Uuid::new_v4();
+        let (days, models) = service.daily_attribution(user, &range).await.unwrap();
+        assert_eq!(days.len(), 2);
+        assert!(models.items.is_empty());
+        ch.get_client().query(
+            "INSERT INTO wakaclock.heartbeats (user_id, entity, entity_type, time, heartbeat_id,
+             actor_type, ai_lines_added, ai_lines_deleted, human_lines_added, ai_model)
+             VALUES (?, 'a.rs','file', 42,'a','ai_inferred',3,2,0,'unconfirmed'),
+                    (?, 'a.rs','file', 43,'b','human',90,1,7,'ignored'),
+                    (?, 'a.rs','file', 86400,'c','ai_verified',1,0,0,NULL),
+                    (?, 'a.rs','file', 172800,'d','ai_verified',30,0,0,NULL),
+                    (?, 'a.rs','file', 43,'e','ai_inferred',60,0,0,NULL)"
+        ).bind(user).bind(user).bind(user).bind(user).bind(Uuid::new_v4()).execute().await.unwrap();
+        let (days, models) = service.daily_attribution(user, &range).await.unwrap();
+        assert_eq!(
+            (days[0].ai_added, days[0].ai_deleted, days[0].human_added),
+            (3, 2, 7)
+        );
+        assert_eq!(days[1].ai_verified_added, 1);
+        assert_eq!(models.items.len(), 1);
+        assert_eq!(models.items[0].name, "Unattributed AI");
+        assert_eq!(models.total, 6);
     }
 
     #[tokio::test]
