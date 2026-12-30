@@ -158,6 +158,43 @@ pub struct RabbitMqJobQueue {
     topology: JobTopology,
 }
 
+/// Inspect the existing topology only. The regular connection constructor
+/// declares queues, which would hide missing queues during a health check.
+pub async fn queue_depths(config: &JobQueueConfig) -> Option<Vec<(String, u32)>> {
+    let connection = Connection::connect(config.url(), ConnectionProperties::default())
+        .await
+        .ok()?;
+    let channel = connection.create_channel().await.ok()?;
+    let topology = JobTopology::production();
+    let mut queues: Vec<_> = JobKind::ALL
+        .into_iter()
+        .map(|kind| topology.job_queue(kind))
+        .collect();
+    queues.extend(
+        JOB_RETRY_DELAYS
+            .into_iter()
+            .map(|delay| topology.retry_exchange(delay)),
+    );
+    queues.push(topology.dead_letter_queue());
+    let mut depths = Vec::new();
+    for queue in queues {
+        let info = channel
+            .queue_declare(
+                queue.clone().into(),
+                QueueDeclareOptions {
+                    passive: true,
+                    ..Default::default()
+                },
+                FieldTable::default(),
+            )
+            .await
+            .ok()?;
+        depths.push((queue, info.message_count()));
+    }
+    let _ = connection.close(200, "health".into()).await;
+    Some(depths)
+}
+
 impl RabbitMqJobQueue {
     /// Connects with the production topology. The in-process relay (R2) calls this;
     /// tests use [`Self::connect_with`] and a namespaced topology.

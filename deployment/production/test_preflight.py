@@ -151,7 +151,7 @@ class ProductionConfig(unittest.TestCase):
                     self.write()
                     model = gate.check(self.root)
                     services = model["services"]
-                    self.assertEqual(len(services), 9)
+                    self.assertEqual(len(services), 10)
                     hb = services["heartbeat-enrichment"]
                     ai = services["ai-usage-ingest"]
                     expected_hb = "heartbeat-verifier" if heartbeat == "verify" else "heartbeat-enrichment"
@@ -207,7 +207,7 @@ class ProductionConfig(unittest.TestCase):
     def test_start_uses_only_checked_snapshot_and_fails_closed(self):
         model = gate.check(self.root)
         self.assertFalse(any(key.startswith("x-") for key in model))
-        with patch.object(gate, "check", return_value=model), patch.object(gate, "compose_model") as invoke:
+        with patch.object(gate, "check_webhook_file"), patch.object(gate, "check", return_value=model), patch.object(gate, "compose_model") as invoke:
             invoke.return_value.stdout = b"api\njob-worker\n"
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(gate.main(self.root, up=True), 0)
@@ -242,7 +242,7 @@ class ProductionConfig(unittest.TestCase):
             mounts = services[name].get("volumes", [])
             if name in {"api", "ai-usage-ingest"}:
                 self.assertTrue(mounts[0]["read_only"])
-            elif name != "pricing-sync":
+            elif name not in {"pricing-sync", "monitor"}:
                 self.assertEqual(mounts, [])
         path = self.root / "compose.yaml"
         source = path.read_text()
@@ -258,3 +258,30 @@ class ProductionConfig(unittest.TestCase):
                 self.assertIn(original, source)
                 path.write_text(source.replace(original, changed, 1))
                 self.blocked()
+
+    def test_monitor_isolated_and_metrics_private(self):
+        path = self.root / "compose.yaml"
+        source = path.read_text()
+        for old, new in [
+                ("    secrets: [monitor-webhook]", "    env_file: .env"),
+                ("    read_only: true", '    ports: ["9090:9090"]'),
+                ("monitor-state:/state", "ai-pricing:/state"),
+                ("/etc/atoaxis/monitor-webhook", "/etc/other"),
+                ("    env_file: .env", "    env_file: .env\n    secrets: [monitor-webhook]"),
+                ('ATOAXIS_METRICS_PORT: "9090"', 'ATOAXIS_METRICS_PORT: "9091"'),
+                ("8080/ready", "8080/live")]:
+            with self.subTest(old=old):
+                self.assertIn(old, source)
+                path.write_text(source.replace(old, new, 1))
+                self.blocked()
+
+    def test_secret_permissions(self):
+        path = self.root / "hook"
+        path.write_text("https://example.invalid/test")
+        path.chmod(0o644)
+        with self.assertRaises(gate.Blocked):
+            gate.check_webhook_file(path)
+        link = self.root / "symlink"
+        link.symlink_to(path)
+        with self.assertRaises(gate.Blocked):
+            gate.check_webhook_file(link)

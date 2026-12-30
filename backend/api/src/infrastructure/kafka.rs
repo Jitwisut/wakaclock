@@ -691,6 +691,73 @@ fn split_pending_dlq_offsets(
     })
 }
 
+/// Read metadata and committed offsets only. Never subscribe, poll, store
+/// offsets or create a missing topic. Lag is unknown without a group baseline.
+pub fn inspect_group(
+    config: &EventBusConfig,
+    topic: EventTopic,
+    group: &str,
+) -> (bool, Option<u64>) {
+    let Ok(client) = base_client_config(config, "atoaxis-health", "monitor")
+        .set("group.id", group)
+        .set("enable.auto.commit", "false")
+        .set("enable.auto.offset.store", "false")
+        .set("allow.auto.create.topics", "false")
+        .create::<rdkafka::consumer::BaseConsumer>()
+    else {
+        return (false, None);
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    let Ok(metadata) = client.fetch_metadata(Some(topic.name()), remaining()) else {
+        return (false, None);
+    };
+    let Some(info) = metadata
+        .topics()
+        .iter()
+        .find(|item| item.name() == topic.name())
+    else {
+        return (false, None);
+    };
+    if info.error().is_some()
+        || info.partitions().is_empty()
+        || info
+            .partitions()
+            .iter()
+            .any(|p| p.error().is_some() || p.leader() < 0)
+    {
+        return (false, None);
+    }
+    let lag = (|| {
+        let mut list = TopicPartitionList::new();
+        for part in info.partitions() {
+            list.add_partition(topic.name(), part.id());
+        }
+        let offsets = client.committed_offsets(list, remaining()).ok()?;
+        if offsets.count() != info.partitions().len() {
+            return None;
+        }
+        let mut total = 0u64;
+        for part in offsets.elements() {
+            part.error().ok()?;
+            if remaining().is_zero() {
+                return None;
+            }
+            let (low, high) = client
+                .fetch_watermarks(topic.name(), part.partition(), remaining())
+                .ok()?;
+            let distance = match part.offset() {
+                Offset::Offset(n) if (low..=high).contains(&n) => high.checked_sub(n)?,
+                Offset::Invalid if low == high => 0,
+                _ => return None,
+            };
+            total = total.checked_add(u64::try_from(distance).ok()?)?;
+        }
+        Some(total)
+    })();
+    (true, lag)
+}
+
 fn base_client_config(config: &EventBusConfig, client_id: &str, role: &str) -> ClientConfig {
     let mut client = ClientConfig::new();
     client

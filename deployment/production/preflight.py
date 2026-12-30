@@ -163,7 +163,7 @@ def select_roles(values):
     return roles
 
 
-SERVICES = WORKERS | {"api", "pricing-sync"}
+SERVICES = WORKERS | {"api", "pricing-sync", "monitor"}
 PRICE_KEY = "ATOAXIS_AI_PRICING_HISTORY"
 PRICE_READERS = {"api", "ai-usage-ingest"}
 
@@ -207,6 +207,24 @@ def check_services(services, values, required, roles):
                 and not service.get("cap_add") and "ALL" in service.get("cap_drop", [])
                 and "no-new-privileges:true" in service.get("security_opt", []),
                 "check container privileges for " + name)
+        require(not service.get("configs"), "unexpected config mount")
+        if name == "monitor":
+            mounts = {m["target"]: m for m in service.get("volumes", [])}
+            require(service.get("image") == "atoaxis-monitor:local" and service.get("read_only")
+                    and service.get("environment") == {"AI_PORT": roles["ai-usage-ingest"][2]}
+                    and not any(service.get(k) for k in ("ports", "entrypoint", "command", "profiles"))
+                    and service.get("secrets") == [{"source": "monitor-webhook", "target": "/run/secrets/monitor-webhook"}]
+                    and service.get("healthcheck", {}).get("test") ==
+                    ["CMD", "python3", "-I", "-B", "/opt/monitor.py", "--health"]
+                    and not service["healthcheck"].get("disable"), "check monitor isolation")
+            require(len(service.get("volumes", [])) == 2 and mounts.keys() == {"/state", "/catalog"}
+                    and all(m["type"] == "volume" for m in mounts.values())
+                    and mounts["/state"]["source"] == "monitor-state"
+                    and not mounts["/state"].get("read_only")
+                    and mounts["/catalog"]["source"] == "ai-pricing"
+                    and mounts["/catalog"].get("read_only"), "check monitor volumes")
+            continue
+        require(not service.get("secrets"), "unexpected secret mount")
         check_catalog(name, service)
         if name == "pricing-sync":
             continue
@@ -230,11 +248,15 @@ def check_services(services, values, required, roles):
                     and health.get("test") == ["CMD", "curl", "--fail", f"http://127.0.0.1:{port}/ready"],
                     "incorrect readiness check for " + name)
         if name == "api":
+            require(env.pop("ATOAXIS_METRICS_HOST", "") == "0.0.0.0"
+                    and env.pop("ATOAXIS_METRICS_PORT", "") == "9090", "check internal metrics")
             require(all(env.get(k) == v for k, v in values.items() if k not in {WORKER_KEY, "ATOAXIS_IMAGE"})
                     and not env.get(WORKER_KEY) and not env.keys() - values.keys() - {session},
                     "API configuration mismatch")
             require(not service.get("entrypoint") and not service.get("command")
-                    and not service.get("healthcheck"), "check API image defaults")
+                    and not service.get("healthcheck", {}).get("disable")
+                    and service.get("healthcheck", {}).get("test") ==
+                    ["CMD", "curl", "--fail", "http://127.0.0.1:8080/ready"], "check API readiness")
             ports = service.get("ports", [])
             require(len(ports) == 1 and ports[0].get("host_ip") == "127.0.0.1"
                     and str(ports[0]["published"]) == "8080"
@@ -268,8 +290,11 @@ def check(root):
     model = json.loads(result.stdout)
     model = {key: value for key, value in model.items() if not key.startswith("x-")}
     require(model.get("name") == "atoaxis-production", "unexpected Compose project")
-    require(model.get("volumes") == {"ai-pricing": {"name": "atoaxis-production_ai-pricing"}},
+    require(model.get("volumes") == {k: {"name": "atoaxis-production_" + k}
+                                    for k in ("ai-pricing", "monitor-state")},
             "check dedicated pricing volume")
+    require(model.get("secrets") == {"monitor-webhook": {"name": "atoaxis-production_monitor-webhook",
+            "file": "/etc/atoaxis/monitor-webhook"}}, "check webhook secret source")
     check_services(model["services"], values, required, roles)
     rendered = compose_model(root, model, ["config", "--format", "json"])
     require(json.loads(rendered.stdout) == model, "Compose snapshot changed on second render")
@@ -286,10 +311,19 @@ def compose_model(root, model, args):
     )
 
 
+def check_webhook_file(path=Path("/etc/atoaxis/monitor-webhook")):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 8192
+            and ((info.st_uid == 65532 and stat.S_IMODE(info.st_mode) in (0o400, 0o600))
+                 or (info.st_uid == 0 and info.st_gid == 65532 and stat.S_IMODE(info.st_mode) == 0o440)),
+            "check monitor webhook ownership and permissions")
+
+
 def main(root=HERE, *, up=False):
     try:
         model = check(root)
         if up:
+            check_webhook_file()
             # Include stopped orphans that could restart under the old profile.
             inventory = compose_model(root, model, ["ps", "--all", "--orphans", "--format", "{{.Service}}"])
             require(set(inventory.stdout.decode().split()) <= SERVICES,

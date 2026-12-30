@@ -60,8 +60,41 @@ x-backend: &backend
 
 volumes:
   ai-pricing:
+  monitor-state:
+
+secrets:
+  monitor-webhook:
+    file: /etc/atoaxis/monitor-webhook
 
 services:
+  monitor:
+    image: atoaxis-monitor:local
+    build:
+      context: ../..
+      dockerfile: deployment/production/monitor.Dockerfile
+    user: "65532:65532"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    read_only: true
+    environment:
+      AI_PORT: "${PREFLIGHT_AI_PORT:?run preflight.py}"
+    secrets: [monitor-webhook]
+    volumes:
+      - monitor-state:/state
+      - type: volume
+        source: ai-pricing
+        target: /catalog
+        read_only: true
+        volume:
+          nocopy: true
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-B", "/opt/monitor.py", "--health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   pricing-sync:
     image: atoaxis-pricing:local
     build:
@@ -97,7 +130,15 @@ services:
       ATOAXIS_KMS_KEY_ID: "${ATOAXIS_KMS_KEY_ID:?required}"
       ATOAXIS_WORKER_JWT_SECRET: ""
       ATOAXIS_AI_PRICING_HISTORY: /catalog/data/history.json
+      ATOAXIS_METRICS_HOST: "0.0.0.0"
+      ATOAXIS_METRICS_PORT: "9090"
     ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://127.0.0.1:8080/ready"]
+      start_period: 60s
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
   # One stable service per stream. Preflight selects exactly one executable.
   heartbeat-enrichment:
