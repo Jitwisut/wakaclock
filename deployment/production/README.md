@@ -116,6 +116,43 @@ ingest ต้องได้รับอนุมัติจากเจ้า�
    คำสั่งตรวจซ้ำและใช้ Compose ชุดที่ผ่านตรวจพร้อม `--wait --no-build`
    ตรวจ readiness และการรับส่งจริงก่อนเปิด traffic
 
+## การเริ่มและหยุด worker
+
+API และ worker ที่เตรียมตาราง ClickHouse ใช้ PostgreSQL advisory lock
+`731092026` ร่วมกันจนจบ migration ก่อนเริ่มรับงาน ต้องใช้ PostgreSQL ฐานเดียวกัน
+และการเชื่อมต่อที่รักษา session เดิมตลอดเวลา ห้ามใช้ transaction pooling กับ lock นี้
+ตัวรัน migration ของ PostgreSQL ยังใช้ lock ภายใน `731092027` ตามเดิม
+หากรอเกิน statement timeout (ค่าเริ่มต้น 30 วินาที) process จะออกโดยไม่เริ่มรับงาน
+ตรวจผู้ถือ lock และสถานะ migration ก่อนขยาย rollout ห้ามข้าม lock หรือเลื่อน offset เอง
+
+Compose ส่ง SIGTERM และให้เวลา 60 วินาทีทุก service เพื่อให้ worker ที่ใช้
+RabbitMQ รอจบงานได้ตามเวลาภายใน 30 วินาที และให้ Kafka consumer จบ batch ที่รับมา
+ก่อนหยุด หากถูกบังคับหยุด ข้อความที่ยังไม่ยืนยันอาจกลับมาได้
+ให้เทียบ ID กับผลปลายทางและ lag หลังเริ่มใหม่ก่อนเปิด traffic
+
+## ทดสอบวงจรการทำงานในระบบแยก
+
+ใช้ Docker ในเครื่องและ project ใหม่ที่ไม่เคยใช้เท่านั้น ตรวจว่าพอร์ตทดสอบว่าง
+รันจากราก repository โดยใช้ Cargo target ปกติใน `backend/api/target`
+ชุดนี้สร้างผู้ใช้และ heartbeat จำลองในฐานทดสอบ หยุดเฉพาะ process ที่สร้างเอง
+และใช้ค่า S3 จำลองเพื่อตรวจ startup เท่านั้น
+
+```bash
+set -eu
+export PHASE4_TEST_PROJECT="phase4-$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+phase4_compose() {
+  docker compose --env-file /dev/null -p "$PHASE4_TEST_PROJECT" -f docker-compose.kafka-spike.yml "$@"
+}
+(cd backend/api && cargo build --locked -p wakaclock-server --features kafka --bins)
+phase4_compose up -d --wait
+phase4_compose exec -T redpanda rpk topic create wakaclock.heartbeat.v1 wakaclock.ai-usage.v1 -p 1 -r 1
+python3 -B -m unittest discover -s deployment/production -p 'test_*.py' -v
+phase4_compose down -v
+```
+
+หากทดสอบไม่ผ่าน ให้เก็บผลและตรวจชื่อ project ก่อนล้างเฉพาะชุดจำลองด้วย
+`phase4_compose down -v` ห้ามใช้กับ project ที่มีข้อมูลจริง
+
 ## Rollback
 
 ถ้าตรวจไม่ผ่านหรือเริ่มได้บางส่วน ให้หยุด rollout ตรวจสถานะจริงของทุก service

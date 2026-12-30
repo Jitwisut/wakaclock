@@ -56,6 +56,7 @@ pub async fn run() -> Result<()> {
             "export-worker requires PostgreSQL and a configured S3 object store; refusing readiness"
         );
     }
+    let migration_guard = postgres.migration_guard().await?;
     postgres
         .migrate()
         .await
@@ -80,6 +81,7 @@ pub async fn run() -> Result<()> {
         .migrate()
         .await
         .context("migrate ClickHouse external-duration tables before starting export-worker")?;
+    drop(migration_guard);
 
     let processor: Arc<dyn JobProcessor> = Arc::new(ExportProcessor {
         service: state.export_service.clone(),

@@ -76,6 +76,7 @@ pub async fn run() -> Result<()> {
         .postgres
         .clone()
         .context("projection-worker requires POSTGRES_URL")?;
+    let migration_guard = postgres.migration_guard().await?;
     postgres
         .migrate()
         .await
@@ -85,6 +86,7 @@ pub async fn run() -> Result<()> {
         .migrate()
         .await
         .context("migrate ClickHouse before starting projection-worker")?;
+    drop(migration_guard);
 
     let processor: Arc<dyn JobProcessor> = Arc::new(ProjectionProcessor {
         service: state.account_analytics_service.clone(),

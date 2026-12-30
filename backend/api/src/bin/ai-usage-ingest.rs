@@ -29,12 +29,14 @@ mod enabled {
             .postgres
             .clone()
             .context("AI usage fact-sink requires POSTGRES_URL")?;
+        let migration_guard = postgres.migration_guard().await?;
         postgres
             .migrate()
             .await
             .context("migrate PostgreSQL before starting AI usage fact-sink")?;
         state.ai_usage_repo.migrate().await?;
         state.project_identity_repo.migrate().await?;
+        drop(migration_guard);
 
         let event_config = state
             .config

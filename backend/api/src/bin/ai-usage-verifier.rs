@@ -47,8 +47,10 @@ mod enabled {
             .postgres
             .clone()
             .context("AI usage verifier requires POSTGRES_URL")?;
+        let migration_guard = postgres.migration_guard().await?;
         postgres.migrate().await?;
         state.ai_usage_repo.migrate().await?;
+        drop(migration_guard);
         let event_config = state
             .config
             .brokers

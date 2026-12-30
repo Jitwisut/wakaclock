@@ -32,6 +32,11 @@ mod enabled {
         // In Kafka mode the API deliberately skips ClickHouse migrations so it can
         // stay available during an outage.  The fact-sink is therefore the owner of
         // the ClickHouse schema bootstrap before it starts consuming data.
+        let postgres = state
+            .postgres
+            .as_ref()
+            .context("heartbeat-enrichment requires POSTGRES_URL")?;
+        let migration_guard = postgres.migration_guard().await?;
         state.heartbeat_repo.migrate().await?;
         state.project_merge_repo.migrate().await?;
         state.project_rule_repo.migrate().await?;
@@ -45,6 +50,7 @@ mod enabled {
         state.org_repo.migrate().await?;
         state.team_repo.migrate().await?;
         state.coworking_session_repo.migrate().await?;
+        drop(migration_guard);
         let event_config = state
             .config
             .brokers

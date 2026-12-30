@@ -56,6 +56,7 @@ pub async fn run() -> Result<()> {
             "account-deletion worker requires PostgreSQL and a configured S3 object store; refusing readiness"
         );
     }
+    let migration_guard = postgres.migration_guard().await?;
     postgres
         .migrate()
         .await
@@ -77,6 +78,7 @@ pub async fn run() -> Result<()> {
     state.team_repo.migrate().await?;
     state.coworking_session_repo.migrate().await?;
     state.reprocess_service.migrate().await?;
+    drop(migration_guard);
 
     let processor: Arc<dyn JobProcessor> = Arc::new(AccountDeletionProcessor {
         service: state.account_deletion_service.clone(),

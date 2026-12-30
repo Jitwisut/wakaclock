@@ -170,6 +170,10 @@ def check_services(services, values, required, roles):
     if session in values:
         shared.add(session)
     for name, service in services.items():
+        # Compose normalizes 60s to a Go duration in its JSON output.
+        require(service.get("stop_grace_period") in {"60s", "1m0s", "1m"}
+                and service.get("stop_signal", "SIGTERM") == "SIGTERM",
+                "expected SIGTERM and 60s shutdown grace for " + name)
         require(service.get("user") == "65532:65532" and not service.get("privileged")
                 and service.get("network_mode") != "host" and not service.get("volumes")
                 and not service.get("cap_add") and "ALL" in service.get("cap_drop", [])
