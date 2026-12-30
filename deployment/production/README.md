@@ -6,7 +6,7 @@
 
 | ไฟล์ | หน้าที่ |
 | --- | --- |
-| `compose.yaml` | API และ worker ทุกตัวจาก image เดียว (`backend/api/Dockerfile`, build `--features kafka`) |
+| `compose.yaml` | API และ Rust worker จาก image เดียว (`backend/api/Dockerfile`, build `--features kafka`) |
 | `.env.example` | รายชื่อตัวแปรและค่าโหมด broker ปลายทาง; copy เป็น `.env` (git-ignored) แล้วใส่ค่าจาก secret store |
 | `preflight.py` | ตรวจค่าและ Compose โดยปริยาย เปิดบริการเฉพาะเมื่อระบุ `--up` |
 
@@ -46,6 +46,7 @@ python3 -B preflight.py
 
 ```bash
 docker build -f backend/api/Dockerfile -t atoaxis-backend:local .
+docker build -f deployment/production/pricing.Dockerfile -t atoaxis-pricing:local .
 ```
 
 สำหรับการใช้งานจริงให้ระบุ `ATOAXIS_IMAGE` เป็นรุ่นที่ทดสอบบน staging แล้ว
@@ -58,7 +59,7 @@ Dockerfile จำกัด Cargo ทีละงาน แบ่ง codegen เ�
 ก่อน rollout ตรวจว่า UID นี้อ่านไฟล์ที่จำเป็นได้ และ API เข้าถึงได้ผ่าน proxy เท่านั้น
 ตัว API รับค่าในไฟล์ ส่วน worker รับเฉพาะรายการที่ระบุใน `x-worker-env` และพอร์ตตรวจสถานะ
 worker ไม่รับคีย์ลงนามของ API คีย์เปิดข้อมูล หรือสิทธิ์เรียก API ภายใน
-ทุกตัวใช้ `create_app_state` จึงยังต้องใช้ค่าฐานข้อมูล broker และ S3 ร่วมกันเมื่อเปิด job modes
+บริการ Rust ใช้ `create_app_state` จึงยังต้องใช้ค่าฐานข้อมูล broker และ S3 ร่วมกันเมื่อเปิด job modes
 การแยกสิทธิ์บัญชีของแต่ละบริการต้องตรวจที่ผู้ให้บริการด้วย
 
 หากมีปัญหาให้หยุด rollout แล้วคืน Compose และ image รุ่นก่อนพร้อมค่าจาก secret store ชุดเดิม
@@ -82,9 +83,45 @@ deploy ที่ตั้งค่าไม่ครบจึงล้มทั�
 | `account-deletion` | `account-deletion` | ลบบัญชีผ่าน job + S3 proof | `:8087` (`ACCOUNT_DELETION_WORKER_HEALTH_PORT`) |
 | `heartbeat-enrichment` | `heartbeat-verifier` | โหมด verify สำหรับ heartbeat | `:8082` |
 | `ai-usage-ingest` | `ai-usage-verifier` | โหมด verify สำหรับ AI usage | `:8086` |
+| `pricing-sync` | `ai_pricing_sync.py --daily` | อัปเดตตารางราคา API มาตรฐาน | `--health` ภายใน container |
 
 สอง stream เลือกโหมดแยกกันได้ แต่ละ stream ใช้ชื่อ service เดิมและเลือกเพียงหนึ่ง binary
-รวมทั้งหมด 8 services พอร์ตที่ซ้ำกันอยู่คนละ container เปิดให้ host เฉพาะ API ที่ 127.0.0.1
+รวมทั้งหมด 9 services พอร์ตที่ซ้ำกันอยู่คนละ container เปิดให้ host เฉพาะ API ที่ 127.0.0.1
+
+## ราคา AI ใน production
+
+`pricing-sync` เป็น Python container แยก ไม่มีไฟล์ .env หรือคีย์บริการ
+เปิด HTTPS ขาออกไปยัง developers.openai.com, platform.claude.com และ aistudio.google.com
+สำหรับราคาและประกาศจากผู้ให้บริการ ตัวอัปเดตทำงานทันทีเมื่อเริ่มและทุก 24 ชั่วโมง
+หากแหล่งข้อมูลขัดข้องจะลองอีกครั้งใน 1 ชั่วโมง ไม่มีการส่ง transcript หรือเรียกโมเดล
+
+Volume `atoaxis-production_ai-pricing` เก็บ `/catalog/data/history.json`, `status.json`,
+หลักฐานเอกสารตาม SHA-256 ใน `evidence/` และประวัติรุ่นก่อนใน `snapshots/`
+สำรองทั้ง volume ก่อนเปลี่ยนรุ่นและเก็บ digest ของ image ทั้งสอง ห้ามใช้ `down -v` กับ production
+มีเพียงตัวอัปเดตที่เขียนได้ API และ `ai-usage-ingest` อ่านโฟลเดอร์แบบ read-only
+ผ่าน `ATOAXIS_AI_PRICING_HISTORY=/catalog/data/history.json` โดยอ่านใหม่ต่อ batch
+การเปลี่ยน role เป็น verifier ยังคงสิทธิ์อ่านเท่าเดิม
+
+ราคาเป็นยอดประมาณการ USD เทียบเท่า API มาตรฐานตามวันที่ UTC ของเหตุการณ์
+หากหลักฐานราคาไม่พอ รุ่นยัง pending หรือเหตุการณ์เกิดหลังตรวจราคาครั้งล่าสุดเกิน 48 ชั่วโมง
+ระบบจะเก็บ usage โดยไม่มีราคา กรณีไฟล์เสียหรือยังไม่พร้อมจะไม่ถอยไปใช้ราคาใน binary
+ตัวอัปเดตไม่แก้แถวเก่า การตรวจรับที่มีอยู่เดิมยังตรวจสิทธิ์และ hash ก่อนเติมช่องว่างที่เข้าเกณฑ์
+
+ตรวจ `status.json` และ log ของ `pricing-sync` สำหรับ errors, pending และ checked_at แยกค่าย
+health จะไม่ผ่านเมื่อแหล่งใดผิดพลาด ข้อมูลขาดหรือเก่าเกิน 48 ชั่วโมง หรือ SHA ของไฟล์ไม่ตรง
+รุ่น pending รายตัวไม่ทำให้ทั้งระบบหยุด การรับ usage ไม่รอเว็บราคา แต่ `--wait` อาจรายงานว่า
+rollout ไม่สำเร็จ ตรวจบริการที่กำลังทำงานก่อนสั่งใหม่ หากต้องย้อนรุ่นให้หยุดตัวอัปเดตก่อน
+เก็บสำเนาปัจจุบัน แล้วคืนทั้ง volume จากสำเนาที่ตรวจแล้วร่วมกับ image รุ่นที่เข้ากันได้
+
+ทดสอบตัวอ่านและการตั้งค่าจากราก repo ด้วย `python3 -B -m unittest discover -s scripts -p test_ai_pricing_sync.py`
+และ `python3 -B -m unittest discover -s deployment/production -p test_preflight.py`
+ชุด `test_pricing.py` ใช้เฉพาะ project จำลองชื่อ `phase5-` ตามด้วยอักษรเล็กหรือตัวเลข
+กำหนด `PHASE5_TEST_PROJECT` และ `PHASE5_TEST_HISTORY` เป็นชื่อ project และไฟล์ประวัติทดสอบ
+ที่ยืนยันอัตราตัวอย่างวันที่ 20 ธ.ค. 2026 พร้อม binary `ai-usage-ingest` ที่ build ด้วย feature kafka
+ต้องมี PostgreSQL, ClickHouse, RabbitMQ และ Redpanda จาก docker-compose.kafka-spike.yml
+พร้อม topic wakaclock.ai-usage.v1 และ wakaclock.ingest.dlq.v1 อย่างละหนึ่ง partition
+ใช้ `python3 -B -m unittest discover -s deployment/production -p test_pricing.py -v`
+เฉพาะในระบบแยก ชุดนี้สร้างผู้ใช้และ token จำลองและส่งแต่ละรหัสซ้ำเพื่อตรวจยอด
 
 ## สิ่งที่ต้องมีก่อน deploy
 

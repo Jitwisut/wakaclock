@@ -163,8 +163,36 @@ def select_roles(values):
     return roles
 
 
+SERVICES = WORKERS | {"api", "pricing-sync"}
+PRICE_KEY = "ATOAXIS_AI_PRICING_HISTORY"
+PRICE_READERS = {"api", "ai-usage-ingest"}
+
+
+def check_catalog(name, service):
+    mounts = service.get("volumes", [])
+    if name not in PRICE_READERS | {"pricing-sync"}:
+        require(not mounts, "unexpected volume for " + name)
+        return
+    reader = name in PRICE_READERS
+    require(len(mounts) == 1 and mounts[0].get("type") == "volume"
+            and mounts[0].get("source") == "ai-pricing" and mounts[0].get("target") == "/catalog"
+            and bool(mounts[0].get("read_only")) == reader
+            and bool(mounts[0].get("volume", {}).get("nocopy")) == reader
+            and not mounts[0].get("volume", {}).get("subpath"), "check catalog mount for " + name)
+    if reader:
+        require(service["environment"].get(PRICE_KEY) == "/catalog/data/history.json",
+                "missing catalog for " + name)
+    else:
+        require(service.get("image") == "atoaxis-pricing:local" and service.get("read_only")
+                and not any(service.get(key) for key in (
+                    "command", "entrypoint", "ports", "environment", "env_file", "profiles", "secrets", "configs"))
+                and service.get("healthcheck", {}).get("test") == [
+                    "CMD", "python3", "-I", "-B", "/opt/ai_pricing_sync.py", "--directory", "/catalog/data", "--health"
+                ] and not service["healthcheck"].get("disable"), "check isolated pricing updater")
+
+
 def check_services(services, values, required, roles):
-    require(services.keys() == WORKERS | {"api"}, "review changed service inventory")
+    require(services.keys() == SERVICES, "review changed service inventory")
     shared = required - API_ONLY - {WORKER_KEY}
     session = "ATOAXIS_OBJECT_STORE_S3_SESSION_TOKEN"
     if session in values:
@@ -175,11 +203,16 @@ def check_services(services, values, required, roles):
                 and service.get("stop_signal", "SIGTERM") == "SIGTERM",
                 "expected SIGTERM and 60s shutdown grace for " + name)
         require(service.get("user") == "65532:65532" and not service.get("privileged")
-                and service.get("network_mode") != "host" and not service.get("volumes")
+                and service.get("network_mode") != "host" and not service.get("volumes_from")
                 and not service.get("cap_add") and "ALL" in service.get("cap_drop", [])
                 and "no-new-privileges:true" in service.get("security_opt", []),
                 "check container privileges for " + name)
-        env = service["environment"]
+        check_catalog(name, service)
+        if name == "pricing-sync":
+            continue
+        env = dict(service["environment"])
+        if name in PRICE_READERS:
+            env.pop(PRICE_KEY)
         require(env.get(session, "") == values.get(session, ""), "check S3 session configuration")
         require(service.get("image") == values.get("ATOAXIS_IMAGE", "atoaxis-backend:local"),
                 "unexpected image for " + name)
@@ -235,6 +268,8 @@ def check(root):
     model = json.loads(result.stdout)
     model = {key: value for key, value in model.items() if not key.startswith("x-")}
     require(model.get("name") == "atoaxis-production", "unexpected Compose project")
+    require(model.get("volumes") == {"ai-pricing": {"name": "atoaxis-production_ai-pricing"}},
+            "check dedicated pricing volume")
     check_services(model["services"], values, required, roles)
     rendered = compose_model(root, model, ["config", "--format", "json"])
     require(json.loads(rendered.stdout) == model, "Compose snapshot changed on second render")
@@ -257,7 +292,7 @@ def main(root=HERE, *, up=False):
         if up:
             # Include stopped orphans that could restart under the old profile.
             inventory = compose_model(root, model, ["ps", "--all", "--orphans", "--format", "{{.Service}}"])
-            require(set(inventory.stdout.decode().split()) <= WORKERS | {"api"},
+            require(set(inventory.stdout.decode().split()) <= SERVICES,
                     "review legacy or unexpected containers before rollout")
             compose_model(root, model, ["up", "--detach", "--wait", "--no-build"])
     except Blocked as exc:

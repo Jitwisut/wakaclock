@@ -58,15 +58,45 @@ x-backend: &backend
   # Allow the worker runtime to drain for 30s before the container deadline.
   stop_grace_period: 60s
 
+volumes:
+  ai-pricing:
+
 services:
+  pricing-sync:
+    image: atoaxis-pricing:local
+    build:
+      context: ../..
+      dockerfile: deployment/production/pricing.Dockerfile
+    user: "65532:65532"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    read_only: true
+    volumes: ["ai-pricing:/catalog"]
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-B", "/opt/ai_pricing_sync.py", "--directory", "/catalog/data", "--health"]
+      start_period: 4m
+      interval: 1m
+      timeout: 10s
+      retries: 2
+
   api:
     <<: *backend
+    volumes: &pricing-reader
+      - type: volume
+        source: ai-pricing
+        target: /catalog
+        read_only: true
+        volume:
+          nocopy: true
     env_file: .env
     environment:
       <<: *shared-env
       JWT_SECRET: "${JWT_SECRET:?required}"
       ATOAXIS_KMS_KEY_ID: "${ATOAXIS_KMS_KEY_ID:?required}"
       ATOAXIS_WORKER_JWT_SECRET: ""
+      ATOAXIS_AI_PRICING_HISTORY: /catalog/data/history.json
     ports: ["127.0.0.1:8080:8080"]
 
   # One stable service per stream. Preflight selects exactly one executable.
@@ -85,9 +115,11 @@ services:
   # The AI verifier listens on 8086, the AI fact sink on 8084.
   ai-usage-ingest:
     <<: *backend
+    volumes: *pricing-reader
     entrypoint: ["/usr/local/bin/${PREFLIGHT_AI_BIN:?run preflight.py}"]
     environment:
       <<: *worker-env
+      ATOAXIS_AI_PRICING_HISTORY: /catalog/data/history.json
       AI_USAGE_CONSUMER_HEALTH_PORT: "8084"
       AI_USAGE_VERIFIER_HEALTH_PORT: "8086"
     healthcheck:

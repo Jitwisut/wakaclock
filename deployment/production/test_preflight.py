@@ -151,7 +151,7 @@ class ProductionConfig(unittest.TestCase):
                     self.write()
                     model = gate.check(self.root)
                     services = model["services"]
-                    self.assertEqual(len(services), 8)
+                    self.assertEqual(len(services), 9)
                     hb = services["heartbeat-enrichment"]
                     ai = services["ai-usage-ingest"]
                     expected_hb = "heartbeat-verifier" if heartbeat == "verify" else "heartbeat-enrichment"
@@ -233,3 +233,28 @@ class ProductionConfig(unittest.TestCase):
             render.return_value.stdout = b"{}"
             self.blocked()
             render.assert_called_once()
+
+    def test_pricing_writer_has_no_credentials_and_consumers_cannot_write(self):
+        model = gate.check(self.root)
+        services = model["services"]
+        self.assertFalse(services["pricing-sync"].get("environment"))
+        for name in services:
+            mounts = services[name].get("volumes", [])
+            if name in {"api", "ai-usage-ingest"}:
+                self.assertTrue(mounts[0]["read_only"])
+            elif name != "pricing-sync":
+                self.assertEqual(mounts, [])
+        path = self.root / "compose.yaml"
+        source = path.read_text()
+        for original, changed in [
+                ("    image: atoaxis-pricing:local", "    image: atoaxis-pricing:local\n    env_file: .env"),
+                ("        read_only: true", "        read_only: false"),
+                ("    volumes: *pricing-reader", "    volumes: []"),
+                ("    volumes: [\"ai-pricing:/catalog\"]", "    volumes: [\"/tmp:/catalog\"]"),
+                ("    read_only: true", "    read_only: false"),
+                ("/catalog/data/history.json", "/tmp/history.json"),
+                ("  ai-pricing:\n", "  ai-pricing:\n    name: other\n")]:
+            with self.subTest(change=changed):
+                self.assertIn(original, source)
+                path.write_text(source.replace(original, changed, 1))
+                self.blocked()
